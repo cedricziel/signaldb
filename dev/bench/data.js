@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796789034948,
+  "lastUpdate": 1796875746390,
   "repoUrl": "https://github.com/cedricziel/signaldb",
   "entries": {
     "Criterion": [
@@ -42175,6 +42175,454 @@ window.BENCHMARK_DATA = {
             "name": "trace_index_scaling/1000000",
             "value": 664139,
             "range": "± 41711",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "dependabot[bot]",
+            "username": "dependabot[bot]",
+            "email": "49699333+dependabot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "2621aee922649fb7be356ded18e81364a2bf0166",
+          "message": "build(deps-dev): bump the storybook group with 7 updates (#2342)\n\nBumps the storybook group with 7 updates:\n\n| Package | From | To |\n| --- | --- | --- |\n| [storybook](https://github.com/storybookjs/storybook/tree/HEAD/code/core) | `10.6.5` | `10.6.7` |\n| [@storybook/react-vite](https://github.com/storybookjs/storybook/tree/HEAD/code/frameworks/react-vite) | `10.6.5` | `10.6.7` |\n| [@storybook/addon-vitest](https://github.com/storybookjs/storybook/tree/HEAD/code/addons/vitest) | `10.6.5` | `10.6.7` |\n| [@storybook/addon-a11y](https://github.com/storybookjs/storybook/tree/HEAD/code/addons/a11y) | `10.6.5` | `10.6.7` |\n| [@storybook/addon-docs](https://github.com/storybookjs/storybook/tree/HEAD/code/addons/docs) | `10.6.5` | `10.6.7` |\n| [@storybook/addon-mcp](https://github.com/storybookjs/storybook/tree/HEAD/code/addons/mcp) | `10.6.5` | `10.6.7` |\n| [eslint-plugin-storybook](https://github.com/storybookjs/storybook/tree/HEAD/code/lib/eslint-plugin) | `10.6.5` | `10.6.7` |\n\n\nUpdates `storybook` from 10.6.5 to 10.6.7\n- [Release notes](https://github.com/storybookjs/storybook/releases)\n- [Changelog](https://github.com/storybookjs/storybook/blob/next/CHANGELOG.md)\n- [Commits](https://github.com/storybookjs/storybook/commits/v10.6.7/code/core)\n\nUpdates `@storybook/react-vite` from 10.6.5 to 10.6.7\n- [Release notes](https://github.com/storybookjs/storybook/releases)\n- [Changelog](https://github.com/storybookjs/storybook/blob/next/CHANGELOG.md)\n- [Commits](https://github.com/storybookjs/storybook/commits/v10.6.7/code/frameworks/react-vite)\n\nUpdates `@storybook/addon-vitest` from 10.6.5 to 10.6.7\n- [Release notes](https://github.com/storybookjs/storybook/releases)\n- [Changelog](https://github.com/storybookjs/storybook/blob/next/CHANGELOG.md)\n- [Commits](https://github.com/storybookjs/storybook/commits/v10.6.7/code/addons/vitest)\n\nUpdates `@storybook/addon-a11y` from 10.6.5 to 10.6.7\n- [Release notes](https://github.com/storybookjs/storybook/releases)\n- [Changelog](https://github.com/storybookjs/storybook/blob/next/CHANGELOG.md)\n- [Commits](https://github.com/storybookjs/storybook/commits/v10.6.7/code/addons/a11y)\n\nUpdates `@storybook/addon-docs` from 10.6.5 to 10.6.7\n- [Release notes](https://github.com/storybookjs/storybook/releases)\n- [Changelog](https://github.com/storybookjs/storybook/blob/next/CHANGELOG.md)\n- [Commits](https://github.com/storybookjs/storybook/commits/v10.6.7/code/addons/docs)\n\nUpdates `@storybook/addon-mcp` from 10.6.5 to 10.6.7\n- [Release notes](https://github.com/storybookjs/storybook/releases)\n- [Changelog](https://github.com/storybookjs/storybook/blob/next/CHANGELOG.md)\n- [Commits](https://github.com/storybookjs/storybook/commits/v10.6.7/code/addons/mcp)\n\nUpdates `eslint-plugin-storybook` from 10.6.5 to 10.6.7\n- [Release notes](https://github.com/storybookjs/storybook/releases)\n- [Changelog](https://github.com/storybookjs/storybook/blob/next/CHANGELOG.md)\n- [Commits](https://github.com/storybookjs/storybook/commits/v10.6.7/code/lib/eslint-plugin)\n\n---\nupdated-dependencies:\n- dependency-name: storybook\n  dependency-version: 10.6.7\n  dependency-type: direct:development\n  update-type: version-update:semver-patch\n  dependency-group: storybook\n- dependency-name: \"@storybook/react-vite\"\n  dependency-version: 10.6.7\n  dependency-type: direct:development\n  update-type: version-update:semver-patch\n  dependency-group: storybook\n- dependency-name: \"@storybook/addon-vitest\"\n  dependency-version: 10.6.7\n  dependency-type: direct:development\n  update-type: version-update:semver-patch\n  dependency-group: storybook\n- dependency-name: \"@storybook/addon-a11y\"\n  dependency-version: 10.6.7\n  dependency-type: direct:development\n  update-type: version-update:semver-patch\n  dependency-group: storybook\n- dependency-name: \"@storybook/addon-docs\"\n  dependency-version: 10.6.7\n  dependency-type: direct:development\n  update-type: version-update:semver-patch\n  dependency-group: storybook\n- dependency-name: \"@storybook/addon-mcp\"\n  dependency-version: 10.6.7\n  dependency-type: direct:development\n  update-type: version-update:semver-patch\n  dependency-group: storybook\n- dependency-name: eslint-plugin-storybook\n  dependency-version: 10.6.7\n  dependency-type: direct:development\n  update-type: version-update:semver-patch\n  dependency-group: storybook\n...\n\nSigned-off-by: dependabot[bot] <support@github.com>\nCo-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>\nCo-authored-by: Cedric Ziel <mail@cedric-ziel.com>",
+          "timestamp": "2026-11-29T22:59:47Z",
+          "url": "https://github.com/cedricziel/signaldb/commit/2621aee922649fb7be356ded18e81364a2bf0166"
+        },
+        "date": 1796875745433,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "acceptor_ingest/otlp_decode_and_convert",
+            "value": 1321209,
+            "range": "± 9373",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest/otlp_convert_only",
+            "value": 815450,
+            "range": "± 8042",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "wal/record_batch_roundtrip",
+            "value": 548340,
+            "range": "± 3262",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest_logs/otlp_decode_and_convert",
+            "value": 1021628,
+            "range": "± 11296",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest_logs/otlp_convert_only",
+            "value": 515433,
+            "range": "± 3486",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest_metrics/otlp_decode_and_convert",
+            "value": 1412174,
+            "range": "± 11034",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest_metrics/otlp_convert_only",
+            "value": 942413,
+            "range": "± 5087",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/evaluator",
+            "value": 14082080,
+            "range": "± 657920",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/ancestry",
+            "value": 5425475,
+            "range": "± 65580",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/decode(a)",
+            "value": 2420989,
+            "range": "± 171145",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/decode(b)",
+            "value": 2961290,
+            "range": "± 61243",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/materialize",
+            "value": 267988,
+            "range": "± 48158",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/evaluator",
+            "value": 2141234,
+            "range": "± 99230",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/ancestry",
+            "value": 34998174,
+            "range": "± 2484380",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/decode(a)",
+            "value": 980993,
+            "range": "± 25013",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/decode(b)",
+            "value": 34849589,
+            "range": "± 4035393",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/materialize",
+            "value": 61794471,
+            "range": "± 2069811",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/evaluator",
+            "value": 14848877,
+            "range": "± 329930",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/ancestry",
+            "value": 11313070,
+            "range": "± 263384",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/decode(a)",
+            "value": 4537385,
+            "range": "± 165921",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/decode(b)",
+            "value": 5249784,
+            "range": "± 464208",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/materialize",
+            "value": 522752,
+            "range": "± 184730",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/evaluator",
+            "value": 17348554,
+            "range": "± 650090",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/ancestry",
+            "value": 22300036,
+            "range": "± 1202907",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/decode(a)",
+            "value": 6313916,
+            "range": "± 120141",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/decode(b)",
+            "value": 17405912,
+            "range": "± 571265",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/materialize",
+            "value": 14598188,
+            "range": "± 1273339",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "single_batch_writes/100_rows_0.1MB",
+            "value": 1965684,
+            "range": "± 18721",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "single_batch_writes/1000_rows_0.5MB",
+            "value": 3647383,
+            "range": "± 235425",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "single_batch_writes/10000_rows_5.3MB",
+            "value": 19804340,
+            "range": "± 161921",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "single_batch_writes/100000_rows_46.7MB",
+            "value": 200624961,
+            "range": "± 5962625",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "multi_batch_writes/2_batches_2000_rows",
+            "value": 5671119,
+            "range": "± 43398",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "multi_batch_writes/5_batches_5000_rows",
+            "value": 11517134,
+            "range": "± 73594",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "multi_batch_writes/10_batches_10000_rows",
+            "value": 21354034,
+            "range": "± 92046",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "multi_batch_writes/20_batches_20000_rows",
+            "value": 42890897,
+            "range": "± 472144",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "writer/creation",
+            "value": 868908,
+            "range": "± 12580",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "concurrent_writes/2_writers",
+            "value": 3444711,
+            "range": "± 102789",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "concurrent_writes/4_writers",
+            "value": 5652538,
+            "range": "± 173618",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "concurrent_writes/8_writers",
+            "value": 10262409,
+            "range": "± 137747",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/in_order/1000",
+            "value": 92802,
+            "range": "± 850",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/shuffled/1000",
+            "value": 117959,
+            "range": "± 4627",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/in_order/10000",
+            "value": 780492,
+            "range": "± 4721",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/shuffled/10000",
+            "value": 1255969,
+            "range": "± 8573",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/in_order/100000",
+            "value": 7886156,
+            "range": "± 102049",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/shuffled/100000",
+            "value": 23183543,
+            "range": "± 1430251",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "schema_transform/transform_trace_v1_to_v2",
+            "value": 1143693,
+            "range": "± 13111",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compactor/rewrite_6_files",
+            "value": 19597319,
+            "range": "± 774928",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_unbounded",
+            "value": 20288619,
+            "range": "± 625044",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_cold_without_cache",
+            "value": 19257669,
+            "range": "± 169178",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_cold_with_cache",
+            "value": 19344239,
+            "range": "± 459638",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_warm_with_cache",
+            "value": 19566120,
+            "range": "± 543329",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_windowed",
+            "value": 5208782,
+            "range": "± 87343",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_via_index",
+            "value": 11532556,
+            "range": "± 97586",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_search_groups",
+            "value": 19093324,
+            "range": "± 437074",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/recent_first_topk/attested",
+            "value": 6567230,
+            "range": "± 272430",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/recent_first_topk/attested_split_off",
+            "value": 6434484,
+            "range": "± 108433",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/recent_first_topk/unattested",
+            "value": 6372613,
+            "range": "± 79136",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/oldest_first_topk/attested",
+            "value": 5543705,
+            "range": "± 67377",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/oldest_first_topk/attested_split_off",
+            "value": 5638286,
+            "range": "± 172193",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/oldest_first_topk/unattested",
+            "value": 6139643,
+            "range": "± 88445",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/ordered_full_scan/attested",
+            "value": 10713710,
+            "range": "± 141664",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/ordered_full_scan/attested_split_off",
+            "value": 14641755,
+            "range": "± 207421",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/ordered_full_scan/unattested",
+            "value": 11049045,
+            "range": "± 122776",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/find_trace_by_id",
+            "value": 20577413,
+            "range": "± 1742776",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/find_trace_by_id_hinted",
+            "value": 4288543,
+            "range": "± 38913",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/search_traces_recent",
+            "value": 59825868,
+            "range": "± 2340521",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/promql_range_avg_by_service",
+            "value": 134312021,
+            "range": "± 2577962",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/logql_line_filter",
+            "value": 103760519,
+            "range": "± 2321611",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "trace_index_scaling/10000",
+            "value": 737030,
+            "range": "± 23686",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "trace_index_scaling/100000",
+            "value": 747598,
+            "range": "± 15940",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "trace_index_scaling/1000000",
+            "value": 794586,
+            "range": "± 11118",
             "unit": "ns/iter"
           }
         ]
