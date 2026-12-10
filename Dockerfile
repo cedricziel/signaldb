@@ -34,7 +34,7 @@ COPY src/ui/ src/ui/
 RUN pnpm --filter signaldb-ui build
 
 # Explore UI builder (prebuilt path) - copy a dist/ staged in ui-dist/ by CI
-FROM alpine:3.24 AS ui-builder-prebuilt
+FROM alpine:3.25 AS ui-builder-prebuilt
 
 COPY ui-dist/ /build/src/ui/dist/
 
@@ -150,7 +150,7 @@ RUN strip --strip-debug target/release/signaldb && \
 # Prebuilt-binary path - CI builds static musl binaries on the host runner
 # (where sccache/rust-cache make rebuilds incremental) and stages them in
 # dist/; nothing is compiled inside the container
-FROM alpine:3.24 AS builder-prebuilt
+FROM alpine:3.25 AS builder-prebuilt
 
 WORKDIR /build
 COPY --chmod=755 dist/ target/release/
@@ -160,7 +160,7 @@ COPY --chmod=755 dist/ target/release/
 FROM builder-${BUILDER} AS builder
 
 # Runtime base image - minimal Alpine with required libraries
-FROM alpine:3.24 AS runtime-base
+FROM alpine:3.25 AS runtime-base
 
 # Install runtime dependencies
 RUN apk add --no-cache \
