@@ -932,7 +932,7 @@ pub async fn retire_stale_markers_on(
     let requirements = match table.metadata().current_snapshot_id {
         Some(snapshot_id) => vec![TableRequirement::AssertRefSnapshotId {
             r#ref: MAIN_BRANCH.to_string(),
-            snapshot_id,
+            snapshot_id: Some(snapshot_id),
         }],
         // A table with no snapshot has never been committed to, so no
         // marker can be racing us.
