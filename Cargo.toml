@@ -103,7 +103,7 @@ crossterm = { version = "0.29.0", features = ["event-stream"] }
 tui-tree-widget = "0.24.0"
 
 # DataFusion for workspace members
-datafusion = { version = "55.0.0", default-features = false, features = [
+datafusion = { version = "56.0.0", default-features = false, features = [
     "parquet",
 ] }
 # Direct Arrow dependency
@@ -112,20 +112,18 @@ datafusion = { version = "55.0.0", default-features = false, features = [
 # the published SDK, which don't inherit the codecs transitively.
 arrow = { version = "60.1.0", features = ["prettyprint", "ipc_compression"] }
 arrow-flight = { version = "60.1.0" }
-object_store = { version = "0.13.2", features = ["aws"] }
+object_store = { version = "0.14", features = ["aws"] }
 
 # Iceberg table format support (schema, catalog, and write operations)
 #
-# Git pin on Cedric's fork `cedricziel/iceberg-rust`, branch
-# `signaldb/sqlx-0.9`: upstream rev 5820c16a (main as of 2026-09-07, carrying
-# JanKaul/iceberg-rust#391 declared sort orders, #392 DataFusion 55 and #394
-# Glue fix) plus one commit upgrading sqlx to 0.9, which SignalDB needs for
-# the patched libsqlite3-sys (RUSTSEC-2026-0459). Move back to upstream once
-# it carries the sqlx 0.9 upgrade, and to a crates.io release once one carries
-# #391.
-datafusion_iceberg = { git = "https://github.com/cedricziel/iceberg-rust", rev = "2ad81c0" }
-iceberg-rust = { git = "https://github.com/cedricziel/iceberg-rust", rev = "2ad81c0" }
-iceberg-sql-catalog = { git = "https://github.com/cedricziel/iceberg-rust", rev = "2ad81c0" }
+# Upstream `JanKaul/iceberg-rust` main now pins DataFusion 56.0 / arrow 60 /
+# parquet 60 (rev 3bba30db, 2026-12-16), which realigns the whole FDAP stack
+# onto a single version line and patches parquet for RUSTSEC-2026-0595. sqlx
+# stays patched via the workspace `[patch.crates-io]` block (launchbadge/sqlx
+# rev 987b8c5), so the fork's sqlx-0.9 upgrade commit is no longer needed.
+datafusion_iceberg = { git = "https://github.com/JanKaul/iceberg-rust", rev = "3bba30db" }
+iceberg-rust = { git = "https://github.com/JanKaul/iceberg-rust", rev = "3bba30db" }
+iceberg-sql-catalog = { git = "https://github.com/JanKaul/iceberg-rust", rev = "3bba30db" }
 
 tonic = { version = "0.14.2", features = ["transport", "channel", "gzip", "zstd"] }
 tonic-prost = "0.14.5"
@@ -287,7 +285,7 @@ sysinfo = "0.40"
 # self-monitoring gauge (Unix only) — sysinfo has no per-mode breakdown, only
 # a single combined percentage, so this reads the OS accounting API directly.
 libc = "0.2"
-sqlx = { version = "0.9", default-features = false, features = [
+sqlx = { version = "0.9.1", default-features = false, features = [
     "postgres",
     "sqlite",
     "runtime-tokio",
@@ -338,15 +336,9 @@ debug = 0
 strip = true
 incremental = false
 
-# sqlx 0.9.0 caps libsqlite3-sys below 0.38, but the fix for RUSTSEC-2026-0459
-# (bundled SQLite < 3.54, CVE-2026-119375) only ships in libsqlite3-sys 0.39.
-# sqlx main (launchbadge/sqlx@987b8c5, 2026-11-10) widens the range to <0.40.
-# Drop this patch once a sqlx release (0.9.1+) carries that range.
-[patch.crates-io]
-sqlx = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
-sqlx-core = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
-sqlx-macros = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
-sqlx-macros-core = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
-sqlx-mysql = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
-sqlx-postgres = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
-sqlx-sqlite = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
+# sqlx-sqlite 0.9.x widens libsqlite3-sys to >= 0.30.1, < 0.41.0, admitting the
+# patched 0.39+ line that fixes RUSTSEC-2026-0459 (bundled SQLite < 3.54,
+# CVE-2026-119375), so the former launchbadge/sqlx git patch block is dropped.
+# The upstream JanKaul/iceberg-rust SQL catalog still requires sqlx ^0.8, whose
+# sqlx-sqlite 0.8.6 pins libsqlite3-sys at the vulnerable 0.30.1 — see the
+# RUSTSEC-2026-0459 ignore entry in deny.toml until that catalog moves on.

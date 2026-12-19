@@ -71,7 +71,8 @@ mod tests {
     fn frames_decode_to_batches() {
         let (schema, batch) = sample_batch();
         let mut decoded = DecodedBatches::new("logs");
-        for frame in batches_to_flight_data(&schema, vec![batch]).expect("encode") {
+        for frame in batches_to_flight_data(&schema, std::slice::from_ref(&batch)).expect("encode")
+        {
             decoded.push(frame).expect("decode");
         }
         let batches = decoded.finish();
