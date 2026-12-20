@@ -116,14 +116,19 @@ object_store = { version = "0.14", features = ["aws"] }
 
 # Iceberg table format support (schema, catalog, and write operations)
 #
-# Upstream `JanKaul/iceberg-rust` main now pins DataFusion 56.0 / arrow 60 /
-# parquet 60 (rev 3bba30db, 2026-12-16), which realigns the whole FDAP stack
-# onto a single version line and patches parquet for RUSTSEC-2026-0595. sqlx
-# stays patched via the workspace `[patch.crates-io]` block (launchbadge/sqlx
-# rev 987b8c5), so the fork's sqlx-0.9 upgrade commit is no longer needed.
-datafusion_iceberg = { git = "https://github.com/JanKaul/iceberg-rust", rev = "3bba30db" }
-iceberg-rust = { git = "https://github.com/JanKaul/iceberg-rust", rev = "3bba30db" }
-iceberg-sql-catalog = { git = "https://github.com/JanKaul/iceberg-rust", rev = "3bba30db" }
+# Git pin on Cedric's fork `cedricziel/iceberg-rust`, branch
+# `signaldb/df56-utf8`: upstream rev 3bba30db (main as of 2026-12-16, on
+# DataFusion 56 / arrow 60 / parquet 60) plus three commits:
+# - a revert of JanKaul/iceberg-rust#411, so Iceberg `string` columns stay
+#   Arrow `Utf8` instead of `Utf8View`, which SignalDB's readers expect;
+# - the sqlx 0.9 upgrade, which SignalDB needs for the patched libsqlite3-sys
+#   (RUSTSEC-2026-0459);
+# - a partition-pruning fix: `ts < x` must not prune x's own hour.
+# Move back to upstream once SignalDB reads `Utf8View` and upstream carries
+# the sqlx 0.9 upgrade.
+datafusion_iceberg = { git = "https://github.com/cedricziel/iceberg-rust", rev = "297fd36" }
+iceberg-rust = { git = "https://github.com/cedricziel/iceberg-rust", rev = "297fd36" }
+iceberg-sql-catalog = { git = "https://github.com/cedricziel/iceberg-rust", rev = "297fd36" }
 
 tonic = { version = "0.14.2", features = ["transport", "channel", "gzip", "zstd"] }
 tonic-prost = "0.14.5"
@@ -335,10 +340,3 @@ inherits = "test"
 debug = 0
 strip = true
 incremental = false
-
-# sqlx-sqlite 0.9.x widens libsqlite3-sys to >= 0.30.1, < 0.41.0, admitting the
-# patched 0.39+ line that fixes RUSTSEC-2026-0459 (bundled SQLite < 3.54,
-# CVE-2026-119375), so the former launchbadge/sqlx git patch block is dropped.
-# The upstream JanKaul/iceberg-rust SQL catalog still requires sqlx ^0.8, whose
-# sqlx-sqlite 0.8.6 pins libsqlite3-sys at the vulnerable 0.30.1 — see the
-# RUSTSEC-2026-0459 ignore entry in deny.toml until that catalog moves on.

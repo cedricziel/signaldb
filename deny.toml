@@ -82,7 +82,6 @@ ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono is flagged unmaintained, with no known vulnerability. arrow, parquet and datafusion depend on it for every temporal type, so there is no replacement short of upstream migrating. Remove this exception when the arrow ecosystem moves off chrono. Expires 2027-02-22." },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz is flagged unmaintained, with no known vulnerability. It comes with chrono (arrow's timezone support and the compactor's schedule timezones); drop it together with the chrono exception. Expires 2027-02-22." },
     { id = "RUSTSEC-2026-0542", reason = "humantime is flagged unmaintained, with no known vulnerability. It parses config durations (compactor, and common via humantime-serde). Remove this exception once those move to a maintained duration parser. Expires 2027-02-22." },
-    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.30.1 bundles SQLite < 3.54 (CVE-2026-119375). The fix ships in libsqlite3-sys >= 0.39, but sqlx-sqlite 0.8.6 pins it exactly at 0.30.1 and the upstream JanKaul/iceberg-rust SQL catalog still requires sqlx ^0.8, so no upgrade path exists while that git dep holds. Workspace sqlx is on 0.9.1 (widened libsqlite range >= 0.30.1 < 0.41), but the catalog's ^0.8 constraint keeps the vulnerable 0.30.1 in the lock. Remove this exception when the upstream catalog moves to sqlx 0.9+. Expires 2027-06-30." },
     #"RUSTSEC-0000-0000",
     #{ id = "RUSTSEC-0000-0000", reason = "you can specify a reason the advisory is ignored" },
     #"a-crate-that-is-yanked@0.1.1", # you can also ignore yanked crate versions if you wish
@@ -325,9 +324,7 @@ unknown-git = "warn"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # List of URLs for allowed Git repositories
 allow-git = [
-    "https://github.com/JanKaul/iceberg-rust",
     "https://github.com/cedricziel/iceberg-rust",
-    "https://github.com/launchbadge/sqlx",
 ]
 
 [sources.allow-org]
