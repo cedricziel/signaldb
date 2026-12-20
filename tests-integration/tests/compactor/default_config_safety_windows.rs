@@ -25,6 +25,7 @@
 use anyhow::{Context, Result};
 use common::catalog_manager::CatalogManager;
 use common::testing::TestConfigBuilder;
+use compactor::iceberg::object_key;
 use compactor::retention::enforcer::RetentionEnforcer;
 use compactor::retention::metrics::RetentionMetrics;
 use compactor::{
@@ -357,7 +358,7 @@ async fn default_snapshots_to_keep_protects_a_referenced_file_then_reclaims_it_o
         .collect();
     for seed_path in &seed_paths {
         assert!(
-            !candidate_paths_before.contains(seed_path),
+            !candidate_paths_before.contains(object_key(seed_path).as_ref()),
             "seed file {seed_path} is still referenced by a retained \
              pre-compaction snapshot and must not be a reclaim candidate yet: \
              {candidate_paths_before:?}"
@@ -421,7 +422,7 @@ async fn default_snapshots_to_keep_protects_a_referenced_file_then_reclaims_it_o
         .collect();
     for seed_path in &seed_paths {
         assert!(
-            candidate_paths_after.contains(seed_path),
+            candidate_paths_after.contains(object_key(seed_path).as_ref()),
             "seed file {seed_path} must become a reclaim candidate once no \
              retained snapshot references it anymore: {candidate_paths_after:?}"
         );

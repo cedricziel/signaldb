@@ -859,7 +859,7 @@ async fn files_replaced_by_compaction_stay_protected_while_snapshots_retained() 
     let expected: std::collections::HashSet<String> = pre_compaction_files
         .iter()
         .filter(|path| !current_live.contains(path))
-        .cloned()
+        .map(|path| compactor::iceberg::object_key(path).to_string())
         .collect();
     assert!(
         !expected.is_empty(),
