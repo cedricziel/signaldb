@@ -12,7 +12,8 @@ fn client_exposes_crud_builders() {
     let client = Client::new(
         "http://localhost:8080",
         signaldb_sdk::RetryPolicy::default(),
-    );
+    )
+    .expect("build client");
 
     let _list = client.processors_list();
     let _get = client.processors_get().name("redact");
@@ -37,7 +38,8 @@ fn client_exposes_validate_and_test_builders() {
     let client = Client::new(
         "http://localhost:8080",
         signaldb_sdk::RetryPolicy::default(),
-    );
+    )
+    .expect("build client");
 
     let _validate = client
         .processors_validate()

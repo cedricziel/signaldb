@@ -483,11 +483,12 @@ mod compression_tests {
             .iter()
             .map(|d| d.data_body.len())
             .sum();
-        let uncompressed: usize = arrow_flight::utils::batches_to_flight_data(&schema, vec![batch])
-            .expect("uncompressed encode")
-            .iter()
-            .map(|d| d.data_body.len())
-            .sum();
+        let uncompressed: usize =
+            arrow_flight::utils::batches_to_flight_data(&schema, std::slice::from_ref(&batch))
+                .expect("uncompressed encode")
+                .iter()
+                .map(|d| d.data_body.len())
+                .sum();
         assert!(
             compressed < uncompressed,
             "lz4-compressed payload ({compressed} bytes) should be smaller than \

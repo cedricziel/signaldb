@@ -11135,7 +11135,7 @@ mod tests {
             .await
             .unwrap()
             .expect("logs table is registered");
-        df.collect().await.unwrap()
+        single_batch(df).await
     }
 
     /// A string column's values across every batch, sorted — the shared
@@ -15289,6 +15289,14 @@ mod tests {
     // (api, sev 17), (api, sev 9), (web, sev 17), (web, sev 21) — so `api` has
     // one row at/above 17 out of two, and `web` has two out of two.
 
+    /// Collect `df` into one batch, so assertions on `batches[0]` see every
+    /// row however the plan partitioned its output.
+    async fn single_batch(df: DataFrame) -> Vec<RecordBatch> {
+        let schema = df.schema().inner().clone();
+        let batches = df.collect().await.unwrap();
+        vec![datafusion::arrow::compute::concat_batches(&schema, &batches).unwrap()]
+    }
+
     /// Run a document against `logs_ctx` and return its rows.
     async fn collect_doc(v: serde_json::Value) -> Vec<RecordBatch> {
         let svc = IrService::new(logs_ctx());
@@ -15297,7 +15305,7 @@ mod tests {
             .await
             .unwrap()
             .expect("source table is registered");
-        df.collect().await.unwrap()
+        single_batch(df).await
     }
 
     /// The `n`-th Int64 column of the single returned batch, keyed by the

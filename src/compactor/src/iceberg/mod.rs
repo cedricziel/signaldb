@@ -8,7 +8,7 @@ pub mod manifest;
 pub mod partition;
 pub mod snapshot;
 
-pub use live_set::LiveFileSet;
+pub use live_set::{LiveFileSet, object_key};
 pub use manifest::{ManifestFileInfo, ManifestReader};
 pub use partition::{PartitionInfo, PartitionManager};
 pub use snapshot::{SnapshotInfo, SnapshotManager};

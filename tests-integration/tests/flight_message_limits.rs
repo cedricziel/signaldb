@@ -234,7 +234,7 @@ async fn oversized_message_is_rejected_by_default_limits() -> anyhow::Result<()>
     let mut client = connect(addr, false).await?;
 
     let batch = oversized_batch();
-    let flight_data = batches_to_flight_data(&batch.schema(), vec![batch])?;
+    let flight_data = batches_to_flight_data(&batch.schema(), std::slice::from_ref(&batch))?;
 
     let result = do_put_all(&mut client, flight_data).await;
 
@@ -259,7 +259,7 @@ async fn oversized_message_round_trips_with_explicit_limits() -> anyhow::Result<
 
     let batch = oversized_batch();
     let expected_rows = batch.num_rows();
-    let flight_data = batches_to_flight_data(&batch.schema(), vec![batch])?;
+    let flight_data = batches_to_flight_data(&batch.schema(), std::slice::from_ref(&batch))?;
 
     do_put_all(&mut client, flight_data)
         .await
@@ -284,7 +284,7 @@ async fn chunked_oversized_batch_round_trips_and_preserves_rows() -> anyhow::Res
     let expected_rows = batch.num_rows();
     let chunks = split_batch_for_grpc(&batch, MAX_ENCODED_BATCH_SIZE)?;
     assert!(chunks.len() > 1, "oversized batch must be split");
-    let flight_data = batches_to_flight_data(&batch.schema(), chunks)?;
+    let flight_data = batches_to_flight_data(&batch.schema(), chunks.iter())?;
 
     for (i, message) in flight_data.iter().enumerate() {
         let encoded =
