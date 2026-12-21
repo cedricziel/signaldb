@@ -5,10 +5,10 @@ use std::sync::Arc;
 use arrow::array::Array;
 use arrow::record_batch::RecordBatch;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Row, Table, TableState};
+
+use ratatui::widgets::{Block, Borders, Paragraph, Row, Table};
 
 /// Tri-state data model for the log table.
 #[derive(Debug, Clone)]
@@ -26,6 +26,7 @@ pub enum LogGroupBy {
     None,
     Service,
     Severity,
+    MetricType,
     ScopeName,
 }
 
@@ -35,6 +36,7 @@ impl LogGroupBy {
             Self::None => "None",
             Self::Service => "Service",
             Self::Severity => "Severity",
+            Self::MetricType => "Metric Type",
             Self::ScopeName => "Scope Name",
         }
     }
@@ -44,6 +46,7 @@ impl LogGroupBy {
             Self::None => return String::new(),
             Self::Service => "service_name",
             Self::Severity => "severity_text",
+            Self::MetricType => "metric_type",
             Self::ScopeName => "scope_name",
         };
 
@@ -56,89 +59,42 @@ impl LogGroupBy {
     }
 }
 
-/// Summary of a group of logs.
-#[derive(Debug, Clone)]
-pub struct LogGroupSummary {
-    pub key: String,
-    pub log_count: usize,
-    pub traces: Vec<usize>,
-}
-
-/// View mode for logs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LogViewMode {
-    Flat,
-    GroupSummary,
-    DrillIn { group_key: String },
-}
-
+pub use crate::tui::components::grouped::ViewMode as LogViewMode;
+use crate::tui::components::grouped::{Group, GroupableTable, summarize};
 /// Log table component with scrollable selection.
 pub struct LogTable {
+    title: &'static str,
     pub data: LogData,
-    pub table_state: TableState,
+    pub groups: GroupableTable<()>,
     pub(crate) severity_col_idx: Option<usize>,
     pub group_by: LogGroupBy,
-    pub view_mode: LogViewMode,
-    pub group_summaries: Vec<LogGroupSummary>,
-    pub group_table_state: TableState,
 }
 
 impl LogTable {
     pub fn new() -> Self {
         Self {
+            title: "Logs",
             data: LogData::Loading,
-            table_state: TableState::default(),
+            groups: GroupableTable::default(),
             severity_col_idx: None,
             group_by: LogGroupBy::None,
-            view_mode: LogViewMode::Flat,
-            group_summaries: Vec::new(),
-            group_table_state: TableState::default(),
         }
     }
 
+    pub fn metrics() -> Self {
+        Self {
+            title: "Metrics",
+            ..Self::new()
+        }
+    }
     pub fn set_group_by(&mut self, group_by: LogGroupBy) {
         self.group_by = group_by;
-        self.view_mode = if self.group_by == LogGroupBy::None {
+        self.groups.view_mode = if self.group_by == LogGroupBy::None {
             LogViewMode::Flat
         } else {
             LogViewMode::GroupSummary
         };
         self.rebuild_group_summaries();
-    }
-
-    pub fn enter_selected_group(&mut self) -> bool {
-        if self.view_mode != LogViewMode::GroupSummary {
-            return false;
-        }
-
-        let Some(selected) = self.group_table_state.selected() else {
-            return false;
-        };
-        let Some(group) = self.group_summaries.get(selected) else {
-            return false;
-        };
-
-        self.view_mode = LogViewMode::DrillIn {
-            group_key: group.key.clone(),
-        };
-        if group.log_count > 0 {
-            self.table_state.select(Some(0));
-        } else {
-            self.table_state.select(None);
-        }
-        true
-    }
-
-    pub fn exit_drill_in(&mut self) -> bool {
-        if self.is_drill_in_mode() {
-            self.view_mode = LogViewMode::GroupSummary;
-            return true;
-        }
-        false
-    }
-
-    pub fn is_drill_in_mode(&self) -> bool {
-        matches!(self.view_mode, LogViewMode::DrillIn { .. })
     }
 
     /// Populate the table from Arrow `RecordBatch`es.
@@ -179,55 +135,18 @@ impl LogTable {
 
     /// Move selection up by one row.
     pub fn scroll_up(&mut self) {
-        let row_count = self.row_count();
-        if row_count == 0 {
-            return;
-        }
-
-        if self.view_mode == LogViewMode::GroupSummary {
-            let current = self.group_table_state.selected().unwrap_or(0);
-            let next = if current == 0 {
-                row_count - 1
-            } else {
-                current - 1
-            };
-            self.group_table_state.select(Some(next));
-            return;
-        }
-
-        let current = self.table_state.selected().unwrap_or(0);
-        let next = if current == 0 {
-            row_count - 1
-        } else {
-            current - 1
-        };
-        self.table_state.select(Some(next));
+        self.groups
+            .scroll(self.row_count(), crate::tui::components::previous);
     }
-
-    /// Move selection down by one row.
     pub fn scroll_down(&mut self) {
-        let row_count = self.row_count();
-        if row_count == 0 {
-            return;
-        }
-
-        if self.view_mode == LogViewMode::GroupSummary {
-            let current = self.group_table_state.selected().unwrap_or(0);
-            self.group_table_state
-                .select(Some((current + 1) % row_count));
-            return;
-        }
-
-        let current = self.table_state.selected().unwrap_or(0);
-        self.table_state.select(Some((current + 1) % row_count));
+        self.groups
+            .scroll(self.row_count(), crate::tui::components::next);
     }
-
-    #[allow(dead_code)] // Used by table-focused unit tests
-    /// Return the selected row index, if any.
+    #[cfg(test)]
     pub fn selected_index(&self) -> Option<usize> {
-        match self.view_mode {
-            LogViewMode::GroupSummary => self.group_table_state.selected(),
-            LogViewMode::Flat | LogViewMode::DrillIn { .. } => self.table_state.selected(),
+        match self.groups.view_mode {
+            LogViewMode::GroupSummary => self.groups.group_table_state.selected(),
+            LogViewMode::Flat | LogViewMode::DrillIn { .. } => self.groups.table_state.selected(),
         }
     }
 
@@ -237,49 +156,25 @@ impl LogTable {
             return None;
         };
 
-        match &self.view_mode {
-            LogViewMode::GroupSummary => None,
-            LogViewMode::Flat => self
-                .table_state
-                .selected()
-                .and_then(|idx| rows.get(idx))
-                .map(|row| (columns.as_slice(), row.as_slice())),
-            LogViewMode::DrillIn { group_key } => {
-                let selected = self.table_state.selected()?;
-                let group = self.group_summaries.iter().find(|g| &g.key == group_key)?;
-                let row_idx = *group.traces.get(selected)?;
-                rows.get(row_idx)
-                    .map(|row| (columns.as_slice(), row.as_slice()))
-            }
-        }
+        Some((columns, rows.get(self.groups.selected_row()?)?))
     }
 
-    #[allow(dead_code)] // Used by table-focused unit tests
     /// Total row count for current view mode.
     pub fn row_count(&self) -> usize {
         let LogData::Loaded { rows, .. } = &self.data else {
             return 0;
         };
 
-        match &self.view_mode {
-            LogViewMode::Flat => rows.len(),
-            LogViewMode::GroupSummary => self.group_summaries.len(),
-            LogViewMode::DrillIn { group_key } => self
-                .group_summaries
-                .iter()
-                .find(|g| &g.key == group_key)
-                .map(|g| g.log_count)
-                .unwrap_or(0),
-        }
+        self.groups.visible_count(rows.len())
     }
 
     #[cfg(test)]
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+    pub fn render(&self, frame: &mut Frame, area: Rect, focused: bool) {
         self.render_with_spinner(frame, area, focused, None);
     }
 
     pub fn render_with_spinner(
-        &mut self,
+        &self,
         frame: &mut Frame,
         area: Rect,
         focused: bool,
@@ -291,24 +186,30 @@ impl LogTable {
             Color::DarkGray
         };
 
+        let title = self.title;
         let row_info = match &self.data {
-            LogData::Loaded { rows, .. } => match &self.view_mode {
+            LogData::Loaded { rows, .. } => match &self.groups.view_mode {
                 LogViewMode::Flat => {
-                    let sel = self.table_state.selected().map(|s| s + 1).unwrap_or(0);
-                    format!(" Logs [{sel}/{}] ", rows.len())
+                    let sel = self
+                        .groups
+                        .table_state
+                        .selected()
+                        .map(|s| s + 1)
+                        .unwrap_or(0);
+                    format!(" {title} [{sel}/{}] ", rows.len())
                 }
                 LogViewMode::GroupSummary => {
-                    format!(" Logs [Grouped by {}] ", self.group_by.label())
+                    format!(" {title} [Grouped by {}] ", self.group_by.label())
                 }
                 LogViewMode::DrillIn { group_key } => {
                     format!(
-                        " Logs [{}: {}] (Esc to go back) ",
+                        " {title} [{}: {}] (Esc to go back) ",
                         self.group_by.label(),
                         group_key
                     )
                 }
             },
-            _ => " Logs ".to_string(),
+            _ => format!(" {title} "),
         };
 
         let block = Block::default()
@@ -316,7 +217,7 @@ impl LogTable {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(border_color));
 
-        match self.data.clone() {
+        match &self.data {
             LogData::Loading => {
                 let text = if let Some(s) = spinner {
                     format!("{s} Loading...")
@@ -343,20 +244,10 @@ impl LogTable {
                     return;
                 }
 
-                match self.view_mode {
+                match self.groups.view_mode {
                     LogViewMode::GroupSummary => self.render_group_summary(frame, area, block),
-                    LogViewMode::Flat => {
-                        let indices: Vec<usize> = (0..rows.len()).collect();
-                        self.render_log_table(frame, area, block, &columns, &rows, &indices);
-                    }
-                    LogViewMode::DrillIn { ref group_key } => {
-                        let indices = self
-                            .group_summaries
-                            .iter()
-                            .find(|g| &g.key == group_key)
-                            .map(|g| g.traces.clone())
-                            .unwrap_or_default();
-                        self.render_log_table(frame, area, block, &columns, &rows, &indices);
+                    LogViewMode::Flat | LogViewMode::DrillIn { .. } => {
+                        self.render_log_table(frame, area, block, columns, rows)
                     }
                 }
             }
@@ -364,13 +255,12 @@ impl LogTable {
     }
 
     fn render_log_table(
-        &mut self,
+        &self,
         frame: &mut Frame,
         area: Rect,
         block: Block,
         columns: &[String],
         rows: &[Vec<String>],
-        indices: &[usize],
     ) {
         let header = Row::new(columns.to_vec())
             .style(
@@ -381,13 +271,13 @@ impl LogTable {
             .bottom_margin(1);
 
         let severity_idx = self.severity_col_idx;
-        let table_rows: Vec<Row> = indices
-            .iter()
-            .filter_map(|&idx| rows.get(idx))
+        let table_rows: Vec<Row> = self
+            .groups
+            .visible_rows(rows)
             .map(|row| {
                 let severity = severity_idx.and_then(|i| row.get(i).map(|s| s.as_str()));
                 let style = severity_style(severity);
-                Row::new(row.clone()).style(style)
+                Row::new(row.iter().map(String::as_str)).style(style)
             })
             .collect();
 
@@ -401,82 +291,21 @@ impl LogTable {
                     .add_modifier(Modifier::BOLD),
             );
 
-        frame.render_stateful_widget(table, area, &mut self.table_state);
+        frame.render_stateful_widget(table, area, &mut { self.groups.table_state });
     }
 
-    fn render_group_summary(&mut self, frame: &mut Frame, area: Rect, block: Block) {
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-
-        let bar_height = (self.group_summaries.len() as u16)
-            .saturating_add(2)
-            .clamp(4, 8);
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(bar_height), Constraint::Min(6)])
-            .split(inner);
-
-        let bar_block = Block::default()
-            .title(" Distribution ")
-            .borders(Borders::ALL);
-        let bar_inner = bar_block.inner(chunks[0]);
-        frame.render_widget(bar_block, chunks[0]);
-
-        if self.group_summaries.is_empty() {
-            frame.render_widget(Paragraph::new("No groups"), bar_inner);
-        } else {
-            let palette = [
-                Color::Cyan,
-                Color::Green,
-                Color::Yellow,
-                Color::Magenta,
-                Color::Blue,
-                Color::Red,
-            ];
-            let max_count = self
-                .group_summaries
-                .iter()
-                .map(|g| g.log_count)
-                .max()
-                .unwrap_or(1);
-            let label_space = 24usize;
-            let max_bar_width = usize::from(bar_inner.width)
-                .saturating_sub(label_space)
-                .max(1);
-
-            let lines: Vec<Line> = self
-                .group_summaries
-                .iter()
-                .enumerate()
-                .take(usize::from(bar_inner.height))
-                .map(|(idx, group)| {
-                    let color = palette[idx % palette.len()];
-                    let ratio = if max_count == 0 {
-                        0.0
-                    } else {
-                        group.log_count as f64 / max_count as f64
-                    };
-                    let bar_len = ((ratio * max_bar_width as f64).round() as usize).max(1);
-                    let bar = "█".repeat(bar_len);
-                    Line::from(vec![
-                        Span::styled(bar, Style::default().fg(color)),
-                        Span::raw(format!(" {} ({})", group.key, group.log_count)),
-                    ])
-                })
-                .collect();
-
-            frame.render_widget(Paragraph::new(lines), bar_inner);
-        }
-
-        let header = Row::new(vec!["Group", "Logs"]).style(
+    fn render_group_summary(&self, frame: &mut Frame, area: Rect, block: Block) {
+        let table_area = self.groups.distribution(frame, area, block);
+        let header = Row::new(vec!["Group", self.title]).style(
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         );
         let rows: Vec<Row> = self
+            .groups
             .group_summaries
             .iter()
-            .map(|group| Row::new(vec![group.key.clone(), group.log_count.to_string()]))
+            .map(|group| Row::new(vec![group.key.clone(), group.indices.len().to_string()]))
             .collect();
 
         let table = Table::new(rows, [Constraint::Min(20), Constraint::Length(8)])
@@ -489,78 +318,20 @@ impl LogTable {
             )
             .highlight_symbol("> ");
 
-        frame.render_stateful_widget(table, chunks[1], &mut self.group_table_state);
+        frame.render_stateful_widget(table, table_area, &mut { self.groups.group_table_state });
     }
 
     fn rebuild_group_summaries(&mut self) {
-        let LogData::Loaded { columns, rows } = &self.data else {
-            self.group_summaries.clear();
-            self.table_state.select(None);
-            self.group_table_state.select(None);
-            return;
-        };
-
-        if self.group_by == LogGroupBy::None {
-            self.group_summaries.clear();
-            self.view_mode = LogViewMode::Flat;
-            if rows.is_empty() {
-                self.table_state.select(None);
-            } else {
-                let selected = self
-                    .table_state
-                    .selected()
-                    .unwrap_or(0)
-                    .min(rows.len().saturating_sub(1));
-                self.table_state.select(Some(selected));
-            }
-            self.group_table_state.select(None);
-            return;
-        }
-
-        self.group_summaries = compute_group_summaries(columns, rows, &self.group_by);
-
-        if self.group_summaries.is_empty() {
-            self.group_table_state.select(None);
+        if let LogData::Loaded { columns, rows } = &self.data {
+            self.groups.rebuild(
+                rows.len(),
+                (self.group_by != LogGroupBy::None)
+                    .then(|| compute_group_summaries(columns, rows, &self.group_by)),
+            );
         } else {
-            let selected = self
-                .group_table_state
-                .selected()
-                .unwrap_or(0)
-                .min(self.group_summaries.len() - 1);
-            self.group_table_state.select(Some(selected));
+            self.groups
+                .rebuild(0, (self.group_by != LogGroupBy::None).then(Vec::new))
         }
-
-        match &self.view_mode {
-            LogViewMode::DrillIn { group_key } => {
-                if let Some(group) = self.group_summaries.iter().find(|g| &g.key == group_key) {
-                    if group.log_count == 0 {
-                        self.table_state.select(None);
-                    } else {
-                        let selected = self
-                            .table_state
-                            .selected()
-                            .unwrap_or(0)
-                            .min(group.log_count - 1);
-                        self.table_state.select(Some(selected));
-                    }
-                } else {
-                    self.view_mode = LogViewMode::GroupSummary;
-                    self.table_state.select(None);
-                }
-            }
-            LogViewMode::Flat | LogViewMode::GroupSummary => {
-                self.view_mode = LogViewMode::GroupSummary;
-                self.table_state.select(None);
-            }
-        }
-    }
-}
-
-fn group_key_display(raw: String) -> String {
-    if raw.trim().is_empty() {
-        "(unknown)".to_string()
-    } else {
-        raw
     }
 }
 
@@ -568,28 +339,12 @@ fn compute_group_summaries(
     columns: &[String],
     rows: &[Vec<String>],
     group_by: &LogGroupBy,
-) -> Vec<LogGroupSummary> {
+) -> Vec<Group<()>> {
     if *group_by == LogGroupBy::None {
         return Vec::new();
     }
 
-    let mut grouped: std::collections::BTreeMap<String, Vec<usize>> =
-        std::collections::BTreeMap::new();
-    for (idx, row) in rows.iter().enumerate() {
-        grouped
-            .entry(group_key_display(group_by.key(columns, row)))
-            .or_default()
-            .push(idx);
-    }
-
-    grouped
-        .into_iter()
-        .map(|(key, traces)| LogGroupSummary {
-            key,
-            log_count: traces.len(),
-            traces,
-        })
-        .collect()
+    summarize(rows, |r| group_by.key(columns, r), |_| ())
 }
 
 /// Map severity level to a row style.
@@ -760,14 +515,15 @@ mod tests {
         table.set_data(&batches);
         table.set_group_by(LogGroupBy::Service);
 
-        assert_eq!(table.group_summaries.len(), 2);
+        assert_eq!(table.groups.group_summaries.len(), 2);
         let api = table
+            .groups
             .group_summaries
             .iter()
             .find(|g| g.key == "api")
             .unwrap();
-        assert_eq!(api.log_count, 2);
-        assert_eq!(api.traces, vec![0, 1]);
+        assert_eq!(api.indices.len(), 2);
+        assert_eq!(api.indices, vec![0, 1]);
     }
 
     #[test]
@@ -775,14 +531,17 @@ mod tests {
         let mut table = LogTable::new();
         table.set_data(&make_batches());
         table.set_group_by(LogGroupBy::Service);
-        assert_eq!(table.view_mode, LogViewMode::GroupSummary);
+        assert_eq!(table.groups.view_mode, LogViewMode::GroupSummary);
 
-        assert!(table.enter_selected_group());
-        assert!(matches!(table.view_mode, LogViewMode::DrillIn { .. }));
+        assert!(table.groups.enter());
+        assert!(matches!(
+            table.groups.view_mode,
+            LogViewMode::DrillIn { .. }
+        ));
         assert!(table.selected_row().is_some());
 
-        assert!(table.exit_drill_in());
-        assert_eq!(table.view_mode, LogViewMode::GroupSummary);
+        assert!(table.groups.exit());
+        assert_eq!(table.groups.view_mode, LogViewMode::GroupSummary);
     }
 
     #[test]
@@ -815,7 +574,7 @@ mod tests {
     #[test]
     fn renders_loading_state() {
         let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
-        let mut table = LogTable::new();
+        let table = LogTable::new();
         terminal
             .draw(|frame| table.render(frame, frame.area(), false))
             .unwrap();
@@ -852,5 +611,28 @@ mod tests {
             .unwrap();
         assert_buffer_contains(&terminal, "ERROR");
         assert_buffer_contains(&terminal, "api");
+    }
+    #[test]
+    fn metric_group_by_labels() {
+        assert_eq!(LogGroupBy::None.label(), "None");
+        assert_eq!(LogGroupBy::Service.label(), "Service");
+        assert_eq!(LogGroupBy::MetricType.label(), "Metric Type");
+        assert_eq!(LogGroupBy::ScopeName.label(), "Scope Name");
+    }
+
+    #[test]
+    fn metric_group_by_key_service() {
+        let columns = vec!["service_name".to_string(), "value".to_string()];
+        let row = vec!["my-svc".to_string(), "42".to_string()];
+        let key = LogGroupBy::Service.key(&columns, &row);
+        assert_eq!(key, "my-svc");
+    }
+
+    #[test]
+    fn metric_group_by_key_missing_column() {
+        let columns = vec!["value".to_string()];
+        let row = vec!["42".to_string()];
+        let key = LogGroupBy::Service.key(&columns, &row);
+        assert!(key.is_empty());
     }
 }

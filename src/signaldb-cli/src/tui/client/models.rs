@@ -1,22 +1,5 @@
 //! Data model types for TUI client responses.
 
-/// Parameters for searching traces.
-#[derive(Debug, Clone, Default)]
-pub struct TraceSearchParams {
-    /// Tag filter expression (e.g. `service.name=frontend`)
-    pub tags: Option<String>,
-    /// Minimum span duration filter (e.g. `100ms`)
-    pub min_duration: Option<String>,
-    /// Maximum span duration filter (e.g. `5s`)
-    pub max_duration: Option<String>,
-    /// Maximum number of traces to return
-    pub limit: Option<u32>,
-    /// Start of time range as nanoseconds since epoch.
-    pub start_time_nanos: Option<u64>,
-    /// End of time range as nanoseconds since epoch.
-    pub end_time_nanos: Option<u64>,
-}
-
 /// A single trace result from a search query.
 #[derive(Debug, Clone)]
 pub struct TraceResult {
@@ -160,53 +143,6 @@ impl Default for MetricFilters {
     }
 }
 
-/// Grouping strategy for metric results.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MetricGroupBy {
-    None,
-    Service,
-    MetricType,
-    ScopeName,
-}
-
-impl MetricGroupBy {
-    /// Get the human-readable label for this grouping strategy.
-    pub fn label(&self) -> &str {
-        match self {
-            Self::None => "None",
-            Self::Service => "Service",
-            Self::MetricType => "Metric Type",
-            Self::ScopeName => "Scope Name",
-        }
-    }
-
-    /// Extract grouping key from a row.
-    /// `columns` is the list of column names, `row` is the list of cell values as strings.
-    pub fn key(&self, columns: &[String], row: &[String]) -> String {
-        match self {
-            Self::None => String::new(),
-            Self::Service => {
-                let idx = columns.iter().position(|c| c == "service_name");
-                idx.and_then(|i| row.get(i))
-                    .cloned()
-                    .unwrap_or_else(|| "(unknown)".to_string())
-            }
-            Self::MetricType => {
-                let idx = columns.iter().position(|c| c == "metric_type");
-                idx.and_then(|i| row.get(i))
-                    .cloned()
-                    .unwrap_or_else(|| "(unknown)".to_string())
-            }
-            Self::ScopeName => {
-                let idx = columns.iter().position(|c| c == "scope_name");
-                idx.and_then(|i| row.get(i))
-                    .cloned()
-                    .unwrap_or_else(|| "(unknown)".to_string())
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,29 +193,5 @@ mod tests {
         let filters = MetricFilters::default();
         assert_eq!(filters.limit, 500);
         assert_eq!(filters.service_name, None);
-    }
-
-    #[test]
-    fn metric_group_by_labels() {
-        assert_eq!(MetricGroupBy::None.label(), "None");
-        assert_eq!(MetricGroupBy::Service.label(), "Service");
-        assert_eq!(MetricGroupBy::MetricType.label(), "Metric Type");
-        assert_eq!(MetricGroupBy::ScopeName.label(), "Scope Name");
-    }
-
-    #[test]
-    fn metric_group_by_key_service() {
-        let columns = vec!["service_name".to_string(), "value".to_string()];
-        let row = vec!["my-svc".to_string(), "42".to_string()];
-        let key = MetricGroupBy::Service.key(&columns, &row);
-        assert_eq!(key, "my-svc");
-    }
-
-    #[test]
-    fn metric_group_by_key_missing_column() {
-        let columns = vec!["value".to_string()];
-        let row = vec!["42".to_string()];
-        let key = MetricGroupBy::Service.key(&columns, &row);
-        assert_eq!(key, "(unknown)");
     }
 }

@@ -8,8 +8,8 @@ use ratatui::layout::{Constraint, Direction, Layout};
 
 use super::action::{Action, map_key_to_action};
 use super::client::admin::{AdminClient, AdminClientError};
-use super::client::flight::{FlightClientError, FlightSqlClient};
-use super::client::models::MetricGroupBy;
+
+use super::client::query::{SignalClient, SignalError};
 use super::components::Component;
 use super::components::admin::AdminPanel;
 use super::components::command_palette::{CommandPalette, PaletteAction, PaletteCommand};
@@ -46,7 +46,7 @@ pub struct App {
     context_selector: SelectorPopup,
     command_palette: CommandPalette,
     time_range_selector: TimeRangeSelector,
-    flight_client: FlightSqlClient,
+    signal_client: SignalClient,
     admin_client: Option<AdminClient>,
 }
 
@@ -83,8 +83,8 @@ impl App {
             .as_deref()
             .and_then(|key| AdminClient::new(&url, key).ok());
 
-        let flight_client = FlightSqlClient::new(
-            flight_url.clone(),
+        let signal_client = SignalClient::new(
+            url.clone(),
             api_key.clone(),
             tenant_id.clone(),
             dataset_id.clone(),
@@ -106,7 +106,7 @@ impl App {
             context_selector: SelectorPopup::new("Select Context"),
             command_palette: CommandPalette::new(),
             time_range_selector: TimeRangeSelector::new(),
-            flight_client,
+            signal_client,
             admin_client,
         }
     }
@@ -278,8 +278,8 @@ impl App {
             Action::SetTenant(ref tenant) => {
                 self.state.active_tenant = Some(tenant.clone());
                 self.state.active_dataset = None;
-                self.flight_client.set_tenant_id(Some(tenant.clone()));
-                self.flight_client.set_dataset_id(None);
+                self.signal_client.set_tenant_id(Some(tenant.clone()));
+                self.signal_client.set_dataset_id(None);
                 self.state.pending_context_refresh = true;
                 self.state.loading = true;
                 self.state.active_overlay = ActiveOverlay::None;
@@ -288,7 +288,7 @@ impl App {
             }
             Action::SetDataset(ref dataset) => {
                 self.state.active_dataset = Some(dataset.clone());
-                self.flight_client.set_dataset_id(Some(dataset.clone()));
+                self.signal_client.set_dataset_id(Some(dataset.clone()));
                 self.state.pending_context_refresh = true;
                 self.state.loading = true;
                 self.state.active_overlay = ActiveOverlay::None;
@@ -461,6 +461,9 @@ impl App {
             return;
         }
 
+        if self.state.pending_context_refresh && self.state.active_tab == Tab::Traces {
+            self.traces.refresh();
+        }
         self.state.pending_context_refresh = false;
 
         match self.state.active_tab {
@@ -474,9 +477,10 @@ impl App {
 
     async fn refresh_dashboard(&mut self) {
         match self
-            .flight_client
+            .signal_client
             .query_system_metrics(
                 super::components::dashboard::service_health::ServiceHealthPanel::query(),
+                &self.state.time_range,
             )
             .await
         {
@@ -485,16 +489,19 @@ impl App {
                 self.mark_connected();
             }
             Err(err) => {
-                let msg = self.flight_error_message(&err);
+                let msg = self.signal_error_message(&err);
                 self.dashboard.service_health_mut().set_error(msg);
-                self.handle_flight_error(err);
+                self.handle_signal_error(err);
                 return;
             }
         }
 
         match self
-            .flight_client
-            .query_system_metrics(super::components::dashboard::wal_status::WalStatusPanel::query())
+            .signal_client
+            .query_system_metrics(
+                super::components::dashboard::wal_status::WalStatusPanel::query(),
+                &self.state.time_range,
+            )
             .await
         {
             Ok(batches) => {
@@ -502,15 +509,18 @@ impl App {
                 self.mark_connected();
             }
             Err(err) => {
-                let msg = self.flight_error_message(&err);
+                let msg = self.signal_error_message(&err);
                 self.dashboard.wal_status_mut().set_error(msg);
-                self.handle_flight_error(err);
+                self.handle_signal_error(err);
             }
         }
 
         match self
-            .flight_client
-            .query_system_metrics(super::components::dashboard::pool_stats::PoolStatsPanel::query())
+            .signal_client
+            .query_system_metrics(
+                super::components::dashboard::pool_stats::PoolStatsPanel::query(),
+                &self.state.time_range,
+            )
             .await
         {
             Ok(batches) => {
@@ -518,16 +528,17 @@ impl App {
                 self.mark_connected();
             }
             Err(err) => {
-                let msg = self.flight_error_message(&err);
+                let msg = self.signal_error_message(&err);
                 self.dashboard.pool_stats_mut().set_error(msg);
-                self.handle_flight_error(err);
+                self.handle_signal_error(err);
             }
         }
 
         match self
-            .flight_client
+            .signal_client
             .query_system_metrics(
                 super::components::dashboard::system_resources::SystemResourcesPanel::query(),
+                &self.state.time_range,
             )
             .await
         {
@@ -536,9 +547,9 @@ impl App {
                 self.mark_connected();
             }
             Err(err) => {
-                let msg = self.flight_error_message(&err);
+                let msg = self.signal_error_message(&err);
                 self.dashboard.system_resources_mut().set_error(msg);
-                self.handle_flight_error(err);
+                self.handle_signal_error(err);
             }
         }
 
@@ -568,30 +579,34 @@ impl App {
 
     async fn refresh_traces(&mut self) {
         if let Some(trace_id) = self.traces.take_pending_trace_id() {
-            match self.flight_client.get_trace(&trace_id).await {
+            match self.signal_client.get_trace(&trace_id).await {
                 Ok(detail) => {
                     self.traces.set_trace_detail(detail);
                     self.mark_connected();
                 }
                 Err(err) => {
-                    let msg = self.flight_error_message(&err);
+                    let msg = self.signal_error_message(&err);
                     self.traces.set_error(msg);
-                    self.handle_flight_error(err);
+                    self.handle_signal_error(err);
                 }
             }
             return;
         }
 
         if let Some(params) = self.traces.take_pending_search() {
-            match self.flight_client.search_traces(&params).await {
+            match self
+                .signal_client
+                .search_traces(&params, &self.state.time_range)
+                .await
+            {
                 Ok(results) => {
                     self.traces.set_search_results(results);
                     self.mark_connected();
                 }
                 Err(err) => {
-                    let msg = self.flight_error_message(&err);
+                    let msg = self.signal_error_message(&err);
                     self.traces.set_error(msg);
-                    self.handle_flight_error(err);
+                    self.handle_signal_error(err);
                 }
             }
         }
@@ -600,15 +615,19 @@ impl App {
     async fn refresh_logs(&mut self) {
         self.logs.refresh();
         if let Some(query) = self.logs.take_pending_query() {
-            match self.flight_client.query_sql(&query).await {
+            match self
+                .signal_client
+                .query_pipeline("logs", &query, &self.state.time_range)
+                .await
+            {
                 Ok(batches) => {
                     self.logs.set_data(&batches);
                     self.mark_connected();
                 }
                 Err(err) => {
-                    let msg = self.flight_error_message(&err);
+                    let msg = self.signal_error_message(&err);
                     self.logs.set_error(msg);
-                    self.handle_flight_error(err);
+                    self.handle_signal_error(err);
                 }
             }
         }
@@ -617,15 +636,19 @@ impl App {
     async fn refresh_metrics(&mut self) {
         self.metrics.refresh();
         if self.metrics.take_pending_discovery() {
-            match self.flight_client.discover_metric_names().await {
+            match self
+                .signal_client
+                .discover_metric_names(&self.state.time_range)
+                .await
+            {
                 Ok(names) => {
                     self.metrics.set_metric_names(names);
                     self.mark_connected();
                 }
                 Err(err) => {
-                    let msg = self.flight_error_message(&err);
+                    let msg = self.signal_error_message(&err);
                     self.metrics.set_error(msg);
-                    self.handle_flight_error(err);
+                    self.handle_signal_error(err);
                 }
             }
             return;
@@ -633,8 +656,8 @@ impl App {
 
         if let Some((name, metric_type, filters)) = self.metrics.take_pending_metric_query() {
             match self
-                .flight_client
-                .query_metric(&name, &metric_type, &filters)
+                .signal_client
+                .query_metric(&name, &metric_type, &filters, &self.state.time_range)
                 .await
             {
                 Ok(batches) => {
@@ -642,24 +665,28 @@ impl App {
                     self.mark_connected();
                 }
                 Err(err) => {
-                    let msg = self.flight_error_message(&err);
+                    let msg = self.signal_error_message(&err);
                     self.metrics.set_error(msg);
-                    self.handle_flight_error(err);
+                    self.handle_signal_error(err);
                 }
             }
             return;
         }
 
         if let Some(query) = self.metrics.take_pending_query() {
-            match self.flight_client.query_sql(&query).await {
+            match self
+                .signal_client
+                .query_pipeline("metrics", &query, &self.state.time_range)
+                .await
+            {
                 Ok(batches) => {
                     self.metrics.set_data(&batches);
                     self.mark_connected();
                 }
                 Err(err) => {
-                    let msg = self.flight_error_message(&err);
+                    let msg = self.signal_error_message(&err);
                     self.metrics.set_error(msg);
-                    self.handle_flight_error(err);
+                    self.handle_signal_error(err);
                 }
             }
         }
@@ -691,18 +718,18 @@ impl App {
         self.state.clear_error();
     }
 
-    fn handle_flight_error(&mut self, err: FlightClientError) {
+    fn handle_signal_error(&mut self, err: SignalError) {
         match err {
-            FlightClientError::Auth(_) => {
+            SignalError::Auth(_) => {
                 self.state
                     .set_error("Authentication failed - check API key");
             }
-            FlightClientError::Connection(_) => {
+            SignalError::Connection(_) => {
                 self.state.connection_status = ConnectionStatus::Disconnected;
                 self.state.set_error("Disconnected - retrying on next tick");
                 self.set_active_tab_error("Disconnected - retrying on next tick");
             }
-            FlightClientError::Query(msg) => {
+            SignalError::Query(msg) => {
                 self.state.set_error(msg);
             }
         }
@@ -752,11 +779,11 @@ impl App {
         }
     }
 
-    fn flight_error_message(&self, err: &FlightClientError) -> String {
+    fn signal_error_message(&self, err: &SignalError) -> String {
         match err {
-            FlightClientError::Auth(_) => "Authentication failed - check API key".to_string(),
-            FlightClientError::Connection(_) => "Disconnected - retrying on next tick".to_string(),
-            FlightClientError::Query(msg) => msg.clone(),
+            SignalError::Auth(_) => "Authentication failed - check API key".to_string(),
+            SignalError::Connection(_) => "Disconnected - retrying on next tick".to_string(),
+            SignalError::Query(msg) => msg.clone(),
         }
     }
 
@@ -825,12 +852,12 @@ impl App {
         }
     }
 
-    fn parse_metric_group_by_attr(attr: &str) -> Option<MetricGroupBy> {
+    fn parse_metric_group_by_attr(attr: &str) -> Option<LogGroupBy> {
         match attr.trim().to_lowercase().as_str() {
-            "none" => Some(MetricGroupBy::None),
-            "service" => Some(MetricGroupBy::Service),
-            "type" | "metric_type" => Some(MetricGroupBy::MetricType),
-            "scope" | "scope_name" => Some(MetricGroupBy::ScopeName),
+            "none" => Some(LogGroupBy::None),
+            "service" => Some(LogGroupBy::Service),
+            "type" | "metric_type" => Some(LogGroupBy::MetricType),
+            "scope" | "scope_name" => Some(LogGroupBy::ScopeName),
             _ => None,
         }
     }
@@ -1085,27 +1112,27 @@ mod tests {
     fn parse_metric_group_by_attr_supports_aliases() {
         assert_eq!(
             App::parse_metric_group_by_attr("service"),
-            Some(MetricGroupBy::Service)
+            Some(LogGroupBy::Service)
         );
         assert_eq!(
             App::parse_metric_group_by_attr("type"),
-            Some(MetricGroupBy::MetricType)
+            Some(LogGroupBy::MetricType)
         );
         assert_eq!(
             App::parse_metric_group_by_attr("metric_type"),
-            Some(MetricGroupBy::MetricType)
+            Some(LogGroupBy::MetricType)
         );
         assert_eq!(
             App::parse_metric_group_by_attr("scope"),
-            Some(MetricGroupBy::ScopeName)
+            Some(LogGroupBy::ScopeName)
         );
         assert_eq!(
             App::parse_metric_group_by_attr("scope_name"),
-            Some(MetricGroupBy::ScopeName)
+            Some(LogGroupBy::ScopeName)
         );
         assert_eq!(
             App::parse_metric_group_by_attr("none"),
-            Some(MetricGroupBy::None)
+            Some(LogGroupBy::None)
         );
         assert_eq!(App::parse_metric_group_by_attr("unknown"), None);
     }

@@ -82,7 +82,7 @@ impl CommandPalette {
                 if !self.completions.is_empty() {
                     // Cycle through completions
                     self.selected_completion =
-                        (self.selected_completion + 1) % self.completions.len();
+                        super::next(self.selected_completion, self.completions.len());
                     // Fill input with selected completion
                     self.input
                         .set_text(&self.completions[self.selected_completion]);
@@ -92,18 +92,15 @@ impl CommandPalette {
             }
             KeyCode::Up => {
                 if !self.completions.is_empty() {
-                    self.selected_completion = if self.selected_completion == 0 {
-                        self.completions.len() - 1
-                    } else {
-                        self.selected_completion - 1
-                    };
+                    self.selected_completion =
+                        super::previous(self.selected_completion, self.completions.len());
                 }
                 PaletteAction::None
             }
             KeyCode::Down => {
                 if !self.completions.is_empty() {
                     self.selected_completion =
-                        (self.selected_completion + 1) % self.completions.len();
+                        super::next(self.selected_completion, self.completions.len());
                 }
                 PaletteAction::None
             }

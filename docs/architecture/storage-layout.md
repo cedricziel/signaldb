@@ -1214,9 +1214,12 @@ qualifier; an unqualified name shadows record, then scope, then resource.
 - **Retrieval-only fields** can be read but not used in predicates: span
   events, the `{scope}.attributes` bags (which return the original `AnyValue`s,
   residue content included), and the metric bucket, bound and quantile lists.
-- **Metrics** are one logical source: `metric.type`, `metric.temporality` and
-  `metric.monotonic` are fields on it, not separate per-type sources. Exemplars
-  are the sibling `exemplars` source.
+- **Metrics** share one logical source. Use `metric.type`,
+  `metric.temporality` and `metric.monotonic` to distinguish data points.
+  The logical fields `metric.description`, `metric.unit` and `scope.name`
+  expose existing columns in `metrics.physical-v4`. Project `point.attributes`,
+  `scope.attributes` and `resource.attributes` separately to preserve the
+  level of each key. Exemplars use the sibling `exemplars` source.
 - **`physical_only`** columns exist in a table but are not logical fields
   (computed, partition, and other storage-only columns). Physical names are
   rejected in queries.

@@ -109,8 +109,7 @@ signaldb-cli query --sql "SELECT DISTINCT service_name FROM traces" --format jso
 - SQL is for ad-hoc exploration; to query metrics with PromQL over the
   Prometheus-compatible HTTP API, see [Query metrics with
   PromQL](querying-promql.md).
-- `signaldb-cli tui` starts an interactive terminal UI over the same
-  endpoints.
+- `signaldb-cli tui` opens the [Query IR pipeline editor](querying-ir.md#terminal-ui).
 - The Tempo-compatible HTTP API serves Grafana trace views — see the
   [Tempo API reference](tempo-api-reference.md).
 - [Grafana datasource options](grafana-datasource.md) for dashboards.

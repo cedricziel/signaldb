@@ -1,10 +1,10 @@
 //! Trace list table displaying search results.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Row, Table, TableState};
+
+use ratatui::widgets::{Block, Borders, Paragraph, Row, Table};
 
 use crate::tui::client::models::TraceResult;
 use crate::tui::format::format_duration_ms as format_duration;
@@ -45,52 +45,32 @@ impl GroupBy {
     }
 }
 
-/// Summary of a group of traces.
-#[derive(Debug, Clone)]
-pub struct GroupSummary {
-    pub key: String,
-    pub trace_count: usize,
+pub use crate::tui::components::grouped::ViewMode as TraceViewMode;
+use crate::tui::components::grouped::{Group, GroupableTable, summarize};
+#[derive(Debug, Clone, Default)]
+pub struct DurationStats {
     pub avg_duration_ms: f64,
     pub p99_duration_ms: f64,
-    pub traces: Vec<usize>,
 }
-
-/// View mode for the trace list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TraceViewMode {
-    /// Flat list of all traces (no grouping).
-    Flat,
-    /// Grouped summary view (bar chart + table).
-    GroupSummary,
-    /// Drilled into a specific group, showing its traces.
-    DrillIn { group_key: String },
-}
-
 /// Trace search results table with scrollable selection.
 pub struct TraceList {
     pub data: TraceData,
-    pub table_state: TableState,
+    pub groups: GroupableTable<DurationStats>,
     pub group_by: GroupBy,
-    pub view_mode: TraceViewMode,
-    pub group_summaries: Vec<GroupSummary>,
-    pub group_table_state: TableState,
 }
 
 impl TraceList {
     pub fn new() -> Self {
         Self {
             data: TraceData::Loading,
-            table_state: TableState::default(),
+            groups: GroupableTable::default(),
             group_by: GroupBy::None,
-            view_mode: TraceViewMode::Flat,
-            group_summaries: Vec::new(),
-            group_table_state: TableState::default(),
         }
     }
 
     pub fn set_group_by(&mut self, group_by: GroupBy) {
         self.group_by = group_by;
-        self.view_mode = if self.group_by == GroupBy::None {
+        self.groups.view_mode = if self.group_by == GroupBy::None {
             TraceViewMode::Flat
         } else {
             TraceViewMode::GroupSummary
@@ -108,88 +88,20 @@ impl TraceList {
     }
 
     pub fn scroll_up(&mut self) {
-        let row_count = self.row_count();
-        if row_count == 0 {
-            return;
-        }
-
-        if self.view_mode == TraceViewMode::GroupSummary {
-            let current = self.group_table_state.selected().unwrap_or(0);
-            let next = if current == 0 {
-                row_count - 1
-            } else {
-                current - 1
-            };
-            self.group_table_state.select(Some(next));
-            return;
-        }
-
-        let current = self.table_state.selected().unwrap_or(0);
-        let next = if current == 0 {
-            row_count - 1
-        } else {
-            current - 1
-        };
-        self.table_state.select(Some(next));
+        self.groups
+            .scroll(self.row_count(), crate::tui::components::previous);
     }
-
     pub fn scroll_down(&mut self) {
-        let row_count = self.row_count();
-        if row_count == 0 {
-            return;
-        }
-
-        if self.view_mode == TraceViewMode::GroupSummary {
-            let current = self.group_table_state.selected().unwrap_or(0);
-            self.group_table_state
-                .select(Some((current + 1) % row_count));
-            return;
-        }
-
-        let current = self.table_state.selected().unwrap_or(0);
-        self.table_state.select(Some((current + 1) % row_count));
+        self.groups
+            .scroll(self.row_count(), crate::tui::components::next);
     }
-
-    pub fn is_drill_in_mode(&self) -> bool {
-        matches!(self.view_mode, TraceViewMode::DrillIn { .. })
-    }
-
-    pub fn enter_selected_group(&mut self) -> bool {
-        if self.view_mode != TraceViewMode::GroupSummary {
-            return false;
-        }
-
-        let Some(selected) = self.group_table_state.selected() else {
-            return false;
-        };
-        let Some(group) = self.group_summaries.get(selected) else {
-            return false;
-        };
-
-        self.view_mode = TraceViewMode::DrillIn {
-            group_key: group.key.clone(),
-        };
-        if group.trace_count > 0 {
-            self.table_state.select(Some(0));
-        } else {
-            self.table_state.select(None);
-        }
-        true
-    }
-
-    pub fn exit_drill_in(&mut self) -> bool {
-        if self.is_drill_in_mode() {
-            self.view_mode = TraceViewMode::GroupSummary;
-            return true;
-        }
-        false
-    }
-
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn selected_index(&self) -> Option<usize> {
-        match self.view_mode {
-            TraceViewMode::GroupSummary => self.group_table_state.selected(),
-            TraceViewMode::Flat | TraceViewMode::DrillIn { .. } => self.table_state.selected(),
+        match self.groups.view_mode {
+            TraceViewMode::GroupSummary => self.groups.group_table_state.selected(),
+            TraceViewMode::Flat | TraceViewMode::DrillIn { .. } => {
+                self.groups.table_state.selected()
+            }
         }
     }
 
@@ -198,43 +110,24 @@ impl TraceList {
             return None;
         };
 
-        match &self.view_mode {
-            TraceViewMode::GroupSummary => None,
-            TraceViewMode::Flat => self.table_state.selected().and_then(|idx| results.get(idx)),
-            TraceViewMode::DrillIn { group_key } => {
-                let selected = self.table_state.selected()?;
-                let group = self.group_summaries.iter().find(|g| &g.key == group_key)?;
-                let trace_idx = *group.traces.get(selected)?;
-                results.get(trace_idx)
-            }
-        }
+        results.get(self.groups.selected_row()?)
     }
 
-    #[allow(dead_code)]
     pub fn row_count(&self) -> usize {
         let TraceData::Loaded(results) = &self.data else {
             return 0;
         };
 
-        match &self.view_mode {
-            TraceViewMode::Flat => results.len(),
-            TraceViewMode::GroupSummary => self.group_summaries.len(),
-            TraceViewMode::DrillIn { group_key } => self
-                .group_summaries
-                .iter()
-                .find(|g| &g.key == group_key)
-                .map(|g| g.trace_count)
-                .unwrap_or(0),
-        }
+        self.groups.visible_count(results.len())
     }
 
     #[cfg(test)]
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+    pub fn render(&self, frame: &mut Frame, area: Rect, focused: bool) {
         self.render_with_spinner(frame, area, focused, None);
     }
 
     pub fn render_with_spinner(
-        &mut self,
+        &self,
         frame: &mut Frame,
         area: Rect,
         focused: bool,
@@ -247,9 +140,14 @@ impl TraceList {
         };
 
         let row_info = match &self.data {
-            TraceData::Loaded(results) => match &self.view_mode {
+            TraceData::Loaded(results) => match &self.groups.view_mode {
                 TraceViewMode::Flat => {
-                    let sel = self.table_state.selected().map(|s| s + 1).unwrap_or(0);
+                    let sel = self
+                        .groups
+                        .table_state
+                        .selected()
+                        .map(|s| s + 1)
+                        .unwrap_or(0);
                     format!(" Traces [{sel}/{}]", results.len())
                 }
                 TraceViewMode::GroupSummary => {
@@ -271,7 +169,7 @@ impl TraceList {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(border_color));
 
-        match self.data.clone() {
+        match &self.data {
             TraceData::Loading => {
                 let text = if let Some(s) = spinner {
                     format!("{s} Searching traces...")
@@ -298,10 +196,10 @@ impl TraceList {
                     return;
                 }
 
-                match self.view_mode {
+                match self.groups.view_mode {
                     TraceViewMode::GroupSummary => self.render_group_summary(frame, area, block),
                     TraceViewMode::Flat | TraceViewMode::DrillIn { .. } => {
-                        self.render_trace_table(frame, area, block, &results)
+                        self.render_trace_table(frame, area, block, results)
                     }
                 }
             }
@@ -309,23 +207,12 @@ impl TraceList {
     }
 
     fn render_trace_table(
-        &mut self,
+        &self,
         frame: &mut Frame,
         area: Rect,
         block: Block,
         results: &[TraceResult],
     ) {
-        let indices: Vec<usize> = match &self.view_mode {
-            TraceViewMode::Flat => (0..results.len()).collect(),
-            TraceViewMode::DrillIn { group_key } => self
-                .group_summaries
-                .iter()
-                .find(|g| &g.key == group_key)
-                .map(|g| g.traces.clone())
-                .unwrap_or_default(),
-            TraceViewMode::GroupSummary => Vec::new(),
-        };
-
         let header = Row::new(vec![
             "Trace ID",
             "Service",
@@ -341,9 +228,9 @@ impl TraceList {
         )
         .bottom_margin(1);
 
-        let rows: Vec<Row> = indices
-            .iter()
-            .filter_map(|&idx| results.get(idx))
+        let rows: Vec<Row> = self
+            .groups
+            .visible_rows(results)
             .map(|trace| {
                 let style = if trace.duration_ms > 1000.0 {
                     Style::default().fg(Color::Red)
@@ -383,73 +270,11 @@ impl TraceList {
                     .add_modifier(Modifier::BOLD),
             );
 
-        frame.render_stateful_widget(table, area, &mut self.table_state);
+        frame.render_stateful_widget(table, area, &mut { self.groups.table_state });
     }
 
-    fn render_group_summary(&mut self, frame: &mut Frame, area: Rect, block: Block) {
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-
-        let bar_height = (self.group_summaries.len() as u16)
-            .saturating_add(2)
-            .clamp(4, 8);
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(bar_height), Constraint::Min(6)])
-            .split(inner);
-
-        let bar_block = Block::default()
-            .title(" Distribution ")
-            .borders(Borders::ALL);
-        let bar_inner = bar_block.inner(chunks[0]);
-        frame.render_widget(bar_block, chunks[0]);
-
-        if self.group_summaries.is_empty() {
-            frame.render_widget(Paragraph::new("No groups"), bar_inner);
-        } else {
-            let palette = [
-                Color::Cyan,
-                Color::Green,
-                Color::Yellow,
-                Color::Magenta,
-                Color::Blue,
-                Color::Red,
-            ];
-            let max_count = self
-                .group_summaries
-                .iter()
-                .map(|g| g.trace_count)
-                .max()
-                .unwrap_or(1);
-            let label_space = 24usize;
-            let max_bar_width = usize::from(bar_inner.width)
-                .saturating_sub(label_space)
-                .max(1);
-
-            let lines: Vec<Line> = self
-                .group_summaries
-                .iter()
-                .enumerate()
-                .take(usize::from(bar_inner.height))
-                .map(|(idx, group)| {
-                    let color = palette[idx % palette.len()];
-                    let ratio = if max_count == 0 {
-                        0.0
-                    } else {
-                        group.trace_count as f64 / max_count as f64
-                    };
-                    let bar_len = ((ratio * max_bar_width as f64).round() as usize).max(1);
-                    let bar = "█".repeat(bar_len);
-                    Line::from(vec![
-                        Span::styled(bar, Style::default().fg(color)),
-                        Span::raw(format!(" {} ({})", group.key, group.trace_count)),
-                    ])
-                })
-                .collect();
-
-            frame.render_widget(Paragraph::new(lines), bar_inner);
-        }
-
+    fn render_group_summary(&self, frame: &mut Frame, area: Rect, block: Block) {
+        let table_area = self.groups.distribution(frame, area, block);
         let header = Row::new(vec!["Group", "Traces", "Avg Duration", "P99 Duration"]).style(
             Style::default()
                 .fg(Color::White)
@@ -457,14 +282,15 @@ impl TraceList {
         );
 
         let rows: Vec<Row> = self
+            .groups
             .group_summaries
             .iter()
             .map(|group| {
                 Row::new(vec![
                     group.key.clone(),
-                    group.trace_count.to_string(),
-                    format_duration(group.avg_duration_ms),
-                    format_duration(group.p99_duration_ms),
+                    group.indices.len().to_string(),
+                    format_duration(group.stats.avg_duration_ms),
+                    format_duration(group.stats.p99_duration_ms),
                 ])
             })
             .collect();
@@ -486,68 +312,19 @@ impl TraceList {
             )
             .highlight_symbol("> ");
 
-        frame.render_stateful_widget(table, chunks[1], &mut self.group_table_state);
+        frame.render_stateful_widget(table, table_area, &mut { self.groups.group_table_state });
     }
 
     fn rebuild_group_summaries(&mut self) {
-        let TraceData::Loaded(results) = &self.data else {
-            self.group_summaries.clear();
-            self.table_state.select(None);
-            self.group_table_state.select(None);
-            return;
-        };
-
-        if self.group_by == GroupBy::None {
-            self.group_summaries.clear();
-            self.view_mode = TraceViewMode::Flat;
-            if results.is_empty() {
-                self.table_state.select(None);
-            } else {
-                let selected = self
-                    .table_state
-                    .selected()
-                    .unwrap_or(0)
-                    .min(results.len() - 1);
-                self.table_state.select(Some(selected));
-            }
-            self.group_table_state.select(None);
-            return;
-        }
-
-        self.group_summaries = compute_group_summaries(results, &self.group_by);
-        if self.group_summaries.is_empty() {
-            self.group_table_state.select(None);
+        if let TraceData::Loaded(results) = &self.data {
+            self.groups.rebuild(
+                results.len(),
+                (self.group_by != GroupBy::None)
+                    .then(|| compute_group_summaries(results, &self.group_by)),
+            );
         } else {
-            let selected = self
-                .group_table_state
-                .selected()
-                .unwrap_or(0)
-                .min(self.group_summaries.len() - 1);
-            self.group_table_state.select(Some(selected));
-        }
-
-        match &self.view_mode {
-            TraceViewMode::DrillIn { group_key } => {
-                if let Some(group) = self.group_summaries.iter().find(|g| &g.key == group_key) {
-                    if group.trace_count == 0 {
-                        self.table_state.select(None);
-                    } else {
-                        let selected = self
-                            .table_state
-                            .selected()
-                            .unwrap_or(0)
-                            .min(group.trace_count - 1);
-                        self.table_state.select(Some(selected));
-                    }
-                } else {
-                    self.view_mode = TraceViewMode::GroupSummary;
-                    self.table_state.select(None);
-                }
-            }
-            TraceViewMode::Flat | TraceViewMode::GroupSummary => {
-                self.view_mode = TraceViewMode::GroupSummary;
-                self.table_state.select(None);
-            }
+            self.groups
+                .rebuild(0, (self.group_by != GroupBy::None).then(Vec::new))
         }
     }
 }
@@ -557,14 +334,6 @@ fn truncate_trace_id(id: &str) -> String {
         format!("{}...", &id[..13])
     } else {
         id.to_string()
-    }
-}
-
-fn group_key_display(raw: String) -> String {
-    if raw.trim().is_empty() {
-        "(unknown)".to_string()
-    } else {
-        raw
     }
 }
 
@@ -581,45 +350,25 @@ fn p99_duration_ms(durations: &[f64]) -> f64 {
     sorted[percentile_idx]
 }
 
-fn compute_group_summaries(results: &[TraceResult], group_by: &GroupBy) -> Vec<GroupSummary> {
+fn compute_group_summaries(
+    results: &[TraceResult],
+    group_by: &GroupBy,
+) -> Vec<Group<DurationStats>> {
     if *group_by == GroupBy::None {
         return Vec::new();
     }
 
-    let mut grouped: std::collections::BTreeMap<String, Vec<usize>> =
-        std::collections::BTreeMap::new();
-    for (idx, trace) in results.iter().enumerate() {
-        grouped
-            .entry(group_key_display(group_by.key(trace)))
-            .or_default()
-            .push(idx);
-    }
-
-    grouped
-        .into_iter()
-        .map(|(key, traces)| {
-            let durations: Vec<f64> = traces
-                .iter()
-                .filter_map(|idx| results.get(*idx).map(|t| t.duration_ms))
-                .collect();
-            let total: f64 = durations.iter().sum();
-            let trace_count = traces.len();
-            let avg_duration_ms = if trace_count == 0 {
-                0.0
-            } else {
-                total / trace_count as f64
-            };
-            let p99_duration_ms = p99_duration_ms(&durations);
-
-            GroupSummary {
-                key,
-                trace_count,
-                avg_duration_ms,
-                p99_duration_ms,
-                traces,
+    summarize(
+        results,
+        |r| group_by.key(r),
+        |indices| {
+            let durations: Vec<_> = indices.iter().map(|&i| results[i].duration_ms).collect();
+            DurationStats {
+                avg_duration_ms: durations.iter().sum::<f64>() / durations.len() as f64,
+                p99_duration_ms: p99_duration_ms(&durations),
             }
-        })
-        .collect()
+        },
+    )
 }
 
 #[cfg(test)]
@@ -656,7 +405,7 @@ mod tests {
     #[test]
     fn renders_loading_state() {
         let mut terminal = Terminal::new(TestBackend::new(100, 10)).unwrap();
-        let mut list = TraceList::new();
+        let list = TraceList::new();
         terminal
             .draw(|frame| list.render(frame, frame.area(), false))
             .unwrap();
@@ -739,10 +488,10 @@ mod tests {
         assert_eq!(list.group_by, GroupBy::None);
         list.set_group_by(GroupBy::Service);
         assert_eq!(list.group_by, GroupBy::Service);
-        assert_eq!(list.view_mode, TraceViewMode::GroupSummary);
+        assert_eq!(list.groups.view_mode, TraceViewMode::GroupSummary);
         list.set_group_by(GroupBy::None);
         assert_eq!(list.group_by, GroupBy::None);
-        assert_eq!(list.view_mode, TraceViewMode::Flat);
+        assert_eq!(list.groups.view_mode, TraceViewMode::Flat);
     }
 
     #[test]
@@ -762,9 +511,9 @@ mod tests {
         assert_eq!(summaries.len(), 2);
 
         let frontend = summaries.iter().find(|g| g.key == "frontend").unwrap();
-        assert_eq!(frontend.trace_count, 2);
-        assert!((frontend.avg_duration_ms - 100.0).abs() < f64::EPSILON);
-        assert!((frontend.p99_duration_ms - 150.0).abs() < f64::EPSILON);
+        assert_eq!(frontend.indices.len(), 2);
+        assert!((frontend.stats.avg_duration_ms - 100.0).abs() < f64::EPSILON);
+        assert!((frontend.stats.p99_duration_ms - 150.0).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -772,14 +521,17 @@ mod tests {
         let mut list = TraceList::new();
         list.set_data(make_results());
         list.set_group_by(GroupBy::Service);
-        assert_eq!(list.view_mode, TraceViewMode::GroupSummary);
+        assert_eq!(list.groups.view_mode, TraceViewMode::GroupSummary);
 
-        assert!(list.enter_selected_group());
-        assert!(matches!(list.view_mode, TraceViewMode::DrillIn { .. }));
+        assert!(list.groups.enter());
+        assert!(matches!(
+            list.groups.view_mode,
+            TraceViewMode::DrillIn { .. }
+        ));
         assert!(list.selected_trace().is_some());
 
-        assert!(list.exit_drill_in());
-        assert_eq!(list.view_mode, TraceViewMode::GroupSummary);
+        assert!(list.groups.exit());
+        assert_eq!(list.groups.view_mode, TraceViewMode::GroupSummary);
     }
 
     #[test]
@@ -816,7 +568,7 @@ mod tests {
         let mut list = TraceList::new();
         list.set_data(make_results());
         list.set_group_by(GroupBy::Service);
-        list.enter_selected_group();
+        list.groups.enter();
         terminal
             .draw(|frame| list.render(frame, frame.area(), true))
             .unwrap();

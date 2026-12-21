@@ -50,9 +50,13 @@ enforces this against each signal's current `physical-vN`; add entries to
 `alias_table()` and `containers()` there, and to `known_gap()` only for a
 documented pre-existing gap.
 
-Bump `LogicalSchema::VERSION` and `logical_schema_version` in `schemas.toml`
-together. `logical_schema_fingerprint_is_pinned` fails until you do, and
-reports the new `FIELD_SET_FINGERPRINT` to paste in.
+When the field set changes, bump `LogicalSchema::VERSION`,
+`logical_schema_version` in `schemas.toml`, and the default in
+`src/common/src/schema/schema_parser.rs` together. Update the version in
+`docs/architecture/overview.md`. Run
+`cargo test -p common --lib schema::logical::tests` and set
+`FIELD_SET_FINGERPRINT` to the value reported by
+`logical_schema_fingerprint_is_pinned`. Rerun the tests to verify both pins.
 
 ## Step 2: Realize it physically in `schemas.toml`
 

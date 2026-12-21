@@ -6,7 +6,7 @@
 use chrono::{DateTime, Utc};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Flex, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState};
 
@@ -63,11 +63,7 @@ impl TimeRangeSelector {
             KeyCode::Up | KeyCode::Char('k') => {
                 if !self.presets.is_empty() {
                     let current = self.list_state.selected().unwrap_or(0);
-                    let new_idx = if current == 0 {
-                        self.presets.len() - 1
-                    } else {
-                        current - 1
-                    };
+                    let new_idx = super::previous(current, self.presets.len());
                     self.list_state.select(Some(new_idx));
                 }
                 TimeRangeAction::None
@@ -75,11 +71,7 @@ impl TimeRangeSelector {
             KeyCode::Down | KeyCode::Char('j') => {
                 if !self.presets.is_empty() {
                     let current = self.list_state.selected().unwrap_or(0);
-                    let new_idx = if current >= self.presets.len() - 1 {
-                        0
-                    } else {
-                        current + 1
-                    };
+                    let new_idx = super::next(current, self.presets.len());
                     self.list_state.select(Some(new_idx));
                 }
                 TimeRangeAction::None
@@ -246,17 +238,7 @@ impl TimeRangeSelector {
     fn modal_area(&self, area: Rect) -> Rect {
         let height = if self.custom_mode { 15 } else { 12 } as u16;
 
-        let horizontal = Layout::default()
-            .direction(ratatui::layout::Direction::Horizontal)
-            .constraints([Constraint::Length(50)])
-            .flex(Flex::Center)
-            .split(area);
-
-        Layout::default()
-            .direction(ratatui::layout::Direction::Vertical)
-            .constraints([Constraint::Length(height)])
-            .flex(Flex::Center)
-            .split(horizontal[0])[0]
+        super::centered(area, 50, height)
     }
 }
 

@@ -231,6 +231,11 @@ There is no `trace_by_id?id=...` ticket form at the Querier; that command exists
 
 The `query_ir` ticket is lowered by `src/querier/src/query/ir_planner.rs` into a DataFusion `DataFrame`; see [the Query IR reference](../users/querying-ir.md) for the document shape. A few lowering details are worth knowing before touching that planner:
 
+- **Terminal queries enter through the router.** The TUI sends IR documents to
+  `POST /api/v1/query`. The router issues the `query_ir` ticket. For metric
+  discovery, the planner maps `metric.description` and `metric.unit` to the
+  instrument columns before grouping. Metric detail queries project the point,
+  scope and resource attribute bags as separate result columns.
 - **Single trace lookup.** A [bare trace ID](../users/querying-ir.md#single-trace-lookup)
   travels in the document without a range. Both the router and querier check
   this shape before execution. The planner skips the time predicate, retaining

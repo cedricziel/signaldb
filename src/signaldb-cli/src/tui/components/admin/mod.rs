@@ -45,14 +45,132 @@ pub struct AdminPanel {
     api_keys: ApiKeysPanel,
     datasets: DatasetsPanel,
     confirm_dialog: ConfirmDialog,
-    pending_delete_context: Option<DeleteContext>,
+    pending_delete_context: Option<Mutation>,
+    confirmed: Option<Mutation>,
     error_message: Option<String>,
 }
 
-enum DeleteContext {
-    Tenant,
-    ApiKey,
-    Dataset,
+#[derive(Debug, Clone)]
+enum Mutation {
+    CreateTenant {
+        id: String,
+        name: String,
+    },
+    UpdateTenant {
+        id: String,
+        name: String,
+    },
+    DeleteTenant {
+        id: String,
+    },
+    CreateKey {
+        tenant_id: String,
+        name: String,
+        scopes: Vec<String>,
+        dataset_id: Option<String>,
+    },
+    RevokeKey {
+        tenant_id: String,
+        key_id: String,
+    },
+    CreateDataset {
+        tenant_id: String,
+        id: String,
+    },
+    DeleteDataset {
+        tenant_id: String,
+        dataset_name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum View {
+    Empty,
+    Detail(usize),
+    Create,
+    Edit(usize),
+}
+
+struct CrudListPanel<const N: usize> {
+    items: Vec<serde_json::Value>,
+    selected: usize,
+    tenant_id: Option<String>,
+    fields: [crate::tui::widgets::text_input::TextInput; N],
+    focus: usize,
+    view: View,
+    pending_action: Option<Mutation>,
+}
+
+impl<const N: usize> CrudListPanel<N> {
+    fn new(placeholders: [&str; N]) -> Self {
+        Self {
+            items: Vec::new(),
+            selected: 0,
+            tenant_id: None,
+            fields: placeholders.map(crate::tui::widgets::text_input::TextInput::with_placeholder),
+            focus: 0,
+            view: View::Empty,
+            pending_action: None,
+        }
+    }
+
+    fn set_data(&mut self, items: Vec<serde_json::Value>) {
+        self.selected = self.selected.min(items.len().saturating_sub(1));
+        self.items = items;
+    }
+
+    fn set_tenant(&mut self, tenant_id: Option<String>) {
+        if self.tenant_id != tenant_id {
+            self.tenant_id = tenant_id;
+            self.set_data(Vec::new());
+            self.view = View::Empty;
+        }
+    }
+
+    fn editing(&self) -> bool {
+        matches!(self.view, View::Create | View::Edit(_))
+    }
+
+    fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        can_create: bool,
+        submit: fn(&Self) -> Option<Mutation>,
+    ) -> bool {
+        if self.editing() {
+            match key.code {
+                KeyCode::Esc => self.view = View::Empty,
+                KeyCode::Tab if self.view == View::Create => self.focus = (self.focus + 1) % N,
+                KeyCode::Enter => {
+                    if let Some(action) = submit(self) {
+                        self.pending_action = Some(action);
+                        self.view = View::Empty;
+                    }
+                }
+                _ => {
+                    self.fields[self.focus].handle_key(key);
+                }
+            }
+            return true;
+        }
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.selected = (self.selected + 1).min(self.items.len().saturating_sub(1))
+            }
+            KeyCode::Char('c') => {
+                if can_create {
+                    self.view = View::Create;
+                    self.focus = 0;
+                    for field in &mut self.fields {
+                        field.clear();
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
 }
 
 impl AdminPanel {
@@ -64,6 +182,7 @@ impl AdminPanel {
             datasets: DatasetsPanel::new(),
             confirm_dialog: ConfirmDialog::new(),
             pending_delete_context: None,
+            confirmed: None,
             error_message: None,
         }
     }
@@ -113,23 +232,27 @@ impl AdminPanel {
         &mut self,
         client: &AdminClient,
     ) -> Result<(), AdminClientError> {
-        if let Some(action) = self.tenants.pending_action.take() {
+        for pending in [
+            &mut self.confirmed,
+            &mut self.tenants.list.pending_action,
+            &mut self.api_keys.list.pending_action,
+            &mut self.datasets.list.pending_action,
+        ] {
+            let Some(action) = pending.take() else {
+                continue;
+            };
             match action {
-                self::tenants::TenantAction::Create { id, name } => {
+                Mutation::CreateTenant { id, name } => {
                     let _ = client.create_tenant(&id, &name).await?;
                 }
-                self::tenants::TenantAction::Update { id, name } => {
+                Mutation::UpdateTenant { id, name } => {
                     let _ = client.update_tenant(&id, &name).await?;
                 }
-                self::tenants::TenantAction::Delete { id } => {
+                Mutation::DeleteTenant { id } => {
                     client.delete_tenant(&id).await?;
                 }
-            }
-        }
 
-        if let Some(action) = self.api_keys.pending_action.take() {
-            match action {
-                self::api_keys::ApiKeyAction::Create {
+                Mutation::CreateKey {
                     tenant_id,
                     name,
                     scopes,
@@ -139,18 +262,14 @@ impl AdminPanel {
                         .create_api_key(&tenant_id, &name, scopes, dataset_id)
                         .await?;
                 }
-                self::api_keys::ApiKeyAction::Revoke { tenant_id, key_id } => {
+                Mutation::RevokeKey { tenant_id, key_id } => {
                     client.revoke_api_key(&tenant_id, &key_id).await?;
                 }
-            }
-        }
 
-        if let Some(action) = self.datasets.pending_action.take() {
-            match action {
-                self::datasets::DatasetAction::Create { tenant_id, id } => {
+                Mutation::CreateDataset { tenant_id, id } => {
                     let _ = client.create_dataset(&tenant_id, &id).await?;
                 }
-                self::datasets::DatasetAction::Delete {
+                Mutation::DeleteDataset {
                     tenant_id,
                     dataset_name,
                 } => {
@@ -158,7 +277,6 @@ impl AdminPanel {
                 }
             }
         }
-
         Ok(())
     }
 
@@ -193,30 +311,17 @@ impl AdminPanel {
             return false;
         }
 
-        match self.sub_tab {
-            AdminSubTab::Tenants => {
-                if let Some(name) = self.tenants.request_delete() {
-                    self.confirm_dialog.show(&name);
-                    self.pending_delete_context = Some(DeleteContext::Tenant);
-                    return true;
-                }
-            }
-            AdminSubTab::Keys => {
-                if let Some(name) = self.api_keys.request_revoke() {
-                    self.confirm_dialog.show(&name);
-                    self.pending_delete_context = Some(DeleteContext::ApiKey);
-                    return true;
-                }
-            }
-            AdminSubTab::Datasets => {
-                if let Some(name) = self.datasets.request_delete() {
-                    self.confirm_dialog.show(&name);
-                    self.pending_delete_context = Some(DeleteContext::Dataset);
-                    return true;
-                }
-            }
-        }
-        false
+        let deletion = match self.sub_tab {
+            AdminSubTab::Tenants => self.tenants.deletion(),
+            AdminSubTab::Keys => self.api_keys.deletion(),
+            AdminSubTab::Datasets => self.datasets.deletion(),
+        };
+        let Some((name, action)) = deletion else {
+            return false;
+        };
+        self.confirm_dialog.show(&name);
+        self.pending_delete_context = Some(action);
+        true
     }
 }
 
@@ -226,13 +331,7 @@ impl Component for AdminPanel {
             if let Some(result) = self.confirm_dialog.handle_key(key) {
                 match result {
                     ConfirmResult::Confirmed => {
-                        if let Some(ctx) = self.pending_delete_context.take() {
-                            match ctx {
-                                DeleteContext::Tenant => self.tenants.confirm_delete(),
-                                DeleteContext::ApiKey => self.api_keys.confirm_revoke(),
-                                DeleteContext::Dataset => self.datasets.confirm_delete(),
-                            }
-                        }
+                        self.confirmed = self.pending_delete_context.take();
                     }
                     ConfirmResult::Cancelled => {
                         self.pending_delete_context = None;
@@ -416,6 +515,16 @@ mod tests {
     }
 
     #[test]
+    fn typing_d_in_a_form_does_not_request_deletion() {
+        let mut panel = AdminPanel::new();
+        panel.set_tenants(sample_tenants());
+        panel.handle_key_event(press(KeyCode::Char('c')));
+        panel.handle_key_event(press(KeyCode::Char('d')));
+        assert!(!panel.confirm_dialog.is_visible());
+        assert_eq!(panel.tenants.list.fields[0].text(), "d");
+    }
+
+    #[test]
     fn confirm_dialog_esc_cancels() {
         let mut panel = AdminPanel::new();
         panel.tenants.set_data(sample_tenants());
@@ -430,12 +539,13 @@ mod tests {
         let mut panel = AdminPanel::new();
         panel.tenants.set_data(sample_tenants());
         panel.handle_key_event(press(KeyCode::Char('d')));
+        panel.set_tenants(vec![serde_json::json!({"id":"other"})]);
         for c in "acme".chars() {
             panel.handle_key_event(press(KeyCode::Char(c)));
         }
         panel.handle_key_event(press(KeyCode::Enter));
         assert!(!panel.confirm_dialog.is_visible());
-        assert!(panel.tenants.pending_action.is_some());
+        assert!(matches!(panel.confirmed,Some(Mutation::DeleteTenant{id}) if id=="acme"));
     }
 
     #[test]

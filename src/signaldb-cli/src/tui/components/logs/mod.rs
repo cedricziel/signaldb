@@ -1,8 +1,7 @@
-//! Logs tab: Flight SQL query interface with dynamic table and detail viewer.
+//! Logs tab: Query IR editor with dynamic table and detail viewer.
 
 pub mod log_detail;
 pub mod log_table;
-pub mod query_bar;
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
@@ -11,11 +10,11 @@ use tui_tree_widget::TreeState;
 
 use self::log_detail::LogDetail;
 use self::log_table::{LogGroupBy, LogTable, LogViewMode};
-use self::query_bar::{QueryBar, QueryBarAction};
 use super::Component;
 use super::selector::{SelectorAction, SelectorItem, SelectorPopup};
 use crate::tui::action::Action;
 use crate::tui::state::AppState;
+use crate::tui::widgets::query_bar::{self, QueryBar, QueryBarAction};
 
 /// Focus state within the Logs tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,12 +48,6 @@ impl LogsPanel {
             show_group_selector: false,
             group_selector: build_group_selector(),
         }
-    }
-
-    #[allow(dead_code)] // Used by focused tests and upcoming integration paths
-    /// Return the current SQL query text.
-    pub fn current_query(&self) -> &str {
-        self.query_bar.query()
     }
 
     /// Feed query results into the table.
@@ -134,18 +127,18 @@ impl Component for LogsPanel {
                     Some(Action::None)
                 }
                 KeyCode::Enter => {
-                    if self.log_table.view_mode == LogViewMode::GroupSummary {
-                        self.log_table.enter_selected_group();
+                    if self.log_table.groups.view_mode == LogViewMode::GroupSummary {
+                        self.log_table.groups.enter();
                     } else {
                         self.show_detail = !self.show_detail;
                     }
                     Some(Action::None)
                 }
                 KeyCode::Esc => {
-                    if self.log_table.exit_drill_in() {
+                    if self.log_table.groups.exit() {
                         return Some(Action::None);
                     }
-                    if self.log_table.view_mode == LogViewMode::GroupSummary {
+                    if self.log_table.groups.view_mode == LogViewMode::GroupSummary {
                         self.log_table.set_group_by(LogGroupBy::None);
                         return Some(Action::None);
                     }
@@ -190,21 +183,13 @@ impl Component for LogsPanel {
         self.query_bar
             .render_with_title(frame, chunks[0], Some(&state.time_range.label()));
 
-        let mut table_clone = LogTable {
-            data: self.log_table.data.clone(),
-            table_state: self.log_table.table_state,
-            severity_col_idx: self.log_table.severity_col_idx,
-            group_by: self.log_table.group_by.clone(),
-            view_mode: self.log_table.view_mode.clone(),
-            group_summaries: self.log_table.group_summaries.clone(),
-            group_table_state: self.log_table.group_table_state,
-        };
         let spinner = if state.loading {
             Some(state.spinner_char())
         } else {
             None
         };
-        table_clone.render_with_spinner(frame, chunks[1], self.focus == Focus::Table, spinner);
+        self.log_table
+            .render_with_spinner(frame, chunks[1], self.focus == Focus::Table, spinner);
 
         if self.show_group_selector {
             self.group_selector.render(frame, chunks[1]);
@@ -347,12 +332,9 @@ mod tests {
         let panel = LogsPanel::new();
         assert_eq!(panel.focus, Focus::Table);
         assert!(panel.pending_query.is_some());
-        assert!(
-            panel
-                .pending_query
-                .as_deref()
-                .unwrap()
-                .contains("service_name")
+        assert_eq!(
+            panel.pending_query.as_deref(),
+            Some(query_bar::DEFAULT_QUERY)
         );
     }
 
@@ -386,16 +368,16 @@ mod tests {
         let mut panel = LogsPanel::new();
         panel.set_data(&make_batches());
         panel.log_table.set_group_by(LogGroupBy::Service);
-        assert_eq!(panel.log_table.view_mode, LogViewMode::GroupSummary);
+        assert_eq!(panel.log_table.groups.view_mode, LogViewMode::GroupSummary);
 
         panel.handle_key_event(press(KeyCode::Enter));
         assert!(matches!(
-            panel.log_table.view_mode,
+            panel.log_table.groups.view_mode,
             LogViewMode::DrillIn { .. }
         ));
 
         panel.handle_key_event(press(KeyCode::Esc));
-        assert_eq!(panel.log_table.view_mode, LogViewMode::GroupSummary);
+        assert_eq!(panel.log_table.groups.view_mode, LogViewMode::GroupSummary);
     }
 
     #[test]

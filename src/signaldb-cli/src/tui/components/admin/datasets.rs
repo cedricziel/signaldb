@@ -1,65 +1,34 @@
 //! Dataset CRUD sub-tab for the Admin panel.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::KeyEvent;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table};
 
-use crate::tui::widgets::text_input::TextInput;
+use super::{CrudListPanel, Mutation};
 
 /// Dataset list sub-tab with create/delete operations.
 pub struct DatasetsPanel {
-    datasets: Vec<serde_json::Value>,
-    selected: usize,
-    tenant_id: Option<String>,
-    creating: bool,
-    id_input: TextInput,
-    pub pending_action: Option<DatasetAction>,
+    pub(super) list: CrudListPanel<1>,
 }
-
-#[derive(Debug, Clone)]
-pub enum DatasetAction {
-    Create {
-        tenant_id: String,
-        id: String,
-    },
-    Delete {
-        tenant_id: String,
-        dataset_name: String,
-    },
-}
-
 impl DatasetsPanel {
     pub fn new() -> Self {
         Self {
-            datasets: Vec::new(),
-            selected: 0,
-            tenant_id: None,
-            creating: false,
-            id_input: TextInput::with_placeholder("dataset-id"),
-            pending_action: None,
+            list: CrudListPanel::new(["dataset-id"]),
         }
+    }
+
+    pub fn set_data(&mut self, items: Vec<serde_json::Value>) {
+        self.list.set_data(items)
     }
 
     pub fn set_tenant(&mut self, tenant_id: Option<String>) {
-        if self.tenant_id != tenant_id {
-            self.tenant_id = tenant_id;
-            self.datasets.clear();
-            self.selected = 0;
-            self.creating = false;
-        }
-    }
-
-    pub fn set_data(&mut self, datasets: Vec<serde_json::Value>) {
-        self.datasets = datasets;
-        if self.selected >= self.datasets.len() && !self.datasets.is_empty() {
-            self.selected = self.datasets.len() - 1;
-        }
+        self.list.set_tenant(tenant_id)
     }
 
     pub fn selected_dataset_name(&self) -> Option<String> {
-        self.datasets.get(self.selected).and_then(|d| {
+        self.list.items.get(self.list.selected).and_then(|d| {
             d.get("name")
                 .or_else(|| d.get("id"))
                 .and_then(|v| v.as_str())
@@ -67,78 +36,32 @@ impl DatasetsPanel {
         })
     }
 
-    pub fn request_delete(&self) -> Option<String> {
-        self.selected_dataset_name()
-    }
-
-    pub fn confirm_delete(&mut self) {
-        if let (Some(tenant_id), Some(dataset_name)) =
-            (&self.tenant_id, self.selected_dataset_name())
-        {
-            self.pending_action = Some(DatasetAction::Delete {
-                tenant_id: tenant_id.clone(),
-                dataset_name,
-            });
+    pub(super) fn deletion(&self) -> Option<(String, Mutation)> {
+        if self.list.editing() {
+            return None;
         }
+        let dataset_name = self.selected_dataset_name()?;
+        Some((
+            dataset_name.clone(),
+            Mutation::DeleteDataset {
+                tenant_id: self.list.tenant_id.clone()?,
+                dataset_name,
+            },
+        ))
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
-        if self.creating {
-            return self.handle_create_key(key);
-        }
-        self.handle_list_key(key)
-    }
-
-    fn handle_list_key(&mut self, key: KeyEvent) -> bool {
-        match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                if self.selected > 0 {
-                    self.selected -= 1;
+        self.list
+            .handle_key(key, self.list.tenant_id.is_some(), |list| {
+                let id = list.fields[0].text().to_owned();
+                if id.is_empty() {
+                    return None;
                 }
-                true
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                if self.selected + 1 < self.datasets.len() {
-                    self.selected += 1;
-                }
-                true
-            }
-            KeyCode::Char('c') => {
-                if self.tenant_id.is_some() {
-                    self.creating = true;
-                    self.id_input.clear();
-                }
-                true
-            }
-            KeyCode::Char('d') => false,
-            _ => false,
-        }
-    }
-
-    fn handle_create_key(&mut self, key: KeyEvent) -> bool {
-        match key.code {
-            KeyCode::Esc => {
-                self.creating = false;
-                true
-            }
-            KeyCode::Enter => {
-                let id = self.id_input.text().to_string();
-                if let Some(tenant_id) = &self.tenant_id
-                    && !id.is_empty()
-                {
-                    self.pending_action = Some(DatasetAction::Create {
-                        tenant_id: tenant_id.clone(),
-                        id,
-                    });
-                    self.creating = false;
-                }
-                true
-            }
-            _ => {
-                self.id_input.handle_key(key);
-                true
-            }
-        }
+                Some(Mutation::CreateDataset {
+                    tenant_id: list.tenant_id.clone()?,
+                    id,
+                })
+            })
     }
 
     pub fn render(&self, frame: &mut Frame, area: Rect) {
@@ -152,7 +75,7 @@ impl DatasetsPanel {
     }
 
     fn render_list(&self, frame: &mut Frame, area: Rect) {
-        let tenant_label = self.tenant_id.as_deref().unwrap_or("none");
+        let tenant_label = self.list.tenant_id.as_deref().unwrap_or("none");
 
         let header = Row::new(vec![
             Cell::from("ID").style(Style::default().add_modifier(Modifier::BOLD)),
@@ -162,7 +85,8 @@ impl DatasetsPanel {
         .height(1);
 
         let rows: Vec<Row> = self
-            .datasets
+            .list
+            .items
             .iter()
             .enumerate()
             .map(|(i, d)| {
@@ -178,7 +102,7 @@ impl DatasetsPanel {
                     .unwrap_or("-");
                 let created = d.get("created_at").and_then(|v| v.as_str()).unwrap_or("-");
 
-                let style = if i == self.selected {
+                let style = if i == self.list.selected {
                     Style::default()
                         .fg(Color::Black)
                         .bg(Color::Green)
@@ -218,7 +142,7 @@ impl DatasetsPanel {
     }
 
     fn render_right_pane(&self, frame: &mut Frame, area: Rect) {
-        if self.creating {
+        if self.list.editing() {
             let block = Block::default()
                 .title(" Create Dataset (Enter: submit, Esc: cancel) ")
                 .borders(Borders::ALL)
@@ -232,9 +156,8 @@ impl DatasetsPanel {
                 .constraints([Constraint::Length(3), Constraint::Min(0)])
                 .split(inner);
 
-            self.id_input
-                .render(frame, form_chunks[0], "Dataset ID", true);
-        } else if self.tenant_id.is_none() {
+            self.list.fields[0].render(frame, form_chunks[0], "Dataset ID", true);
+        } else if self.list.tenant_id.is_none() {
             let msg = Paragraph::new("Select a tenant first (switch to Tenants tab)")
                 .style(Style::default().fg(Color::DarkGray))
                 .block(
@@ -285,8 +208,8 @@ mod tests {
     #[test]
     fn new_panel_is_empty() {
         let panel = DatasetsPanel::new();
-        assert!(panel.datasets.is_empty());
-        assert!(panel.tenant_id.is_none());
+        assert!(panel.list.items.is_empty());
+        assert!(panel.list.tenant_id.is_none());
     }
 
     #[test]
@@ -294,7 +217,7 @@ mod tests {
         let mut panel = DatasetsPanel::new();
         panel.set_data(sample_datasets());
         panel.set_tenant(Some("acme".to_string()));
-        assert!(panel.datasets.is_empty());
+        assert!(panel.list.items.is_empty());
     }
 
     #[test]
@@ -302,39 +225,39 @@ mod tests {
         let mut panel = DatasetsPanel::new();
         panel.set_data(sample_datasets());
         panel.handle_key(press(KeyCode::Down));
-        assert_eq!(panel.selected, 1);
+        assert_eq!(panel.list.selected, 1);
         panel.handle_key(press(KeyCode::Up));
-        assert_eq!(panel.selected, 0);
+        assert_eq!(panel.list.selected, 0);
     }
 
     #[test]
     fn c_opens_create_when_tenant_set() {
         let mut panel = DatasetsPanel::new();
-        panel.tenant_id = Some("acme".to_string());
+        panel.list.tenant_id = Some("acme".to_string());
         panel.handle_key(press(KeyCode::Char('c')));
-        assert!(panel.creating);
+        assert!(panel.list.editing());
     }
 
     #[test]
     fn create_form_submit() {
         let mut panel = DatasetsPanel::new();
-        panel.tenant_id = Some("acme".to_string());
+        panel.list.tenant_id = Some("acme".to_string());
         panel.handle_key(press(KeyCode::Char('c')));
         for c in "test-ds".chars() {
             panel.handle_key(press(KeyCode::Char(c)));
         }
         panel.handle_key(press(KeyCode::Enter));
-        assert!(!panel.creating);
-        assert!(panel.pending_action.is_some());
+        assert!(!panel.list.editing());
+        assert!(panel.list.pending_action.is_some());
     }
 
     #[test]
     fn esc_cancels_create() {
         let mut panel = DatasetsPanel::new();
-        panel.tenant_id = Some("acme".to_string());
+        panel.list.tenant_id = Some("acme".to_string());
         panel.handle_key(press(KeyCode::Char('c')));
         panel.handle_key(press(KeyCode::Esc));
-        assert!(!panel.creating);
+        assert!(!panel.list.editing());
     }
 
     #[test]
@@ -354,7 +277,7 @@ mod tests {
     fn render_with_data() {
         let mut terminal = Terminal::new(TestBackend::new(100, 15)).unwrap();
         let mut panel = DatasetsPanel::new();
-        panel.tenant_id = Some("acme".to_string());
+        panel.list.tenant_id = Some("acme".to_string());
         panel.set_data(sample_datasets());
         terminal
             .draw(|frame| panel.render(frame, frame.area()))
@@ -369,7 +292,7 @@ mod tests {
     fn snapshot_datasets_list() {
         let mut terminal = Terminal::new(TestBackend::new(100, 15)).unwrap();
         let mut panel = DatasetsPanel::new();
-        panel.tenant_id = Some("acme".to_string());
+        panel.list.tenant_id = Some("acme".to_string());
         panel.set_data(sample_datasets());
         terminal
             .draw(|frame| panel.render(frame, frame.area()))
@@ -383,8 +306,8 @@ mod tests {
     fn snapshot_datasets_create() {
         let mut terminal = Terminal::new(TestBackend::new(100, 15)).unwrap();
         let mut panel = DatasetsPanel::new();
-        panel.tenant_id = Some("acme".to_string());
-        panel.creating = true;
+        panel.list.tenant_id = Some("acme".to_string());
+        panel.handle_key(press(KeyCode::Char('c')));
         terminal
             .draw(|frame| panel.render(frame, frame.area()))
             .unwrap();

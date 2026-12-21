@@ -286,6 +286,12 @@ impl SourcePlan {
                 ],
                 aliases: &[
                     ("service.name", "service_name"),
+                    ("metric.description", "metric_description"),
+                    ("metric.unit", "metric_unit"),
+                    ("scope.name", "scope_name"),
+                    ("scope.attributes", "scope_attributes"),
+                    ("resource.attributes", "resource_attributes"),
+                    ("point.attributes", "attributes"),
                     ("metric.name", "metric_name"),
                     // "value" is itself the physical column name, which the
                     // resolver rejects as a bare reference (a document must
@@ -6534,6 +6540,16 @@ mod tests {
             ),
             ("service_name", Arc::new(StringArray::from(vec!["svc"; 5]))),
             ("metric_name", Arc::new(StringArray::from(types.to_vec()))),
+            (
+                "metric_description",
+                Arc::new(StringArray::from(vec!["elapsed"; 5])),
+            ),
+            ("metric_unit", Arc::new(StringArray::from(vec!["ms"; 5]))),
+            (
+                "scope_name",
+                Arc::new(StringArray::from(vec!["instrument"; 5])),
+            ),
+            ("scope_attributes", no_attrs()),
             ("metric_type", Arc::new(StringArray::from(types.to_vec()))),
             ("value", f64s([Some(0.5), Some(42.0), N, N, N])),
             (
@@ -6610,6 +6626,29 @@ mod tests {
             .collect()
     }
 
+    #[tokio::test]
+    async fn metric_rows_project_instrument_metadata_and_attribute_bags() {
+        let batch = metric_model_query(
+            "rows",
+            Some(&[
+                "metric.description",
+                "metric.unit",
+                "scope.name",
+                "point.attributes",
+                "resource.attributes",
+                "scope.attributes",
+            ]),
+            serde_json::json!([]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(strings_of(&batch, "metric_description"), vec!["elapsed"; 5]);
+        assert_eq!(strings_of(&batch, "metric_unit"), vec!["ms"; 5]);
+        assert_eq!(strings_of(&batch, "scope_name"), vec!["instrument"; 5]);
+        for column in ["attributes", "resource_attributes", "scope_attributes"] {
+            assert!(batch.column_by_name(column).is_some());
+        }
+    }
     #[tokio::test]
     async fn metrics_source_covers_every_metric_type_as_a_groupable_field() {
         let batch = metric_model_query(

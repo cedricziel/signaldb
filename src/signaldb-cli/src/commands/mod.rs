@@ -276,7 +276,7 @@ enum Commands {
         #[arg(long, env = "SIGNALDB_URL", default_value = "http://localhost:3000")]
         url: String,
 
-        /// SignalDB Flight endpoint URL
+        /// Legacy option accepted for compatibility. TUI queries use --url.
         #[arg(
             long,
             env = "SIGNALDB_FLIGHT_URL",
@@ -356,222 +356,132 @@ impl Cli {
             crate::retry::set_no_retry(true);
         }
 
-        if let Commands::Query(args) = self.command {
-            return args.run().await;
-        }
+        let global_key = || {
+            self.admin_key
+                .clone()
+                .or_else(|| self.config.as_deref().and_then(admin_key_from_config))
+        };
+        let admin_client = || -> anyhow::Result<Client> {
+            let key = global_key().context(if self.config.is_some() {
+                "Config file has no admin_api_key under [auth]"
+            } else {
+                "No admin key provided. Use --admin-key, SIGNALDB_ADMIN_KEY, or --config with [auth] admin_api_key"
+            })?;
+            Ok(crate::retry::client_builder(&self.url)
+                .bearer(key)
+                .build()?)
+        };
+        match self.command {
+            Commands::Query(args) => args.run().await,
+            Commands::Discover { action } => action.run().await,
+            Commands::Schema { action } => action.run().await,
+            Commands::Services { action } => action.run().await,
+            Commands::Profiles { action } => action.run().await,
+            Commands::Processors { action } => action.run().await,
+            Commands::EvalSets { action } => action.run().await,
+            Commands::Sourcemaps {
+                action:
+                    SourcemapsAction::Upload {
+                        connect,
+                        release,
+                        bundle,
+                        file,
+                    },
+            } => {
+                use std::io::Read;
+                let mut map = String::new();
+                const MAX: u64 = 16 * 1024 * 1024;
+                std::fs::File::open(&file)
+                    .with_context(|| format!("opening {}", file.display()))?
+                    .take(MAX + 1)
+                    .read_to_string(&mut map)
+                    .with_context(|| format!("reading {}", file.display()))?;
+                anyhow::ensure!(map.len() <= MAX as usize, "source map exceeds 16 MiB");
+                connect
+                    .build_client()?
+                    .upload_sourcemap()
+                    .release(release)
+                    .bundle(bundle)
+                    .body(map)
+                    .send()
+                    .await
+                    .context("uploading source map")?;
+                Ok(())
+            }
 
-        if let Commands::Discover { action } = self.command {
-            return action.run().await;
-        }
+            Commands::Evals { action } => action.run().await,
 
-        if let Commands::Schema { action } = self.command {
-            return action.run().await;
-        }
+            // The `tenant` group and `whoami` authenticate with a tenant API key
+            // (management API / `/api/v1/whoami`), like `discover` and `schema`
+            // above — never the instance admin key `admin` uses.
+            Commands::Tenant { action } => action.run().await,
+            Commands::Whoami(connect) => {
+                let v = connect.build_client()?.whoami().send().await;
+                query::print_json_response(v.map(|r| r.into_inner()), "whoami")
+            }
 
-        if let Commands::Services { action } = self.command {
-            return action.run().await;
-        }
+            Commands::Connection(connect) => {
+                let v = connect.build_client()?.connection_info().send().await;
+                query::print_json_response(v.map(|r| r.into_inner()), "connection")
+            }
 
-        if let Commands::Profiles { action } = self.command {
-            return action.run().await;
-        }
+            // Custom-registry management authenticates with a tenant API key
+            // carrying `schema:write` (the schema API is tenant-scoped), not the
+            // instance admin key the other `admin` nouns use.
+            Commands::Admin {
+                action: AdminAction::Schema { action },
+            } => action.run().await,
 
-        if let Commands::Processors { action } = self.command {
-            return action.run().await;
-        }
+            // Processor management authenticates with a tenant API key carrying
+            // `processors:write`, not the instance admin key.
+            Commands::Admin {
+                action: AdminAction::Processors { action },
+            } => action.run().await,
 
-        if let Commands::EvalSets { action } = self.command {
-            return action.run().await;
-        }
+            // Eval set management authenticates with a tenant API key carrying
+            // `evals:write`, not the instance admin key.
+            Commands::Admin {
+                action: AdminAction::EvalSets { action },
+            } => action.run().await,
+            Commands::Completions { shell } => completions::generate(shell),
 
-        if let Commands::Sourcemaps {
-            action:
-                SourcemapsAction::Upload {
-                    connect,
-                    release,
-                    bundle,
-                    file,
-                },
-        } = self.command
-        {
-            use std::io::Read;
-            let mut map = String::new();
-            const MAX: u64 = 16 * 1024 * 1024;
-            std::fs::File::open(&file)
-                .with_context(|| format!("opening {}", file.display()))?
-                .take(MAX + 1)
-                .read_to_string(&mut map)
-                .with_context(|| format!("reading {}", file.display()))?;
-            anyhow::ensure!(map.len() <= MAX as usize, "source map exceeds 16 MiB");
-            connect
-                .build_client()?
-                .upload_sourcemap()
-                .release(release)
-                .bundle(bundle)
-                .body(map)
-                .send()
-                .await
-                .context("uploading source map")?;
-            return Ok(());
-        }
-
-        if let Commands::Evals { action } = self.command {
-            return action.run().await;
-        }
-
-        // The `tenant` group and `whoami` authenticate with a tenant API key
-        // (management API / `/api/v1/whoami`), like `discover` and `schema`
-        // above — never the instance admin key `admin` uses.
-        if let Commands::Tenant { action } = self.command {
-            return action.run().await;
-        }
-
-        if let Commands::Whoami(connect) = self.command {
-            let v = connect.build_client()?.whoami().send().await;
-            return query::print_json_response(v.map(|r| r.into_inner()), "whoami");
-        }
-
-        if let Commands::Connection(connect) = self.command {
-            let v = connect.build_client()?.connection_info().send().await;
-            return query::print_json_response(v.map(|r| r.into_inner()), "connection");
-        }
-
-        // Custom-registry management authenticates with a tenant API key
-        // carrying `schema:write` (the schema API is tenant-scoped), not the
-        // instance admin key the other `admin` nouns use.
-        if let Commands::Admin {
-            action: AdminAction::Schema { action },
-        } = self.command
-        {
-            return action.run().await;
-        }
-
-        // Processor management authenticates with a tenant API key carrying
-        // `processors:write`, not the instance admin key.
-        if let Commands::Admin {
-            action: AdminAction::Processors { action },
-        } = self.command
-        {
-            return action.run().await;
-        }
-
-        // Eval set management authenticates with a tenant API key carrying
-        // `evals:write`, not the instance admin key.
-        if let Commands::Admin {
-            action: AdminAction::EvalSets { action },
-        } = self.command
-        {
-            return action.run().await;
-        }
-
-        if let Commands::Completions { shell } = self.command {
-            return completions::generate(shell);
-        }
-
-        let config_admin_key = self.try_resolve_admin_key();
-
-        if let Commands::Tui {
-            config: tui_config,
-            url,
-            flight_url,
-            api_key,
-            admin_key,
-            refresh_rate,
-            tenant_id,
-            dataset_id,
-        } = self.command
-        {
-            let tui_config_admin_key = tui_config.and_then(|path| admin_key_from_config(&path));
-            let effective_admin_key = admin_key.or(tui_config_admin_key).or(config_admin_key);
-            let refresh = parse_duration(&refresh_rate)?;
-            let mut app = crate::tui::app::App::new(
+            Commands::Tui {
+                config: tui_config,
                 url,
                 flight_url,
                 api_key,
-                effective_admin_key,
-                refresh,
+                admin_key,
+                refresh_rate,
                 tenant_id,
                 dataset_id,
-            );
-            return app.run().await;
-        }
-
-        // Both admin-authenticated dispatches (Ops and Admin/User below) carry
-        // absolute paths (e.g. `/api/v1/ops/...`, `/api/v1/tenants`),
-        // so the SDK client base is the router root in both cases, not
-        // `{url}/api/v1/...`, which would double-prefix.
-        if matches!(self.command, Commands::Ops { .. }) {
-            let admin_key = self.resolve_admin_key()?;
-            let client = self.bearer_client(&admin_key)?;
-            let Commands::Ops { action } = self.command else {
-                unreachable!()
-            };
-            return action.run(&client).await;
-        }
-
-        let admin_key = self.resolve_admin_key()?;
-        let client = self.bearer_client(&admin_key)?;
-
-        match self.command {
-            Commands::Admin { action } => match action {
-                AdminAction::Tenant { action } => action.run(&client).await,
-                AdminAction::ApiKey { action } => action.run(&client).await,
-                AdminAction::Dataset { action } => action.run(&client).await,
-                AdminAction::Schema { .. } => unreachable!(),
-                AdminAction::Processors { .. } => unreachable!(),
-                AdminAction::EvalSets { .. } => unreachable!(),
-            },
-            Commands::User { action } => action.run(&client).await,
-            Commands::Ops { .. } => unreachable!(),
-            Commands::Query(_) => unreachable!(),
-            Commands::Discover { .. } => unreachable!(),
-            Commands::Schema { .. } => unreachable!(),
-            Commands::Services { .. } => unreachable!(),
-            Commands::Profiles { .. } => unreachable!(),
-            Commands::Processors { .. } => unreachable!(),
-            Commands::EvalSets { .. } => unreachable!(),
-            Commands::Sourcemaps { .. } => unreachable!(),
-            Commands::Evals { .. } => unreachable!(),
-            Commands::Completions { .. } => unreachable!(),
-            Commands::Tui { .. } => unreachable!(),
-            Commands::Tenant { .. } => unreachable!(),
-            Commands::Whoami(_) => unreachable!(),
-            Commands::Connection(_) => unreachable!(),
-        }
-    }
-
-    /// A SignalDB SDK client authenticated with `admin_key`, rooted at the
-    /// router base URL (the generated admin/ops methods carry absolute
-    /// paths, so the client base must not add an `/api/v1/...` prefix).
-    fn bearer_client(&self, admin_key: &str) -> anyhow::Result<Client> {
-        Ok(crate::retry::client_builder(&self.url)
-            .bearer(admin_key)
-            .build()?)
-    }
-
-    fn resolve_admin_key(&self) -> anyhow::Result<String> {
-        if let Some(key) = &self.admin_key {
-            return Ok(key.clone());
-        }
-
-        if let Some(config_path) = &self.config {
-            if let Some(key) = admin_key_from_config(config_path) {
-                return Ok(key);
+            } => {
+                let tui_config_admin_key = tui_config.and_then(|path| admin_key_from_config(&path));
+                let effective_admin_key = admin_key.or(tui_config_admin_key).or_else(global_key);
+                let refresh = parse_duration(&refresh_rate)?;
+                let mut app = crate::tui::app::App::new(
+                    url,
+                    flight_url,
+                    api_key,
+                    effective_admin_key,
+                    refresh,
+                    tenant_id,
+                    dataset_id,
+                );
+                app.run().await
             }
-            anyhow::bail!("Config file has no admin_api_key under [auth]");
-        }
 
-        anyhow::bail!(
-            "No admin key provided. Use --admin-key, SIGNALDB_ADMIN_KEY, or --config with [auth] admin_api_key"
-        )
-    }
-
-    fn try_resolve_admin_key(&self) -> Option<String> {
-        if let Some(key) = &self.admin_key {
-            return Some(key.clone());
+            Commands::Ops { action } => action.run(&admin_client()?).await,
+            Commands::User { action } => action.run(&admin_client()?).await,
+            Commands::Admin {
+                action: AdminAction::Tenant { action },
+            } => action.run(&admin_client()?).await,
+            Commands::Admin {
+                action: AdminAction::ApiKey { action },
+            } => action.run(&admin_client()?).await,
+            Commands::Admin {
+                action: AdminAction::Dataset { action },
+            } => action.run(&admin_client()?).await,
         }
-        let config_path = self.config.as_ref()?;
-        admin_key_from_config(config_path)
     }
 }
 

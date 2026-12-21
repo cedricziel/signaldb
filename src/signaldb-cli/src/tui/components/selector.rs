@@ -5,7 +5,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Flex, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
@@ -109,11 +109,7 @@ impl SelectorPopup {
             KeyCode::Up | KeyCode::Char('k') => {
                 if !self.filtered_indices.is_empty() {
                     let current = self.list_state.selected().unwrap_or(0);
-                    let new_idx = if current == 0 {
-                        self.filtered_indices.len() - 1
-                    } else {
-                        current - 1
-                    };
+                    let new_idx = super::previous(current, self.filtered_indices.len());
                     self.list_state.select(Some(new_idx));
                 }
                 SelectorAction::None
@@ -121,11 +117,7 @@ impl SelectorPopup {
             KeyCode::Down | KeyCode::Char('j') => {
                 if !self.filtered_indices.is_empty() {
                     let current = self.list_state.selected().unwrap_or(0);
-                    let new_idx = if current >= self.filtered_indices.len() - 1 {
-                        0
-                    } else {
-                        current + 1
-                    };
+                    let new_idx = super::next(current, self.filtered_indices.len());
                     self.list_state.select(Some(new_idx));
                 }
                 SelectorAction::None
@@ -234,17 +226,7 @@ impl SelectorPopup {
     fn modal_area(&self, area: Rect) -> Rect {
         let height = std::cmp::min(self.filtered_indices.len() + 4, 15) as u16;
 
-        let horizontal = Layout::default()
-            .direction(ratatui::layout::Direction::Horizontal)
-            .constraints([Constraint::Length(60)])
-            .flex(Flex::Center)
-            .split(area);
-
-        Layout::default()
-            .direction(ratatui::layout::Direction::Vertical)
-            .constraints([Constraint::Length(height)])
-            .flex(Flex::Center)
-            .split(horizontal[0])[0]
+        super::centered(area, 60, height)
     }
 }
 

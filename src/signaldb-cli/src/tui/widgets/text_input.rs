@@ -53,7 +53,6 @@ impl TextInput {
     }
 
     /// Create a text input with initial text.
-    #[cfg(test)]
     pub fn with_text(text: &str) -> Self {
         let len = text.len();
         Self {
@@ -190,7 +189,17 @@ impl TextInput {
             Style::default().fg(Color::Gray)
         };
 
-        let paragraph = Paragraph::new(display_text).style(style).block(block);
+        let offset = if focused {
+            let cursor = ratatui::text::Line::from(&self.text[..self.cursor]).width();
+            let width = usize::from(block.inner(area).width);
+            u16::try_from((cursor + 1).saturating_sub(width)).unwrap_or(u16::MAX)
+        } else {
+            0
+        };
+        let paragraph = Paragraph::new(display_text)
+            .scroll((0, offset))
+            .style(style)
+            .block(block);
         frame.render_widget(paragraph, area);
     }
 }
@@ -399,6 +408,23 @@ mod tests {
         input.handle_key(press(KeyCode::Right)); // cursor between 'a' and 'c'
         input.handle_key(press(KeyCode::Char('b')));
         assert_eq!(input.text(), "abc");
+    }
+
+    #[test]
+    fn long_input_keeps_the_cursor_visible_after_wide_characters() {
+        let mut terminal = Terminal::new(TestBackend::new(12, 3)).unwrap();
+        let input = TextInput::with_text("界界界界界界end");
+        terminal
+            .draw(|frame| input.render(frame, frame.area(), "IR", true))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("end█"));
     }
 
     #[test]

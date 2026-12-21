@@ -42,7 +42,7 @@ impl SystemResourcesPanel {
         }
     }
 
-    /// Populate panel from Flight SQL record batches.
+    /// Populate panel from Query IR record batches.
     pub fn set_data(&mut self, batches: &[RecordBatch]) {
         let mut resource_data = ResourceData::default();
 
@@ -53,7 +53,7 @@ impl SystemResourcesPanel {
             let metric_names = batch
                 .column_by_name("metric_name")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let values = batch.column_by_name("metric_value");
+            let values = batch.column_by_name("value");
 
             let (services, metric_names) = match (services, metric_names) {
                 (Some(s), Some(m)) => (s, m),
@@ -94,13 +94,16 @@ impl SystemResourcesPanel {
         self.data = PanelData::Error(msg);
     }
 
-    /// SQL query for system resource metrics.
-    pub fn query() -> &'static str {
-        "SELECT service_name, metric_name, metric_value, timestamp \
-         FROM _signaldb_metrics \
-         WHERE metric_name IN ('signaldb.system.cpu_usage_percent', \
-         'signaldb.system.memory_used_bytes') \
-         ORDER BY timestamp DESC LIMIT 500"
+    /// IR pipeline for system resource metrics.
+    pub fn query() -> serde_json::Value {
+        super::metric_pipeline(
+            "in",
+            serde_json::json!([
+                "signaldb.system.cpu_usage_percent",
+                "signaldb.system.memory_used_bytes"
+            ]),
+            500,
+        )
     }
 }
 
@@ -304,9 +307,10 @@ mod tests {
     }
 
     #[test]
-    fn query_is_valid_sql() {
+    fn query_filters_metric_names() {
         let q = SystemResourcesPanel::query();
-        assert!(q.contains("_signaldb_metrics"));
+        assert_eq!(q[0]["where"]["field"], "metric.name");
+        let q = q.to_string();
         assert!(q.contains("cpu_usage_percent"));
         assert!(q.contains("memory_used_bytes"));
     }

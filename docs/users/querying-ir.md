@@ -269,7 +269,7 @@ On `metrics`, `point.metric.name` is the data-point attribute `metric.name`,
 the spelling a metric Series' labels use for a colliding point attribute.
 
 The whole bag of one scope is a field too: `log.attributes`, `span.attributes`,
-`profile.attributes`, `scope.attributes`, and `resource.attributes` project
+`profile.attributes`, `point.attributes`, `scope.attributes`, and `resource.attributes` project
 the container as a JSON object in a `rows` result, one entry per key
 **in its originally sent value and type** — including a value whose type
 doesn't match the key's canonical type, an array or key-value list, and
@@ -2610,6 +2610,36 @@ Count error logs per minute, per service, in `prod` over the last hour:
 
 `severity_number` resolves to a column; `deployment.environment`, if unpromoted,
 to an attribute extraction — same query, same result either way.
+
+## Terminal UI
+
+Run `signaldb-cli tui --url http://localhost:3000 --tenant-id acme` with
+`SIGNALDB_API_KEY` set. Add `--dataset-id` to select a dataset. The dashboard
+and signal tabs use the router's `POST /api/v1/query` endpoint. The TUI
+still accepts the legacy `--flight-url` option and ignores it.
+
+Press `/` in Traces, Logs, or Metrics to edit a **pipeline array**. The tab
+supplies the source, time range, projection, and result type. Replace the
+previous SQL or trace search parameters with stages that return rows or
+spans. For example, to see the last 20 log records from the checkout service,
+enter this in Logs and press Enter.
+
+```json
+[{"where":{"field":"service.name","op":"eq","value":"checkout"}},{"order":[{"of":"timestamp","dir":"desc"}]},{"limit":20}]
+```
+
+Up and Down recall earlier pipelines. Esc returns focus to the tab. In a
+results table, press `g` to group rows, Enter to inspect a group, and Esc
+to return to the summary.
+
+Traces groups matching spans by trace ID. The default pipeline takes the
+latest 500 spans, so counts and durations describe the matching spans in
+the window. Open a trace to fetch its detail by ID across the full history.
+
+Metrics lists up to 1,000 instrument groups in the selected window. The
+fields `metric.description`, `metric.unit`, and `scope.name` identify the
+instrument and its scope. Project `point.attributes`, `scope.attributes`,
+and `resource.attributes` to inspect the separate attribute maps.
 
 ## Submitting a query
 

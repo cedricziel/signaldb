@@ -58,6 +58,9 @@ fn alias_table(source: &str) -> &'static [(&'static str, &'static str)] {
         ],
         "metrics" => &[
             ("service_name", "service.name"),
+            ("metric_description", "metric.description"),
+            ("metric_unit", "metric.unit"),
+            ("scope_name", "scope.name"),
             ("metric_name", "metric.name"),
             ("value", "metric.value"),
             ("metric_type", "metric.type"),
@@ -151,7 +154,7 @@ fn is_attribute_container_column(source: &str, physical: &str) -> bool {
 /// `physical_only`, not something this test should silently accept forever.
 ///
 /// - `metrics` columns the one metric model does not expose yet:
-///   `start_timestamp`, `metric_description`, `metric_unit`, `series_id`,
+///   `start_timestamp`, `series_id`,
 ///   `flags`, the resource/scope metadata, and the exponential histogram's
 ///   scale/zero/offset/bucket columns (layer 8 adds exp-histogram
 ///   quantiles). They carry real meaning, so marking them `physical_only`
@@ -181,12 +184,9 @@ fn known_gap(source: &str, physical: &str) -> bool {
         "metric_exemplars" => &["point_timestamp"],
         "metrics" => &[
             "start_timestamp",
-            "metric_description",
-            "metric_unit",
             "series_id",
             "flags",
             "resource_schema_url",
-            "scope_name",
             "scope_version",
             "scope_schema_url",
             "scope_dropped_attr_count",
