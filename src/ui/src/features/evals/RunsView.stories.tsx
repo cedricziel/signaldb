@@ -14,8 +14,8 @@ import {
 const RunsPage = evalPage(RunsView, "/evals/runs", { range: SCENARIO_RANGE });
 
 const meta = {
-  title: "Pages/Evals/Runs",
   ...evalPageMeta,
+  title: "Pages/Evals/Runs",
 } satisfies Meta<typeof RunsPage>;
 
 export default meta;

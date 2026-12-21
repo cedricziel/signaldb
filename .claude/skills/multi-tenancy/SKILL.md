@@ -85,3 +85,8 @@ skill's domain, not this one. The `[auth]` TOML surface lives in
   `src/router/src/lib.rs`); routing the admin key to them 500s.
 - OIDC membership sync only touches `granted_by = 'oidc_mapping'` rows;
   admin/CLI/MCP membership writes are pinned to `local`. Keep it that way.
+- SSO reads missing `email`/`email_verified`/group claims from userinfo
+  (ID token wins). When the group claim is needed and userinfo fails, the
+  login is refused. A claim absent from both (or not a string/string array)
+  leaves mapped memberships unchanged with a warning; a present `[]` revokes
+  them. `VerifiedIdentity.groups` is an `Option` for that reason.

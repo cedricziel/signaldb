@@ -17,7 +17,7 @@ SignalDB can act as an OIDC **relying party** against a single identity
 provider, so humans sign in to the Explore UI with your IdP instead of a
 SignalDB password. This guide covers provider configuration, the reverse-proxy
 redirect-URL caveat, the just-in-time allowlist, group-to-role mapping,
-degraded-startup behaviour, and rollback.
+provider logout, degraded-startup behaviour, and rollback.
 
 SSO is a UI + HTTP surface only: it authenticates browser sessions (and, for
 free, the MCP OAuth consent flow that rides a browser session). API keys, the
@@ -35,6 +35,11 @@ free, the MCP OAuth consent flow that rides a browser session). API keys, the
 - The IdP's issuer URL, from which SignalDB resolves every endpoint via
   `.well-known/openid-configuration` — you never configure the authorization,
   token, or JWKS URLs by hand.
+- ID tokens signed with an algorithm the IdP lists in its discovery
+  document's `id_token_signing_alg_values_supported`. SignalDB accepts any
+  listed algorithm among RS256/384/512, PS256/384/512, ES256/384, and EdDSA
+  (Ed25519). It never accepts `none` or the HMAC algorithms (HS256/384/512),
+  and falls back to RS256 when the list holds nothing else.
 
 ## Get the redirect URL right first (reverse-proxy caveat)
 
@@ -158,7 +163,7 @@ group claim to tenant memberships, re-applied at every login:
 ```toml
 [auth.oidc]
 # ...
-group_claim = "groups"   # the ID-token/userinfo claim carrying the user's groups
+group_claim = "groups"   # the claim carrying the user's groups (ID token, or userinfo as a fallback)
 
 [[auth.oidc.group_mappings]]
 group = "observability-admins"
@@ -183,7 +188,16 @@ How mapped memberships behave:
 - **A lost group revokes only the mapped membership.** If a user's token no
   longer carries a group that previously granted a membership, that mapped row
   is removed at the next login — any locally granted membership for the same
-  tenant stays.
+  tenant stays. A group claim that is present but empty (`[]`) counts as
+  "no groups" and revokes every mapped membership the same way.
+- **An absent group claim changes nothing.** If neither the ID token nor
+  userinfo carries the configured claim, or the provider has no userinfo
+  endpoint, the login proceeds and mapped memberships stay as they are. The
+  router logs a warning naming the issuer and the claim. A claim whose value
+  is neither a string nor an array of strings counts as absent. This keeps a
+  provider misconfiguration, such as a removed scope or claim mapper, from
+  revoking mapped access for everyone who signs in. Watch for the warning: while
+  the claim is missing, group changes at the IdP don't reach SignalDB.
 - **Mapping never grants instance-admin.** The instance-admin flag is never set
   or cleared by group mapping; grant it locally.
 - **A rule naming a nonexistent tenant is skipped, not fatal.** If a mapping
@@ -193,6 +207,65 @@ How mapped memberships behave:
 
 `group_mappings` requires `group_claim` to be set — configuring mappings
 without it is a startup error.
+
+## Where SignalDB reads identity claims
+
+SignalDB reads `email`, `email_verified`, `name` and the configured
+`group_claim` from the ID token first. Some providers put some of these only
+in the userinfo response, most often groups. When the ID token lacks `email`,
+`email_verified` or the configured group claim, and the provider's discovery
+document advertises a `userinfo_endpoint`, SignalDB calls that endpoint with
+the access token from the login:
+
+- **The ID token wins.** Userinfo only fills claims the ID token lacks.
+  `email_verified` from userinfo counts only for the email userinfo itself
+  asserts.
+- **The response must be for the same user.** A userinfo `sub` that differs
+  from the ID token's refuses the login. A signed (JWT) userinfo response is
+  accepted only when its signature verifies against the provider's keys.
+- **A userinfo failure never revokes mapped memberships.** If the call fails
+  (network error, non-2xx status) while `group_claim` is set and the ID token
+  lacks it, the login is refused with the generic SSO error and memberships
+  stay as they were. Otherwise the login continues on the ID-token claims and
+  a warning is logged.
+- **No call when nothing is missing.** An ID token that carries all of those
+  claims never triggers a userinfo request.
+
+SignalDB requests the scopes `openid email profile`. If your provider releases
+groups only for an extra scope, add the group claim to the ID token or the
+userinfo response in the provider's client settings instead.
+
+## Require re-authentication or MFA (optional)
+
+By default SignalDB sends a plain authorization request and accepts whatever
+login the IdP performed. Three optional settings tighten that:
+
+| Setting | Sent as | What SignalDB enforces |
+|---|---|---|
+| `prompt` | `prompt` | Nothing. The IdP applies it. Allowed values: `login`, `consent`, `select_account`. |
+| `max_age_secs` | `max_age` | The ID token must carry an `auth_time` no older than `max_age_secs` plus 30 seconds of clock skew. |
+| `acr_values` | `acr_values` | The ID token's `acr` must be one of the listed values. |
+
+For example, to require MFA and a login within the last 15 minutes:
+
+```toml
+[auth.oidc]
+# ...
+acr_values = ["mfa"]     # use the ACR names your IdP issues
+max_age_secs = 900
+```
+
+`max_age` and `acr_values` are only requests: an IdP may ignore them. SignalDB
+therefore checks the returned ID token itself. A token with a missing or stale
+`auth_time`, or a missing or unlisted `acr`, is refused with the same generic
+SSO failure as any other validation error. The server log records which check
+failed. Before you enable `acr_values`, confirm that your IdP puts an `acr`
+claim in the ID token and find out which values it uses. For example, Keycloak
+maps ACR names to step-up authentication levels per client.
+
+`prompt = ["login"]` forces the user to re-enter credentials at the IdP on
+every SSO login, even when the IdP still holds a session. `none` is rejected at
+startup: the SSO button always starts an interactive login.
 
 ## Turn off password login (optional)
 
@@ -209,6 +282,51 @@ offers only SSO. This flag is **only honoured when a provider is configured** �
 setting it without a valid `[auth.oidc]` provider is a startup error, so you
 cannot lock every human out by typo. It does not affect API keys, the
 `admin_api_key`, or the CLI bootstrap path.
+
+## Sign out at the provider too (optional)
+
+By default, **Sign out** ends only the SignalDB session; the user stays signed
+in at the IdP, so the next SSO click logs them straight back in. To end the IdP
+session as well (OpenID Connect RP-Initiated Logout 1.0):
+
+```toml
+[auth.oidc]
+# ...
+logout_at_provider = true
+# Optional; defaults to {[public].api_url}/login, never derived from request headers.
+post_logout_redirect_url = "https://signaldb.example.com/login"
+```
+
+**Register the post-logout URL with the IdP before turning this on.** The IdP
+rejects a `post_logout_redirect_uri` it doesn't know, and SignalDB can't check
+the registration; setting the flag is your statement that it's done.
+
+- **Keycloak** (18+): add the URL to the client's **Valid post logout redirect
+  URIs** (`+` reuses the valid redirect URIs).
+- **Authentik**: the provider advertises its end-session endpoint
+  (`https://<authentik>/application/o/<app-slug>/end-session/`) in discovery,
+  and logout runs the provider's invalidation flow. If users don't land back on
+  the SignalDB login page, check that flow redirects rather than ending on its
+  own logout page.
+
+How it behaves:
+
+- **SSO sessions only.** Password sessions, and sessions created before this
+  version (no recorded login method), sign out locally only.
+- **Needs `end_session_endpoint` in discovery.** If the provider doesn't
+  advertise one, the router logs a warning once and signs out locally only.
+  Sign-out is also local-only while discovery hasn't succeeded. After that the
+  endpoint is cached, so a later IdP outage still sends the browser there.
+- **Expect a confirmation page.** SignalDB sends `client_id` and
+  `post_logout_redirect_uri` but no `id_token_hint` (it doesn't keep ID tokens)
+  and no `state`, so many providers, Keycloak included, ask the user to confirm
+  the logout.
+- `DELETE /ui/session` answers `200` with `{"end_session_url": "..."}` when
+  provider logout applies and `204` otherwise; both revoke the session and
+  clear the cookie.
+
+Env vars: `SIGNALDB__AUTH__OIDC__LOGOUT_AT_PROVIDER`,
+`SIGNALDB__AUTH__OIDC__POST_LOGOUT_REDIRECT_URL`.
 
 ## Startup and degraded behaviour
 

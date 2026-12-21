@@ -12,8 +12,8 @@ const EvaluatorsPage = evalPage(EvaluatorsView, "/evals/evaluators", {
 });
 
 const meta = {
-  title: "Pages/Evals/Evaluators",
   ...evalPageMeta,
+  title: "Pages/Evals/Evaluators",
 } satisfies Meta<typeof EvaluatorsPage>;
 
 export default meta;

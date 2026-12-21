@@ -3320,7 +3320,10 @@ mod tests {
     #[tokio::test]
     async fn correlate_row_cap_streams_without_buffering_the_whole_join() {
         const N_CHILDREN: usize = 100_000;
-        const MEMORY_LIMIT_MB: u64 = 16;
+        // Room for the hash join's build side (~14 MB of reservations on
+        // DataFusion 56), but not for the build side plus the buffered
+        // 100,000-row join output.
+        const MEMORY_LIMIT_MB: u64 = 24;
 
         let service = make_service_with_limits(QuerierConfig {
             memory_limit_mb: Some(MEMORY_LIMIT_MB),

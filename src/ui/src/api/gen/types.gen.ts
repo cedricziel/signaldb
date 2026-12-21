@@ -643,6 +643,18 @@ export type DatasetTables = {
 };
 
 /**
+ * `DELETE /ui/session`'s body when the identity provider's session must
+ * also be ended.
+ */
+export type DeleteSessionResponse = {
+    /**
+     * OIDC RP-Initiated Logout URL the browser must navigate to, which ends
+     * the provider session and returns to the post-logout redirect URI.
+     */
+    end_session_url: string;
+};
+
+/**
  * The demo account's credentials, returned by `login_config` only when
  * `[demo].enabled` is true (change: demo-mode) so the login page can offer
  * an "Explore the demo" shortcut.
@@ -8538,12 +8550,16 @@ export type DeleteSessionError = DeleteSessionErrors[keyof DeleteSessionErrors];
 
 export type DeleteSessionResponses = {
     /**
+     * Session revoked and cookie cleared; navigate to `end_session_url` to end the provider session
+     */
+    200: DeleteSessionResponse;
+    /**
      * Session revoked and cookie cleared
      */
     204: void;
 };
 
-export type DeleteSessionResponse = DeleteSessionResponses[keyof DeleteSessionResponses];
+export type DeleteSessionResponse2 = DeleteSessionResponses[keyof DeleteSessionResponses];
 
 export type CurrentSessionData = {
     body?: never;

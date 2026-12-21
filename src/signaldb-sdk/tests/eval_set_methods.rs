@@ -16,6 +16,7 @@ fn client() -> Client {
         "http://localhost:8080",
         signaldb_sdk::RetryPolicy::default(),
     )
+    .expect("build client")
 }
 
 fn case(id: &str, source: Option<EvalCaseSource>) -> EvalCase {

@@ -1208,7 +1208,7 @@ export const githubCallback = <ThrowOnError extends boolean = false>(options?: O
 /**
  * DELETE /ui/session
  *
- * Revokes the session named by the `signaldb_session` cookie, if any, and clears the cookie. Without a valid session cookie this is a no-op that still answers 204.
+ * Revokes the session named by the `signaldb_session` cookie, if any, and clears the cookie. Without a valid session cookie this is a no-op that still answers 204. When the session was created by SSO, `[auth.oidc].logout_at_provider` is on, and the provider advertises an end-session endpoint, the answer is 200 with the URL the browser must navigate to in order to end the provider session.
  */
 export const deleteSession = <ThrowOnError extends boolean = false>(options?: Options<DeleteSessionData, ThrowOnError>): RequestResult<DeleteSessionResponses, DeleteSessionErrors, ThrowOnError> => (options?.client ?? client).delete<DeleteSessionResponses, DeleteSessionErrors, ThrowOnError>({
     security: [{

@@ -992,9 +992,11 @@ impl Catalog {
                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
                     expires_at TEXT NOT NULL,
                     revoked_at TEXT,
+                    auth_method TEXT,
                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 )"#;
                 query(create_user_sessions).execute(pool).await?;
+                ensure_sqlite_text_column(pool, "user_sessions", "auth_method").await?;
 
                 // Indexes for user/membership/session tables
                 query(
@@ -1573,9 +1575,13 @@ impl Catalog {
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     expires_at TIMESTAMPTZ NOT NULL,
-                    revoked_at TIMESTAMPTZ
+                    revoked_at TIMESTAMPTZ,
+                    auth_method TEXT
                 )"#;
                 query(create_user_sessions).execute(pool).await?;
+                query("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS auth_method TEXT")
+                    .execute(pool)
+                    .await?;
 
                 // Indexes for user/membership/session tables
                 query(
@@ -3023,6 +3029,41 @@ impl std::str::FromStr for MembershipRole {
     }
 }
 
+/// How a UI session was established.
+///
+/// Stored as lowercase TEXT in `user_sessions.auth_method`. A `NULL` column
+/// (rows from before the column existed) reads back as `None`, which logout
+/// treats like [`SessionAuthMethod::Password`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionAuthMethod {
+    Password,
+    Oidc,
+}
+
+impl SessionAuthMethod {
+    /// The lowercase string form stored in the database.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SessionAuthMethod::Password => "password",
+            SessionAuthMethod::Oidc => "oidc",
+        }
+    }
+}
+
+impl std::str::FromStr for SessionAuthMethod {
+    type Err = sqlx::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "password" => Ok(SessionAuthMethod::Password),
+            "oidc" => Ok(SessionAuthMethod::Oidc),
+            other => Err(sqlx::Error::Decode(
+                format!("invalid session auth method: {other}").into(),
+            )),
+        }
+    }
+}
+
 /// Source that granted a tenant membership.
 ///
 /// Stored as lowercase TEXT in the `tenant_memberships` table, matching the
@@ -3109,6 +3150,7 @@ pub struct UserSessionRecord {
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
+    pub auth_method: Option<SessionAuthMethod>,
 }
 
 /// A dynamically-registered OAuth client (RFC 7591). SignalDB registers only
@@ -3258,7 +3300,14 @@ fn session_from_sqlite_row(r: &sqlx::sqlite::SqliteRow) -> Result<UserSessionRec
         created_at: parse_rfc3339(r.get("created_at"))?,
         expires_at: parse_rfc3339(r.get("expires_at"))?,
         revoked_at: revoked_at.map(|s| parse_rfc3339(&s)).transpose()?,
+        auth_method: auth_method_from_text(r.get("auth_method")),
     })
+}
+
+/// Lenient: an unrecognised stored value reads as `None` (local-only
+/// logout) rather than making the session unloadable.
+fn auth_method_from_text(raw: Option<String>) -> Option<SessionAuthMethod> {
+    raw.and_then(|s| s.parse().ok())
 }
 
 /// Map a PostgreSQL row to a `UserSessionRecord`.
@@ -3270,6 +3319,7 @@ fn session_from_pg_row(r: &sqlx::postgres::PgRow) -> UserSessionRecord {
         created_at: r.get("created_at"),
         expires_at: r.get("expires_at"),
         revoked_at: r.get("revoked_at"),
+        auth_method: auth_method_from_text(r.get("auth_method")),
     }
 }
 
@@ -5807,12 +5857,14 @@ impl Catalog {
     /// Create a login session for a user with a random UUID id.
     ///
     /// `token_hash` is the hash of the session token; the plaintext token
-    /// is never stored.
+    /// is never stored. `auth_method` records how the session was
+    /// established so logout can tell SSO sessions apart.
     pub async fn create_user_session(
         &self,
         user_id: &str,
         token_hash: &str,
         expires_at: DateTime<Utc>,
+        auth_method: Option<SessionAuthMethod>,
     ) -> Result<UserSessionRecord, sqlx::Error> {
         let session_id = Uuid::new_v4().to_string();
         let now = Utc::now();
@@ -5820,8 +5872,8 @@ impl Catalog {
         match self {
             Catalog::Sqlite(pool) => {
                 let stmt = r#"
-                INSERT INTO user_sessions (id, token_hash, user_id, created_at, expires_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO user_sessions (id, token_hash, user_id, created_at, expires_at, auth_method)
+                VALUES (?, ?, ?, ?, ?, ?)
                 "#;
                 query(stmt)
                     .bind(&session_id)
@@ -5829,13 +5881,14 @@ impl Catalog {
                     .bind(user_id)
                     .bind(now.to_rfc3339())
                     .bind(expires_at.to_rfc3339())
+                    .bind(auth_method.map(|m| m.as_str()))
                     .execute(pool)
                     .await?;
             }
             Catalog::Postgres(pool) => {
                 let stmt = r#"
-                INSERT INTO user_sessions (id, token_hash, user_id, created_at, expires_at)
-                VALUES ($1, $2, $3, $4, $5)
+                INSERT INTO user_sessions (id, token_hash, user_id, created_at, expires_at, auth_method)
+                VALUES ($1, $2, $3, $4, $5, $6)
                 "#;
                 query(stmt)
                     .bind(&session_id)
@@ -5843,6 +5896,7 @@ impl Catalog {
                     .bind(user_id)
                     .bind(now)
                     .bind(expires_at)
+                    .bind(auth_method.map(|m| m.as_str()))
                     .execute(pool)
                     .await?;
             }
@@ -5855,6 +5909,7 @@ impl Catalog {
             created_at: now,
             expires_at,
             revoked_at: None,
+            auth_method,
         })
     }
 
@@ -5926,7 +5981,7 @@ impl Catalog {
                 // immediately.
                 let row = query(
                     r#"
-                    SELECT s.id, s.token_hash, s.user_id, s.created_at, s.expires_at, s.revoked_at
+                    SELECT s.id, s.token_hash, s.user_id, s.created_at, s.expires_at, s.revoked_at, s.auth_method
                     FROM user_sessions s
                     JOIN users u ON u.id = s.user_id
                     WHERE s.token_hash = ?
@@ -5944,7 +5999,7 @@ impl Catalog {
             Catalog::Postgres(pool) => {
                 let row = query(
                     r#"
-                    SELECT s.id, s.token_hash, s.user_id, s.created_at, s.expires_at, s.revoked_at
+                    SELECT s.id, s.token_hash, s.user_id, s.created_at, s.expires_at, s.revoked_at, s.auth_method
                     FROM user_sessions s
                     JOIN users u ON u.id = s.user_id
                     WHERE s.token_hash = $1
@@ -10894,7 +10949,7 @@ mod user_membership_tests {
 
         let expires_at = Utc::now() + Duration::hours(1);
         let session = catalog
-            .create_user_session(&user.id, "token-hash-1", expires_at)
+            .create_user_session(&user.id, "token-hash-1", expires_at, None)
             .await
             .unwrap();
         assert_eq!(session.user_id, user.id);
@@ -10919,6 +10974,90 @@ mod user_membership_tests {
     }
 
     #[tokio::test]
+    async fn user_session_roundtrips_auth_method() {
+        let catalog = Catalog::new("sqlite::memory:").await.unwrap();
+        let user = catalog
+            .create_user("method@example.com", None, Some("hash"), false)
+            .await
+            .unwrap();
+        let expires_at = Utc::now() + Duration::hours(1);
+
+        for (hash, method) in [
+            ("hash-oidc", Some(SessionAuthMethod::Oidc)),
+            ("hash-password", Some(SessionAuthMethod::Password)),
+            ("hash-none", None),
+        ] {
+            let created = catalog
+                .create_user_session(&user.id, hash, expires_at, method)
+                .await
+                .unwrap();
+            assert_eq!(created.auth_method, method);
+            let loaded = catalog.get_valid_session(hash).await.unwrap().unwrap();
+            assert_eq!(loaded.auth_method, method, "{hash}");
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_init_adds_auth_method_column_to_populated_user_sessions() {
+        let pool = SqlitePoolOptions::new()
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        query("CREATE TABLE users (id TEXT PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        query(
+            r#"CREATE TABLE user_sessions (
+                id TEXT PRIMARY KEY,
+                token_hash TEXT NOT NULL UNIQUE,
+                user_id TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                expires_at TEXT NOT NULL,
+                revoked_at TEXT
+            )"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        query("INSERT INTO users (id) VALUES ('u1')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        query(
+            "INSERT INTO user_sessions (id, token_hash, user_id, expires_at) \
+             VALUES ('s1', 'h1', 'u1', '2999-01-01T00:00:00+00:00')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let catalog = Catalog::Sqlite(pool);
+        catalog.init().await.unwrap();
+
+        let Catalog::Sqlite(pool) = &catalog else {
+            panic!("expected a SQLite catalog");
+        };
+        let columns = query("PRAGMA table_info(user_sessions)")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        let col = columns
+            .iter()
+            .find(|r| r.get::<String, _>("name") == "auth_method")
+            .expect("user_sessions must gain an auth_method column");
+        assert_eq!(col.get::<i64, _>("notnull"), 0);
+        let preserved: Option<String> =
+            query_scalar("SELECT auth_method FROM user_sessions WHERE id = 's1'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(preserved, None);
+
+        catalog.init().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn extend_session_updates_expiry() {
         let catalog = Catalog::new("sqlite::memory:").await.unwrap();
         let user = catalog
@@ -10928,7 +11067,7 @@ mod user_membership_tests {
 
         let expires_at = Utc::now() + Duration::hours(1);
         let session = catalog
-            .create_user_session(&user.id, "token-hash-extend", expires_at)
+            .create_user_session(&user.id, "token-hash-extend", expires_at, None)
             .await
             .unwrap();
 
@@ -10957,7 +11096,7 @@ mod user_membership_tests {
 
         let expires_at = Utc::now() + Duration::hours(1);
         let session = catalog
-            .create_user_session(&user.id, "token-hash-extend-revoked", expires_at)
+            .create_user_session(&user.id, "token-hash-extend-revoked", expires_at, None)
             .await
             .unwrap();
         catalog.revoke_session(&session.id).await.unwrap();
@@ -10990,6 +11129,7 @@ mod user_membership_tests {
                 &user.id,
                 "token-hash-revoke",
                 Utc::now() + Duration::hours(1),
+                None,
             )
             .await
             .unwrap();
@@ -11017,6 +11157,7 @@ mod user_membership_tests {
                 &user.id,
                 "token-hash-locked",
                 Utc::now() + Duration::hours(1),
+                None,
             )
             .await
             .unwrap();
@@ -11062,6 +11203,7 @@ mod user_membership_tests {
                 &user.id,
                 "token-hash-expired",
                 Utc::now() - Duration::hours(1),
+                None,
             )
             .await
             .unwrap();
@@ -11084,11 +11226,16 @@ mod user_membership_tests {
             .unwrap();
 
         catalog
-            .create_user_session(&user.id, "hash-old", Utc::now() - Duration::hours(2))
+            .create_user_session(&user.id, "hash-old", Utc::now() - Duration::hours(2), None)
             .await
             .unwrap();
         catalog
-            .create_user_session(&user.id, "hash-current", Utc::now() + Duration::hours(2))
+            .create_user_session(
+                &user.id,
+                "hash-current",
+                Utc::now() + Duration::hours(2),
+                None,
+            )
             .await
             .unwrap();
 

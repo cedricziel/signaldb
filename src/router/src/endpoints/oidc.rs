@@ -29,7 +29,7 @@ use chrono::Utc;
 use common::auth::{
     SESSION_TTL, generate_session_token, hash_session_token, session_cookie_header,
 };
-use common::catalog::{MembershipRole, UserRecord};
+use common::catalog::{MembershipRole, SessionAuthMethod, UserRecord};
 use common::config::{OidcConfig, PublicEndpointsConfig};
 use serde::Deserialize;
 use serde_json::json;
@@ -301,13 +301,29 @@ pub async fn callback(
     // Group-claim -> membership mapping (tasks 3.2/3.3, design decision 6):
     // only touches `granted_by = 'oidc_mapping'` rows, and only when mapping
     // is actually configured — "no mapping, no membership changes" (spec).
-    // Never grants or revokes `is_instance_admin`.
-    if runtime.config.group_claim.is_some() && !runtime.config.group_mappings.is_empty() {
+    // Never grants or revokes `is_instance_admin`. An absent (or malformed)
+    // claim says nothing about membership, so it leaves mapped rows alone
+    // rather than revoking them.
+    let mapped_groups = match &runtime.config.group_claim {
+        Some(claim) if !runtime.config.group_mappings.is_empty() => {
+            if identity.groups.is_none() {
+                tracing::warn!(
+                    user_id = %user.id,
+                    issuer = %runtime.issuer_url,
+                    group_claim = %claim,
+                    "OIDC group claim absent from ID token and userinfo; leaving mapped memberships unchanged"
+                );
+            }
+            identity.groups.as_ref()
+        }
+        _ => None,
+    };
+    if let Some(groups) = mapped_groups {
         let mut desired: Vec<(String, MembershipRole)> = runtime
             .config
             .group_mappings
             .iter()
-            .filter(|mapping| identity.groups.iter().any(|g| g == &mapping.group))
+            .filter(|mapping| groups.iter().any(|g| g == &mapping.group))
             .map(|mapping| (mapping.tenant.clone(), mapping.role))
             .collect();
 
@@ -388,7 +404,12 @@ pub async fn callback(
     let expires_at = Utc::now() + SESSION_TTL;
     if let Err(error) = state
         .catalog()
-        .create_user_session(&user.id, &token_hash, expires_at)
+        .create_user_session(
+            &user.id,
+            &token_hash,
+            expires_at,
+            Some(SessionAuthMethod::Oidc),
+        )
         .await
     {
         tracing::error!(user_id = %user.id, error = %error, "OIDC session persistence failed");
@@ -569,19 +590,23 @@ mod tests {
     use crate::{RouterAppState, create_router};
     use axum::body::Body;
     use axum::http::{Request, header};
-    use common::catalog::{Catalog, GrantSource};
-    use common::config::{ApiKeyConfig, AuthConfig, Configuration, DatasetConfig, TenantConfig};
+    use common::auth::{SESSION_COOKIE, cleared_session_cookie_header};
+    use common::catalog::{Catalog, GrantSource, SessionAuthMethod};
+    use common::config::{
+        ApiKeyConfig, AuthConfig, Configuration, DatasetConfig, OidcPrompt, TenantConfig,
+    };
     use openidconnect::core::{
         CoreIdToken, CoreIdTokenClaims, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey,
     };
     use openidconnect::{
-        Audience, EmptyAdditionalClaims, EndUserEmail, EndUserName, IssuerUrl, JsonWebKeyId,
-        LocalizedClaim, Nonce as OidcNonce, PrivateSigningKey, StandardClaims, SubjectIdentifier,
+        Audience, AuthenticationContextClass, EmptyAdditionalClaims, EndUserEmail, EndUserName,
+        IssuerUrl, JsonWebKeyId, LocalizedClaim, Nonce as OidcNonce, PrivateSigningKey,
+        StandardClaims, SubjectIdentifier,
     };
     use std::time::Duration;
     use tower::ServiceExt;
     use url::Url;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{header as header_matcher, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// Two distinct 2048-bit RSA test keys (never used outside this test
@@ -664,7 +689,18 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     }
 
     async fn mount_discovery_and_jwks(server: &MockServer, keys: Vec<serde_json::Value>) {
-        let discovery = json!({
+        mount_discovery(server, keys, &[]).await;
+    }
+
+    /// Each `(field, path)` in `extra_endpoints` adds a discovery field
+    /// pointing at `path` on the mock server, e.g.
+    /// `("userinfo_endpoint", "/userinfo")`.
+    async fn mount_discovery(
+        server: &MockServer,
+        keys: Vec<serde_json::Value>,
+        extra_endpoints: &[(&str, &str)],
+    ) {
+        let mut discovery = json!({
             "issuer": server.uri(),
             "authorization_endpoint": format!("{}/authorize", server.uri()),
             "token_endpoint": format!("{}/token", server.uri()),
@@ -673,6 +709,9 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
             "subject_types_supported": ["public"],
             "id_token_signing_alg_values_supported": ["RS256"],
         });
+        for (field, endpoint_path) in extra_endpoints {
+            discovery[*field] = json!(format!("{}{endpoint_path}", server.uri()));
+        }
         Mock::given(method("GET"))
             .and(path("/.well-known/openid-configuration"))
             .respond_with(ResponseTemplate::new(200).set_body_json(discovery))
@@ -750,14 +789,38 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         group_claim_name: &str,
         groups: &[&str],
     ) -> String {
+        sign_id_token_with_group_claim(
+            pem,
+            kid,
+            issuer,
+            audience,
+            subject,
+            nonce,
+            email,
+            group_claim_name,
+            json!(groups),
+        )
+    }
+
+    /// Like [`sign_id_token_with_groups`] but with any JSON value as the
+    /// group claim, for the malformed-shape tests.
+    #[allow(clippy::too_many_arguments)]
+    fn sign_id_token_with_group_claim(
+        pem: &str,
+        kid: &str,
+        issuer: &str,
+        audience: &str,
+        subject: &str,
+        nonce: &str,
+        email: &str,
+        group_claim_name: &str,
+        group_claim: serde_json::Value,
+    ) -> String {
         use crate::oidc::{GroupAwareClaims, GroupsIdToken, GroupsIdTokenClaims};
 
         let key = signing_key(pem, kid);
         let mut additional = std::collections::HashMap::new();
-        additional.insert(
-            group_claim_name.to_string(),
-            json!(groups.iter().collect::<Vec<_>>()),
-        );
+        additional.insert(group_claim_name.to_string(), group_claim);
         let claims = GroupsIdTokenClaims::new(
             IssuerUrl::new(issuer.to_string()).expect("issuer parses"),
             vec![Audience::new(audience.to_string())],
@@ -788,6 +851,18 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
                 "token_type": "Bearer",
                 "id_token": id_token,
             })))
+            .mount(server)
+            .await;
+    }
+
+    /// Serve `response` from `/userinfo`, but only to the access token
+    /// [`mount_token_response`] issues, and expect exactly `calls` requests.
+    async fn mount_userinfo(server: &MockServer, response: ResponseTemplate, calls: u64) {
+        Mock::given(method("GET"))
+            .and(path("/userinfo"))
+            .and(header_matcher("authorization", "Bearer test-access-token"))
+            .respond_with(response)
+            .expect(calls)
             .mount(server)
             .await;
     }
@@ -922,6 +997,12 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         assert!(!query_param(&url, "state").is_empty());
         assert!(!query_param(&url, "nonce").is_empty());
         assert!(!query_param(&url, "code_challenge").is_empty());
+        for unset in ["prompt", "max_age", "acr_values"] {
+            assert!(
+                !url.query_pairs().any(|(k, _)| k == unset),
+                "{unset} must not be sent when unconfigured: {url}"
+            );
+        }
 
         let set_cookie = response
             .headers()
@@ -936,6 +1017,33 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         assert!(!set_cookie.contains("SameSite=Strict"));
         assert!(set_cookie.contains("Path=/ui/session/oidc"));
         assert!(set_cookie.contains("Max-Age=300"));
+    }
+
+    #[tokio::test]
+    async fn start_sends_configured_prompt_max_age_and_acr_values() {
+        let server = MockServer::start().await;
+        mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        let config = OidcConfig {
+            prompt: vec![OidcPrompt::Login, OidcPrompt::Consent],
+            max_age_secs: Some(300),
+            acr_values: vec!["mfa".to_string(), "phr".to_string()],
+            ..oidc_config(server.uri(), Some(REDIRECT_URL.to_string()))
+        };
+        let state = test_state(Some(config)).await;
+        wait_for_ready(&state).await;
+        let app = create_router(state);
+
+        let request = Request::builder()
+            .uri("/ui/session/oidc/start")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+        let location = response.headers().get(header::LOCATION).unwrap();
+        let url = Url::parse(location.to_str().unwrap()).unwrap();
+        assert_eq!(query_param(&url, "prompt"), "login consent");
+        assert_eq!(query_param(&url, "max_age"), "300");
+        assert_eq!(query_param(&url, "acr_values"), "mfa phr");
     }
 
     #[tokio::test]
@@ -1225,6 +1333,13 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         // The identity is linked, not duplicated: whoami over the new
         // session names the same account the password login would.
         let cookie = cookie_pair(&session_cookie).to_string();
+        let token = cookie.trim_start_matches(&format!("{SESSION_COOKIE}="));
+        let session = catalog
+            .get_valid_session(&hash_session_token(token))
+            .await
+            .unwrap()
+            .expect("callback session is valid");
+        assert_eq!(session.auth_method, Some(SessionAuthMethod::Oidc));
         let request = Request::builder()
             .uri("/api/v1/whoami")
             .header(header::COOKIE, &cookie)
@@ -1990,6 +2105,147 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         assert!(error.to_string().contains("issuer_url"));
     }
 
+    #[tokio::test]
+    async fn prompt_none_fails_startup_naming_the_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("signaldb.toml");
+        std::fs::write(
+            &path,
+            r#"
+            [auth.oidc]
+            issuer_url = "https://idp.example.com"
+            client_id = "signaldb"
+            client_secret = "s3cret"
+            prompt = ["none"]
+            "#,
+        )
+        .unwrap();
+
+        let error = Configuration::load_from_path(&path).unwrap_err();
+        assert!(error.to_string().contains("auth.oidc.prompt"), "{error}");
+    }
+
+    // --- max_age / acr_values enforcement on the ID token ---
+
+    /// Drives a full SSO login for an existing `acme` member whose ID token
+    /// carries the given `auth_time` and `acr` claims, against a provider
+    /// configured by `configure`.
+    async fn login_with_auth_claims(
+        configure: impl FnOnce(&mut OidcConfig),
+        auth_time: Option<chrono::DateTime<Utc>>,
+        acr: Option<&str>,
+    ) -> axum::response::Response {
+        let server = MockServer::start().await;
+        mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
+        configure(&mut config);
+        let state = test_state(Some(config)).await;
+        wait_for_ready(&state).await;
+        let catalog = state.catalog().clone();
+        let user = catalog
+            .create_user("alice@example.com", Some("Alice"), None, false)
+            .await
+            .unwrap();
+        catalog
+            .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
+            .await
+            .unwrap();
+
+        let app = create_router(state);
+        let login = drive_start(&app, None).await;
+        let claims = CoreIdTokenClaims::new(
+            IssuerUrl::new(server.uri()).unwrap(),
+            vec![Audience::new("test-client".to_string())],
+            Utc::now() + chrono::Duration::minutes(5),
+            Utc::now(),
+            StandardClaims::new(SubjectIdentifier::new("idp-subject-1".to_string()))
+                .set_email(Some(EndUserEmail::new("alice@example.com".to_string())))
+                .set_email_verified(Some(true)),
+            EmptyAdditionalClaims {},
+        )
+        .set_nonce(Some(OidcNonce::new(login.nonce.clone())))
+        .set_auth_time(auth_time)
+        .set_auth_context_ref(acr.map(|v| AuthenticationContextClass::new(v.to_string())));
+        let id_token = CoreIdToken::new(
+            claims,
+            &signing_key(KEY_1_PEM, "kid1"),
+            CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+            None,
+            None,
+        )
+        .unwrap()
+        .to_string();
+        mount_token_response(&server, &id_token).await;
+
+        drive_callback(
+            &app,
+            Some("code"),
+            Some(&login.state),
+            Some(&login.pending_cookie),
+        )
+        .await
+    }
+
+    fn assert_session_issued(response: &axum::response::Response) {
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(response.headers().get(header::LOCATION).unwrap(), "/logs");
+        assert!(
+            response
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .any(|v| v.to_str().unwrap().starts_with("signaldb_session=")),
+            "login should have issued a session"
+        );
+    }
+
+    fn require_max_age(config: &mut OidcConfig) {
+        config.max_age_secs = Some(300);
+    }
+
+    fn require_mfa(config: &mut OidcConfig) {
+        config.acr_values = vec!["mfa".to_string(), "phr".to_string()];
+    }
+
+    #[tokio::test]
+    async fn callback_rejects_auth_time_older_than_max_age() {
+        // Past max_age by more than the clock-skew leeway.
+        let stale = Utc::now() - chrono::Duration::seconds(300 + 120);
+        let response = login_with_auth_claims(require_max_age, Some(stale), None).await;
+        assert_generic_rejection_without_session(&response, Some("/logs"));
+    }
+
+    #[tokio::test]
+    async fn callback_rejects_missing_auth_time_when_max_age_is_set() {
+        let response = login_with_auth_claims(require_max_age, None, None).await;
+        assert_generic_rejection_without_session(&response, Some("/logs"));
+    }
+
+    #[tokio::test]
+    async fn callback_accepts_recent_auth_time_when_max_age_is_set() {
+        let fresh = Utc::now() - chrono::Duration::seconds(60);
+        let response = login_with_auth_claims(require_max_age, Some(fresh), None).await;
+        assert_session_issued(&response);
+    }
+
+    #[tokio::test]
+    async fn callback_rejects_unlisted_acr() {
+        let response = login_with_auth_claims(require_mfa, None, Some("pwd")).await;
+        assert_generic_rejection_without_session(&response, Some("/logs"));
+    }
+
+    #[tokio::test]
+    async fn callback_rejects_missing_acr_when_acr_values_is_set() {
+        let response = login_with_auth_claims(require_mfa, None, None).await;
+        assert_generic_rejection_without_session(&response, Some("/logs"));
+    }
+
+    #[tokio::test]
+    async fn callback_accepts_listed_acr() {
+        let response = login_with_auth_claims(require_mfa, None, Some("phr")).await;
+        assert_session_issued(&response);
+    }
+
     // --- Group-claim -> membership mapping (tasks 3.2/3.3) ---
 
     /// Like [`test_state`] but with two tenants (`acme`, `globex`) and an
@@ -2215,36 +2471,13 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     async fn callback_lost_group_removes_only_mapped_row_and_leaves_local_membership() {
         let server = MockServer::start().await;
         mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
-        let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.group_mappings = vec![group_mapping(
-            "observability-admins",
-            "globex",
-            MembershipRole::Admin,
-        )];
-        let state = test_state_with_mapping(config).await;
-        wait_for_ready(&state).await;
+        let (state, user_id) = state_with_mapped_and_local_membership(
+            &server,
+            "idp-subject-loses-group",
+            "loses-group@example.com",
+        )
+        .await;
         let catalog = state.catalog().clone();
-
-        // A prior login already granted the mapped membership in `globex`,
-        // and an admin has separately, locally granted this user `viewer`
-        // in `acme`.
-        let user = catalog
-            .create_oidc_user(
-                "loses-group@example.com",
-                Some("Loses Group"),
-                &server.uri(),
-                "idp-subject-loses-group",
-            )
-            .await
-            .unwrap();
-        catalog
-            .sync_oidc_memberships(&user.id, &[("globex".to_string(), MembershipRole::Admin)])
-            .await
-            .unwrap();
-        catalog
-            .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
-            .await
-            .unwrap();
 
         let app = create_router(state);
         let login = drive_start(&app, None).await;
@@ -2273,19 +2506,163 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
 
         assert!(
             catalog
-                .get_tenant_membership(&user.id, "globex")
+                .get_tenant_membership(&user_id, "globex")
                 .await
                 .unwrap()
                 .is_none(),
             "the mapped membership must be removed once the group disappears"
         );
         let local = catalog
-            .get_tenant_membership(&user.id, "acme")
+            .get_tenant_membership(&user_id, "acme")
             .await
             .unwrap()
             .expect("the locally granted membership must survive");
         assert_eq!(local.role, MembershipRole::Viewer);
         assert_eq!(local.granted_by, GrantSource::Local);
+    }
+
+    /// A mapping-config state plus an OIDC user who holds a mapped `admin`
+    /// row in `globex` (from an earlier login) and a local `viewer` row in
+    /// `acme`.
+    async fn state_with_mapped_and_local_membership(
+        server: &MockServer,
+        subject: &str,
+        email: &str,
+    ) -> (RouterAppState, String) {
+        let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
+        config.group_mappings = vec![group_mapping(
+            "observability-admins",
+            "globex",
+            MembershipRole::Admin,
+        )];
+        let state = test_state_with_mapping(config).await;
+        wait_for_ready(&state).await;
+        let catalog = state.catalog();
+        let user = catalog
+            .create_oidc_user(email, None, &server.uri(), subject)
+            .await
+            .unwrap();
+        catalog
+            .sync_oidc_memberships(&user.id, &[("globex".to_string(), MembershipRole::Admin)])
+            .await
+            .unwrap();
+        catalog
+            .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
+            .await
+            .unwrap();
+        (state, user.id)
+    }
+
+    async fn assert_mapped_and_local_membership_kept(catalog: &Catalog, user_id: &str) {
+        let mapped = catalog
+            .get_tenant_membership(user_id, "globex")
+            .await
+            .unwrap()
+            .expect("an absent group claim must not revoke the mapped membership");
+        assert_eq!(mapped.role, MembershipRole::Admin);
+        assert_eq!(mapped.granted_by, GrantSource::OidcMapping);
+        let local = catalog
+            .get_tenant_membership(user_id, "acme")
+            .await
+            .unwrap()
+            .expect("the locally granted membership must survive");
+        assert_eq!(local.granted_by, GrantSource::Local);
+    }
+
+    #[tokio::test]
+    async fn callback_keeps_mapped_memberships_when_group_claim_is_absent_without_userinfo() {
+        let server = MockServer::start().await;
+        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], &[]).await;
+        let (state, user_id) = state_with_mapped_and_local_membership(
+            &server,
+            "idp-subject-absent",
+            "absent@example.com",
+        )
+        .await;
+        let catalog = state.catalog().clone();
+        let app = create_router(state);
+
+        let response = login_with_userinfo(
+            &app,
+            &server,
+            "idp-subject-absent",
+            Some("absent@example.com"),
+            Some(true),
+            ResponseTemplate::new(200),
+            0,
+        )
+        .await;
+        assert_session_issued(&response);
+        assert_mapped_and_local_membership_kept(&catalog, &user_id).await;
+    }
+
+    #[tokio::test]
+    async fn callback_keeps_mapped_memberships_when_userinfo_omits_group_claim() {
+        let server = MockServer::start().await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
+        let (state, user_id) = state_with_mapped_and_local_membership(
+            &server,
+            "idp-subject-omitted",
+            "omitted@example.com",
+        )
+        .await;
+        let catalog = state.catalog().clone();
+        let app = create_router(state);
+
+        let response = login_with_userinfo(
+            &app,
+            &server,
+            "idp-subject-omitted",
+            Some("omitted@example.com"),
+            Some(true),
+            ResponseTemplate::new(200).set_body_json(json!({ "sub": "idp-subject-omitted" })),
+            1,
+        )
+        .await;
+        assert_session_issued(&response);
+        assert_mapped_and_local_membership_kept(&catalog, &user_id).await;
+    }
+
+    #[tokio::test]
+    async fn callback_keeps_mapped_memberships_when_group_claim_is_malformed() {
+        let server = MockServer::start().await;
+        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], &[]).await;
+        let (state, user_id) = state_with_mapped_and_local_membership(
+            &server,
+            "idp-subject-malformed",
+            "malformed@example.com",
+        )
+        .await;
+        let catalog = state.catalog().clone();
+        let app = create_router(state);
+
+        let login = drive_start(&app, None).await;
+        let id_token = sign_id_token_with_group_claim(
+            KEY_1_PEM,
+            "kid1",
+            &server.uri(),
+            "test-client",
+            "idp-subject-malformed",
+            &login.nonce,
+            "malformed@example.com",
+            "groups",
+            json!({ "observability-admins": true }),
+        );
+        mount_token_response(&server, &id_token).await;
+        let response = drive_callback(
+            &app,
+            Some("code"),
+            Some(&login.state),
+            Some(&login.pending_cookie),
+        )
+        .await;
+        assert_session_issued(&response);
+        assert_mapped_and_local_membership_kept(&catalog, &user_id).await;
     }
 
     #[tokio::test]
@@ -2347,6 +2724,333 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         );
         assert_eq!(after[0].role, MembershipRole::Viewer);
         assert_eq!(after[0].granted_by, GrantSource::Local);
+    }
+
+    // --- Userinfo fallback for claims the ID token lacks ---
+
+    /// Drive a full login whose ID token carries only the given email
+    /// claims (no name, no groups) while `/userinfo` answers with `userinfo`,
+    /// expected to be called `calls` times.
+    async fn login_with_userinfo(
+        app: &axum::Router,
+        server: &MockServer,
+        subject: &str,
+        email: Option<&str>,
+        email_verified: Option<bool>,
+        userinfo: ResponseTemplate,
+        calls: u64,
+    ) -> axum::response::Response {
+        let login = drive_start(app, None).await;
+        let id_token = sign_id_token(
+            KEY_1_PEM,
+            "kid1",
+            &server.uri(),
+            "test-client",
+            subject,
+            &login.nonce,
+            email,
+            email_verified,
+            None,
+            chrono::Duration::minutes(5),
+        );
+        mount_token_response(server, &id_token).await;
+        mount_userinfo(server, userinfo, calls).await;
+        drive_callback(
+            app,
+            Some("code"),
+            Some(&login.state),
+            Some(&login.pending_cookie),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn callback_grants_mapped_membership_from_groups_only_in_userinfo() {
+        let server = MockServer::start().await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
+        let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
+        config.group_mappings = vec![group_mapping(
+            "observability-admins",
+            "acme",
+            MembershipRole::Admin,
+        )];
+        let state = test_state_with_mapping(config).await;
+        wait_for_ready(&state).await;
+        let catalog = state.catalog().clone();
+        let app = create_router(state);
+
+        let response = login_with_userinfo(
+            &app,
+            &server,
+            "idp-subject-userinfo-groups",
+            Some("userinfo-groups@example.com"),
+            Some(true),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "sub": "idp-subject-userinfo-groups",
+                "groups": ["observability-admins"],
+            })),
+            1,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(
+            response.headers().get(header::LOCATION).unwrap(),
+            "/logs",
+            "login must succeed"
+        );
+
+        let user = catalog
+            .find_user_by_oidc_identity(&server.uri(), "idp-subject-userinfo-groups")
+            .await
+            .unwrap()
+            .expect("JIT-created user exists");
+        let membership = catalog
+            .get_tenant_membership(&user.id, "acme")
+            .await
+            .unwrap()
+            .expect("membership mapped from the userinfo groups");
+        assert_eq!(membership.role, MembershipRole::Admin);
+        assert_eq!(membership.granted_by, GrantSource::OidcMapping);
+    }
+
+    #[tokio::test]
+    async fn callback_links_existing_user_via_verified_email_only_in_userinfo() {
+        let server = MockServer::start().await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
+        let state = test_state(Some(oidc_config(
+            server.uri(),
+            Some(REDIRECT_URL.to_string()),
+        )))
+        .await;
+        wait_for_ready(&state).await;
+        let catalog = state.catalog().clone();
+        let user = catalog
+            .create_user("bob@example.com", Some("Bob"), None, false)
+            .await
+            .unwrap();
+        catalog
+            .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
+            .await
+            .unwrap();
+
+        let app = create_router(state);
+        let response = login_with_userinfo(
+            &app,
+            &server,
+            "idp-subject-bob",
+            None,
+            None,
+            ResponseTemplate::new(200).set_body_json(json!({
+                "sub": "idp-subject-bob",
+                "email": "bob@example.com",
+                "email_verified": true,
+            })),
+            1,
+        )
+        .await;
+        assert_eq!(response.headers().get(header::LOCATION).unwrap(), "/logs");
+
+        let linked = catalog.get_user(&user.id).await.unwrap().unwrap();
+        assert_eq!(linked.oidc_issuer.as_deref(), Some(server.uri().as_str()));
+        assert_eq!(linked.oidc_subject.as_deref(), Some("idp-subject-bob"));
+    }
+
+    #[tokio::test]
+    async fn callback_refuses_login_when_userinfo_subject_differs() {
+        let server = MockServer::start().await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
+        let state = test_state(Some(oidc_config(
+            server.uri(),
+            Some(REDIRECT_URL.to_string()),
+        )))
+        .await;
+        wait_for_ready(&state).await;
+        let catalog = state.catalog().clone();
+        let user = catalog
+            .create_user("victim@example.com", Some("Victim"), None, false)
+            .await
+            .unwrap();
+
+        let app = create_router(state);
+        let response = login_with_userinfo(
+            &app,
+            &server,
+            "idp-subject-attacker",
+            None,
+            None,
+            ResponseTemplate::new(200).set_body_json(json!({
+                "sub": "idp-subject-victim",
+                "email": "victim@example.com",
+                "email_verified": true,
+            })),
+            1,
+        )
+        .await;
+        assert_generic_rejection_without_session(&response, Some("/logs"));
+        let untouched = catalog.get_user(&user.id).await.unwrap().unwrap();
+        assert!(
+            untouched.oidc_subject.is_none(),
+            "no identity may be linked"
+        );
+    }
+
+    #[tokio::test]
+    async fn callback_refuses_login_and_keeps_mapped_memberships_when_userinfo_fails() {
+        let server = MockServer::start().await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
+        let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
+        config.group_mappings = vec![group_mapping(
+            "observability-admins",
+            "globex",
+            MembershipRole::Admin,
+        )];
+        let state = test_state_with_mapping(config).await;
+        wait_for_ready(&state).await;
+        let catalog = state.catalog().clone();
+        let user = catalog
+            .create_oidc_user(
+                "flaky@example.com",
+                Some("Flaky"),
+                &server.uri(),
+                "idp-subject-flaky",
+            )
+            .await
+            .unwrap();
+        catalog
+            .sync_oidc_memberships(&user.id, &[("globex".to_string(), MembershipRole::Admin)])
+            .await
+            .unwrap();
+
+        let app = create_router(state);
+        // The ID token carries no `groups` claim; the IdP only puts it in
+        // userinfo, which is down.
+        let response = login_with_userinfo(
+            &app,
+            &server,
+            "idp-subject-flaky",
+            Some("flaky@example.com"),
+            Some(true),
+            ResponseTemplate::new(503),
+            1,
+        )
+        .await;
+        assert_generic_rejection_without_session(&response, Some("/logs"));
+        let membership = catalog
+            .get_tenant_membership(&user.id, "globex")
+            .await
+            .unwrap()
+            .expect("an unanswered userinfo call must not revoke the mapped membership");
+        assert_eq!(membership.role, MembershipRole::Admin);
+    }
+
+    #[tokio::test]
+    async fn callback_uses_id_token_claims_when_userinfo_fails_and_groups_are_not_needed() {
+        let server = MockServer::start().await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
+        let state = test_state(Some(oidc_config(
+            server.uri(),
+            Some(REDIRECT_URL.to_string()),
+        )))
+        .await;
+        wait_for_ready(&state).await;
+        let catalog = state.catalog().clone();
+        let user = catalog
+            .create_oidc_user(
+                "carol@example.com",
+                Some("Carol"),
+                &server.uri(),
+                "idp-subject-carol",
+            )
+            .await
+            .unwrap();
+        catalog
+            .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
+            .await
+            .unwrap();
+
+        let app = create_router(state);
+        // `email_verified` is missing, so userinfo is asked, and fails.
+        let response = login_with_userinfo(
+            &app,
+            &server,
+            "idp-subject-carol",
+            Some("carol@example.com"),
+            None,
+            ResponseTemplate::new(500),
+            1,
+        )
+        .await;
+        assert_eq!(response.headers().get(header::LOCATION).unwrap(), "/logs");
+    }
+
+    #[tokio::test]
+    async fn callback_does_not_call_userinfo_when_the_id_token_has_every_claim() {
+        let server = MockServer::start().await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
+        let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
+        config.group_mappings = vec![group_mapping(
+            "observability-admins",
+            "acme",
+            MembershipRole::Viewer,
+        )];
+        let state = test_state_with_mapping(config).await;
+        wait_for_ready(&state).await;
+        let app = create_router(state);
+
+        let login = drive_start(&app, None).await;
+        let id_token = sign_id_token_with_groups(
+            KEY_1_PEM,
+            "kid1",
+            &server.uri(),
+            "test-client",
+            "idp-subject-complete",
+            &login.nonce,
+            "complete@example.com",
+            "groups",
+            &["observability-admins"],
+        );
+        mount_token_response(&server, &id_token).await;
+        mount_userinfo(&server, ResponseTemplate::new(500), 0).await;
+
+        let response = drive_callback(
+            &app,
+            Some("code"),
+            Some(&login.state),
+            Some(&login.pending_cookie),
+        )
+        .await;
+        assert_eq!(response.headers().get(header::LOCATION).unwrap(), "/logs");
+        server.verify().await;
     }
 
     // --- Redirect return-target (change: oidc-login, "SSO login returns to
@@ -2681,5 +3385,141 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
             .unwrap()
             .to_string();
         assert_eq!(body["oidc"]["name"], expected_name);
+    }
+
+    /// Signs out a seeded session of the given kind against a provider
+    /// configured by the other arguments, asserts the part every variant
+    /// shares (session revoked, cookie cleared), and returns the response.
+    async fn logout(
+        advertise_end_session: bool,
+        logout_at_provider: bool,
+        post_logout_redirect_url: Option<&str>,
+        auth_method: Option<SessionAuthMethod>,
+    ) -> (axum::response::Response, MockServer) {
+        let server = MockServer::start().await;
+        let end_session: &[(&str, &str)] = if advertise_end_session {
+            &[("end_session_endpoint", "/logout")]
+        } else {
+            &[]
+        };
+        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], end_session).await;
+        let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
+        config.logout_at_provider = logout_at_provider;
+        config.post_logout_redirect_url = post_logout_redirect_url.map(str::to_string);
+        let public = PublicEndpointsConfig {
+            api_url: Some("https://signaldb.example.com".to_string()),
+            ..Default::default()
+        };
+        let state = test_state_with_public(Some(config), public).await;
+        wait_for_ready(&state).await;
+        let catalog = state.catalog().clone();
+        let user = catalog
+            .create_user("logout@example.com", None, None, false)
+            .await
+            .unwrap();
+        let token = generate_session_token();
+        let token_hash = hash_session_token(&token);
+        catalog
+            .create_user_session(
+                &user.id,
+                &token_hash,
+                Utc::now() + chrono::Duration::hours(1),
+                auth_method,
+            )
+            .await
+            .unwrap();
+
+        let response = create_router(state)
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/ui/session")
+                    .header(header::COOKIE, format!("{SESSION_COOKIE}={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            response.headers().get(header::SET_COOKIE).unwrap(),
+            cleared_session_cookie_header().as_str()
+        );
+        assert!(
+            catalog
+                .get_valid_session(&token_hash)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        (response, server)
+    }
+
+    async fn end_session_url(response: axum::response::Response) -> Url {
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        Url::parse(body["end_session_url"].as_str().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn logout_of_an_oidc_session_returns_the_end_session_url() {
+        let (response, server) = logout(true, true, None, Some(SessionAuthMethod::Oidc)).await;
+
+        let url = end_session_url(response).await;
+        assert!(
+            url.as_str()
+                .starts_with(&format!("{}/logout?", server.uri())),
+            "{url}"
+        );
+        assert_eq!(query_param(&url, "client_id"), "test-client");
+        assert_eq!(
+            query_param(&url, "post_logout_redirect_uri"),
+            "https://signaldb.example.com/login"
+        );
+        assert!(url.query_pairs().all(|(k, _)| k != "id_token_hint"));
+        assert!(url.query_pairs().all(|(k, _)| k != "state"));
+    }
+
+    #[tokio::test]
+    async fn logout_uses_the_configured_post_logout_redirect_url() {
+        let (response, _server) = logout(
+            true,
+            true,
+            Some("https://app.example.com/signed-out"),
+            Some(SessionAuthMethod::Oidc),
+        )
+        .await;
+
+        let url = end_session_url(response).await;
+        assert_eq!(
+            query_param(&url, "post_logout_redirect_uri"),
+            "https://app.example.com/signed-out"
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_stays_local_unless_sso_session_flag_and_endpoint_all_hold() {
+        for (case, advertise, flag, method) in [
+            (
+                "password session",
+                true,
+                true,
+                Some(SessionAuthMethod::Password),
+            ),
+            ("session without method", true, true, None),
+            ("flag off", true, false, Some(SessionAuthMethod::Oidc)),
+            (
+                "no end_session_endpoint",
+                false,
+                true,
+                Some(SessionAuthMethod::Oidc),
+            ),
+        ] {
+            let (response, _server) = logout(advertise, flag, None, method).await;
+            assert_eq!(response.status(), StatusCode::NO_CONTENT, "{case}");
+        }
     }
 }

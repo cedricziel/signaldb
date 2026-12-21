@@ -77,7 +77,11 @@ the headers, for browsers using the [embedded explore UI](explore-ui.md):
   login, after which it stops renewing and the user must sign in again
   regardless of activity.
 - `DELETE /ui/session` revokes the server-side session before clearing the
-  cookie. Disabling a user immediately invalidates all of their sessions.
+  cookie and answers `204`. For an SSO session with provider logout enabled it
+  answers `200` with `{"end_session_url": "..."}` instead, and the UI sends the
+  browser there. It still answers `204`, leaving the provider session active,
+  when the provider advertises no `end_session_endpoint` or SignalDB has not
+  yet completed discovery against it. Disabling a user immediately invalidates all of their sessions.
 - `GET /ui/session` (cookie only) introspects the current session without a
   tenant header: it returns the signed-in user, every membership the session
   may enter, and `tenant`/`dataset` resolved by the same rule as login (a
@@ -129,6 +133,13 @@ If anything about the return trip fails to verify, you land back on the login
 page with a generic error and no session — SignalDB never says which check
 failed.
 
+Your operator can also make SignalDB ask the provider to re-check you. With
+that set, the provider may ask for your password again even while you are
+still signed in there, or require a second factor such as MFA. SignalDB then
+refuses the sign-in unless the provider confirms a recent login or the
+required method. If you keep landing back on the login page, ask your
+operator which sign-in method the provider requires.
+
 **First login creates your account (JIT provisioning).** The first time you
 sign in via SSO, SignalDB provisions a user for you from the identity your
 provider asserts (email and display name). That account has **no password** —
@@ -139,8 +150,9 @@ domains are allowed to self-provision this way.
 a password and your provider asserts the **same, verified** email, your first
 SSO login links the two: afterward either door (password or SSO) reaches the
 same account and the same memberships. SignalDB only links on a
-provider-asserted `email_verified: true`; an unverified email is treated as no
-match, so it can never take over an existing account.
+provider-asserted `email_verified: true`, read from the ID token or, when the
+ID token omits it, from the provider's userinfo endpoint. An unverified email
+is treated as no match, so it can never take over an existing account.
 
 **SSO-only accounts and the password form.** An account created via SSO has no
 password, so the email/password form will not log it in — submitting any
@@ -148,6 +160,14 @@ password returns the same generic "invalid email or password" failure. Ask an
 admin to set a password if you need password login for that account. Your
 operator can also **turn the password form off entirely** once SSO is
 configured, in which case the login page offers only the SSO button.
+
+**Signing out.** **Sign out** always ends your SignalDB session. If you signed
+in with SSO and your operator enabled provider logout, it also ends your
+session at the identity provider, which may ask you to confirm before sending
+you back to the SignalDB login page. If the provider doesn't support this, or
+SignalDB hasn't reached it since starting, only your SignalDB session ends and
+you stay signed in at the provider. If the provider is down when your browser
+is sent there, its logout page fails to load and you also stay signed in there. Password sessions sign out of SignalDB only.
 
 **Break-glass access still works.** Turning off password login never disables
 the machine and bootstrap credentials. API keys, the `admin_api_key`, and the

@@ -276,6 +276,7 @@ impl Modify for ClosedIrVariants {
         crate::endpoints::session::CreateSessionRequest,
         crate::endpoints::session::CreateSessionResponse,
         crate::endpoints::session::SessionErrorBody,
+        crate::endpoints::session::DeleteSessionResponse,
         // shared enums
         common::catalog::MembershipRole,
         // Tempo-compatible trace query DTOs

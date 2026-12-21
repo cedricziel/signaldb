@@ -13,7 +13,8 @@ fn client_exposes_trace_query_builders() {
     let client = Client::new(
         "http://localhost:8080",
         signaldb_sdk::RetryPolicy::default(),
-    );
+    )
+    .expect("build client");
 
     // Each call must compile — this is the exact surface the MCP tools
     // (search_traces, get_trace) forward to. The Tempo tag endpoints stay in
@@ -29,7 +30,8 @@ fn client_exposes_label_discovery_builders() {
     let client = Client::new(
         "http://localhost:8080",
         signaldb_sdk::RetryPolicy::default(),
-    );
+    )
+    .expect("build client");
 
     // Loki/Prometheus label-name and label-value discovery. These compat
     // metadata endpoints remain for external clients; the MCP server's
@@ -49,7 +51,8 @@ fn client_exposes_ir_query_and_round_trips_the_request() {
     let client = Client::new(
         "http://localhost:8080",
         signaldb_sdk::RetryPolicy::default(),
-    );
+    )
+    .expect("build client");
     let _query = client.query_ir(); // the native IR operation builder exists
 
     let request = QueryIrRequest {

@@ -15,8 +15,17 @@
 //! orphan) at 64 bits are ~`n / 2^64` per lookup and are corrected on a later
 //! cycle only if the colliding live file goes away; the direction is safe.
 
+use iceberg_rust::object_store::object_store_path_from_metadata;
+use object_store::path::Path as ObjectPath;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
+
+/// The object-store key a file location names: the path a listing reports
+/// for it. `/t/d/x.parquet` and `s3://bucket/t/d/x.parquet` both name
+/// `t/d/x.parquet`.
+pub fn object_key(location: &str) -> ObjectPath {
+    object_store_path_from_metadata(location).unwrap_or_else(|_| ObjectPath::from(location))
+}
 
 /// Set of live file paths stored as fixed-size fingerprints.
 ///
@@ -38,9 +47,12 @@ impl LiveFileSet {
     /// `DefaultHasher::new()` is a fixed-key SipHash, so fingerprints are
     /// stable within a process — which is the only scope a set is ever
     /// built and queried in.
+    ///
+    /// Hashes the path's [`object_key`], so a manifest location and the
+    /// listing key it was written at share a fingerprint.
     fn fingerprint(path: &str) -> u64 {
         let mut hasher = DefaultHasher::new();
-        path.hash(&mut hasher);
+        object_key(path).as_ref().hash(&mut hasher);
         hasher.finish()
     }
 
@@ -86,6 +98,15 @@ mod tests {
             assert!(set.contains(path), "live path {path} must be contained");
         }
         assert_eq!(set.len(), paths.len());
+    }
+
+    #[test]
+    fn manifest_locations_match_their_listing_keys() {
+        let mut set = LiveFileSet::new();
+        set.insert("/t/d/traces/data/a.parquet");
+        set.insert("s3://bucket/t/d/traces/data/b.parquet");
+        assert!(set.contains("t/d/traces/data/a.parquet"));
+        assert!(set.contains("t/d/traces/data/b.parquet"));
     }
 
     #[test]

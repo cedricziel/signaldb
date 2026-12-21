@@ -103,29 +103,32 @@ crossterm = { version = "0.29.0", features = ["event-stream"] }
 tui-tree-widget = "0.24.0"
 
 # DataFusion for workspace members
-datafusion = { version = "55.0.0", default-features = false, features = [
+datafusion = { version = "56.0.0", default-features = false, features = [
     "parquet",
 ] }
 # Direct Arrow dependency
 # ipc_compression enables the lz4/zstd IPC buffer codecs on every build that
 # encodes or decodes Flight/WAL payloads — including per-package builds and
 # the published SDK, which don't inherit the codecs transitively.
-arrow = { version = "59.3.0", features = ["prettyprint", "ipc_compression"] }
-arrow-flight = { version = "59.3.0" }
-object_store = { version = "0.13.2", features = ["aws"] }
+arrow = { version = "60.1.0", features = ["prettyprint", "ipc_compression"] }
+arrow-flight = { version = "60.1.0" }
+object_store = { version = "0.14", features = ["aws"] }
 
 # Iceberg table format support (schema, catalog, and write operations)
 #
 # Git pin on Cedric's fork `cedricziel/iceberg-rust`, branch
-# `signaldb/sqlx-0.9`: upstream rev 5820c16a (main as of 2026-09-07, carrying
-# JanKaul/iceberg-rust#391 declared sort orders, #392 DataFusion 55 and #394
-# Glue fix) plus one commit upgrading sqlx to 0.9, which SignalDB needs for
-# the patched libsqlite3-sys (RUSTSEC-2026-0459). Move back to upstream once
-# it carries the sqlx 0.9 upgrade, and to a crates.io release once one carries
-# #391.
-datafusion_iceberg = { git = "https://github.com/cedricziel/iceberg-rust", rev = "2ad81c0" }
-iceberg-rust = { git = "https://github.com/cedricziel/iceberg-rust", rev = "2ad81c0" }
-iceberg-sql-catalog = { git = "https://github.com/cedricziel/iceberg-rust", rev = "2ad81c0" }
+# `signaldb/df56-utf8`: upstream rev 3bba30db (main as of 2026-12-16, on
+# DataFusion 56 / arrow 60 / parquet 60) plus three commits:
+# - a revert of JanKaul/iceberg-rust#411, so Iceberg `string` columns stay
+#   Arrow `Utf8` instead of `Utf8View`, which SignalDB's readers expect;
+# - the sqlx 0.9 upgrade, which SignalDB needs for the patched libsqlite3-sys
+#   (RUSTSEC-2026-0459);
+# - a partition-pruning fix: `ts < x` must not prune x's own hour.
+# Move back to upstream once SignalDB reads `Utf8View` and upstream carries
+# the sqlx 0.9 upgrade.
+datafusion_iceberg = { git = "https://github.com/cedricziel/iceberg-rust", rev = "297fd36" }
+iceberg-rust = { git = "https://github.com/cedricziel/iceberg-rust", rev = "297fd36" }
+iceberg-sql-catalog = { git = "https://github.com/cedricziel/iceberg-rust", rev = "297fd36" }
 
 tonic = { version = "0.14.2", features = ["transport", "channel", "gzip", "zstd"] }
 tonic-prost = "0.14.5"
@@ -200,7 +203,7 @@ crc32fast = "1.5"
 utoipa = { version = "6", features = ["axum_extras", "chrono", "yaml"] }
 
 # Model Context Protocol server (standalone signaldb-mcp service).
-rmcp = { version = "3.1", features = [
+rmcp = { version = "3.16", features = [
     "server",
     "macros",
     "transport-streamable-http-server",
@@ -225,7 +228,7 @@ pest_derive = "2.8"
 regex = "1.13"
 
 reqwest = { version = "0.13", features = ["json", "form"] }
-progenitor-client = "0.15.0"
+progenitor-client = "0.17.1"
 
 figment = { version = "0.10.19", features = ["toml", "env"] }
 once_cell = "1.21.1"
@@ -256,7 +259,7 @@ rustc-hash = "2.1"
 # source-context snippet cache).
 lru = "0.18"
 
-testcontainers-modules = { version = "0.15", features = ["postgres", "kafka", "minio", "http_wait"] }
+testcontainers-modules = { version = "0.16", features = ["postgres", "kafka", "minio", "http_wait"] }
 tempfile = "3.20.0"
 rand = "0.10"
 
@@ -278,7 +281,7 @@ jsonwebtoken = { version = "11", default-features = false, features = ["use_pem"
 # Parses the GitHub App private key at config-validation time so a bad key
 # fails startup rather than the first mint attempt (change:
 # github-app-source-context).
-rsa = "0.9"
+rsa = "0.10"
 criterion = { version = "0.8", features = ["html_reports", "async_tokio"] }
 
 chrono = { version = "0.4", features = ["serde"] }
@@ -287,7 +290,7 @@ sysinfo = "0.40"
 # self-monitoring gauge (Unix only) — sysinfo has no per-mode breakdown, only
 # a single combined percentage, so this reads the OS accounting API directly.
 libc = "0.2"
-sqlx = { version = "0.9", default-features = false, features = [
+sqlx = { version = "0.9.1", default-features = false, features = [
     "postgres",
     "sqlite",
     "runtime-tokio",
@@ -337,16 +340,3 @@ inherits = "test"
 debug = 0
 strip = true
 incremental = false
-
-# sqlx 0.9.0 caps libsqlite3-sys below 0.38, but the fix for RUSTSEC-2026-0459
-# (bundled SQLite < 3.54, CVE-2026-119375) only ships in libsqlite3-sys 0.39.
-# sqlx main (launchbadge/sqlx@987b8c5, 2026-11-10) widens the range to <0.40.
-# Drop this patch once a sqlx release (0.9.1+) carries that range.
-[patch.crates-io]
-sqlx = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
-sqlx-core = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
-sqlx-macros = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
-sqlx-macros-core = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
-sqlx-mysql = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
-sqlx-postgres = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
-sqlx-sqlite = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5" }
