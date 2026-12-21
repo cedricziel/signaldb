@@ -5,6 +5,7 @@ pub mod histogram;
 pub mod ir_planner;
 pub mod logql;
 pub mod logql_metric;
+pub(crate) mod logql_stats;
 pub mod logs;
 pub mod metric_metadata;
 pub mod metric_ops;

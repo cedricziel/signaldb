@@ -29,6 +29,7 @@ use tonic::{Request, Response, Status};
 use tracing::Instrument;
 
 use crate::query::ir_planner::IrService;
+use crate::query::logql_stats::ScanStats;
 use crate::query::logs::LogsService;
 use crate::query::metric_metadata::MetricMetadataService;
 use crate::query::profile::{
@@ -1764,6 +1765,7 @@ impl QuerierFlightService {
         ticket_request: TicketRequest,
         caller_tenant: Option<&common::auth::TenantContext>,
         metadata: &tonic::metadata::MetadataMap,
+        log_stats: &mut Option<common::flight::LogQueryStats>,
     ) -> Result<(BatchStream, common::flight::CorrelateReport), Status> {
         let mut correlate_report = common::flight::CorrelateReport::default();
         let batches = match ticket_request {
@@ -2001,10 +2003,14 @@ impl QuerierFlightService {
                     query = %params.query,
                     "Executing query_logs"
                 );
-                self.logs_service
-                    .query_logs(&params, &tenant_slug, &dataset_slug)
+                let stats = ScanStats::default();
+                let batches = self
+                    .logs_service
+                    .query_logs(&params, &tenant_slug, &dataset_slug, &stats)
                     .await
-                    .map_err(querier_error_to_status(SIGNAL_LOGS))?
+                    .map_err(querier_error_to_status(SIGNAL_LOGS))?;
+                *log_stats = Some(stats.report());
+                batches
             }
             TicketRequest::QueryIr {
                 tenant_slug,
@@ -2092,10 +2098,14 @@ impl QuerierFlightService {
                     query = %params.query,
                     "Executing query_metric"
                 );
-                self.logs_service
-                    .query_metric(&params, &tenant_slug, &dataset_slug)
+                let stats = ScanStats::default();
+                let batches = self
+                    .logs_service
+                    .query_metric(&params, &tenant_slug, &dataset_slug, &stats)
                     .await
-                    .map_err(querier_error_to_status(SIGNAL_LOGS))?
+                    .map_err(querier_error_to_status(SIGNAL_LOGS))?;
+                *log_stats = Some(stats.report());
+                batches
             }
             TicketRequest::QueryMetricLabels {
                 tenant_slug,
@@ -2483,10 +2493,12 @@ impl FlightService for QuerierFlightService {
                             span: tracing::Span::current(),
                             _permit: query_permit,
                         };
+                        let mut log_stats = None;
                         let query_future = with_pinned_tables(self.execute_ticket(
                             ticket_request,
                             caller_tenant.as_ref(),
                             &metadata,
+                            &mut log_stats,
                         ));
                         // Bound every query's wall-clock time, planning and
                         // streaming alike, so a heavy scan cannot occupy the
@@ -2512,7 +2524,11 @@ impl FlightService for QuerierFlightService {
                         let out = flight_data
                             .chain(stream::iter(trailer.into_iter().map(Ok)))
                             .boxed();
-                        Ok(Response::new(out))
+                        let mut response = Response::new(out);
+                        if let Some(stats) = log_stats {
+                            stats.attach(response.metadata_mut());
+                        }
+                        Ok(response)
                     }
                     .await;
                     if let Err(status) = &result {
@@ -3618,6 +3634,18 @@ mod tests {
 
         let flight_transport = Arc::new(InMemoryFlightTransport::new(bootstrap));
         QuerierFlightService::new(object_store, flight_transport)
+    }
+
+    #[tokio::test]
+    async fn logql_flight_reports_zero_scan_for_constant_samples() {
+        let service = make_service().await;
+        let ticket = Ticket::new(
+            r#"query_metric:acme:prod:{"query":"vector(1)","start":0,"end":1000,"step":1000}"#,
+        );
+        let response = service.do_get(Request::new(ticket)).await.unwrap();
+        let stats = common::flight::LogQueryStats::read(response.metadata()).unwrap();
+        assert_eq!((stats.bytes, stats.lines), (0, 0));
+        assert!(stats.elapsed_secs > 0.0);
     }
 
     #[tokio::test]

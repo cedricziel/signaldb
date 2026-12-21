@@ -39,6 +39,7 @@ use super::logql::{AttrContext, MaterializedColumns, log_query_filter_with_colum
 use super::logql_metric::{
     Aggregate, ArithOp, LabelReplaceSpec, OuterAgg, ScalarOp, SortSpec, TopKSpec, plan_metric_query,
 };
+use super::logql_stats::ScanStats;
 use super::{
     DetectedField, DetectedFieldsParams, LogQueryParams, MetricQueryParams,
     error::QuerierError,
@@ -192,11 +193,12 @@ impl LogsService {
     /// Execute a LogQL log query, returning the projected log-line
     /// RecordBatches ordered by timestamp per the request's direction.
     /// The window (`start`/`end`) is inclusive unix-epoch nanoseconds.
-    pub async fn query_logs(
+    pub(crate) async fn query_logs(
         &self,
         params: &LogQueryParams,
         tenant_slug: &str,
         dataset_slug: &str,
+        stats: &ScanStats,
     ) -> Result<Vec<RecordBatch>, QuerierError> {
         let parsed =
             parse_query(&params.query).map_err(|e| QuerierError::InvalidInput(e.to_string()))?;
@@ -204,7 +206,7 @@ impl LogsService {
         let direction = Direction::parse(params.direction.as_deref());
 
         if let Some(batches) = self
-            .query_logs_via_ir(params, direction, tenant_slug, dataset_slug)
+            .query_logs_via_ir(params, direction, tenant_slug, dataset_slug, stats)
             .await?
         {
             return Ok(batches);
@@ -222,7 +224,7 @@ impl LogsService {
             params.limit,
             direction,
         )?;
-        df.collect().await.map_err(QuerierError::QueryFailed)
+        stats.collect(df).await.map_err(QuerierError::QueryFailed)
     }
 
     /// [`Self::query_logs`]'s IR-routed twin (task 4.1 of `ir-single-lowering`):
@@ -238,6 +240,7 @@ impl LogsService {
         direction: Direction,
         tenant_slug: &str,
         dataset_slug: &str,
+        stats: &ScanStats,
     ) -> Result<Option<Vec<RecordBatch>>, QuerierError> {
         use common::query_ir::{Direction as IrDirection, Order, Stage};
 
@@ -268,8 +271,8 @@ impl LogsService {
             )
             .await?;
         match outcome {
-            IrOutcome::Planned(df) => df
-                .collect()
+            IrOutcome::Planned(df) => stats
+                .collect(*df)
                 .await
                 .map(Some)
                 .map_err(QuerierError::QueryFailed),
@@ -337,11 +340,12 @@ impl LogsService {
     /// (time bucket, series) with a `bucket` timestamp, the grouping
     /// columns, and a `value`. Without a step each series has a single
     /// bucket at the evaluation time.
-    pub async fn query_metric(
+    pub(crate) async fn query_metric(
         &self,
         params: &MetricQueryParams,
         tenant_slug: &str,
         dataset_slug: &str,
+        stats: &ScanStats,
     ) -> Result<Vec<RecordBatch>, QuerierError> {
         if params.step.is_some_and(|step| step <= 0) {
             return Err(QuerierError::InvalidInput(
@@ -369,10 +373,10 @@ impl LogsService {
             let left = plan_metric_query(&bin.left)?;
             let right = plan_metric_query(&bin.right)?;
             let left_batches = self
-                .execute_plan(&left, params, tenant_slug, dataset_slug)
+                .execute_plan(&left, params, tenant_slug, dataset_slug, stats)
                 .await?;
             let right_batches = self
-                .execute_plan(&right, params, tenant_slug, dataset_slug)
+                .execute_plan(&right, params, tenant_slug, dataset_slug, stats)
                 .await?;
             let matching = bin.matching.as_ref();
             return match kind {
@@ -386,12 +390,12 @@ impl LogsService {
 
         let plan = plan_metric_query(&metric)?;
         if let Some(batches) = self
-            .query_metric_via_ir(params, &plan, tenant_slug, dataset_slug)
+            .query_metric_via_ir(params, &plan, tenant_slug, dataset_slug, stats)
             .await?
         {
             return Ok(batches);
         }
-        self.execute_plan(&plan, params, tenant_slug, dataset_slug)
+        self.execute_plan(&plan, params, tenant_slug, dataset_slug, stats)
             .await
     }
 
@@ -410,6 +414,7 @@ impl LogsService {
         plan: &super::logql_metric::MetricPlan,
         tenant_slug: &str,
         dataset_slug: &str,
+        stats: &ScanStats,
     ) -> Result<Option<Vec<RecordBatch>>, QuerierError> {
         use common::query_ir::Stage;
 
@@ -438,7 +443,7 @@ impl LogsService {
         let df = df
             .with_column("value", cast(col("value"), DataType::Float64))
             .map_err(QuerierError::QueryFailed)?;
-        let batches = df.collect().await.map_err(QuerierError::QueryFailed)?;
+        let batches = stats.collect(df).await.map_err(QuerierError::QueryFailed)?;
         record_attr_demand(&plan.log_query, tenant_slug, dataset_slug);
         Ok(Some(batches))
     }
@@ -452,6 +457,7 @@ impl LogsService {
         params: &MetricQueryParams,
         tenant_slug: &str,
         dataset_slug: &str,
+        stats: &ScanStats,
     ) -> Result<Vec<RecordBatch>, QuerierError> {
         record_attr_demand(&plan.log_query, tenant_slug, dataset_slug);
         let Some(mut df) = self.logs_table(tenant_slug, dataset_slug).await? else {
@@ -596,12 +602,10 @@ impl LogsService {
             df = df.select(proj).map_err(QuerierError::QueryFailed)?;
         }
 
-        let batches = df
+        let df = df
             .sort(vec![col("bucket").sort(true, true)])
-            .map_err(QuerierError::QueryFailed)?
-            .collect()
-            .await
             .map_err(QuerierError::QueryFailed)?;
+        let batches = stats.collect(df).await.map_err(QuerierError::QueryFailed)?;
 
         // `topk`/`bottomk`: keep the k highest/lowest series per bucket.
         let batches = match plan.topk {
@@ -1921,7 +1925,13 @@ mod tests {
         };
         let plan = plan_metric_query(&metric).expect("plan");
         let batches = service
-            .execute_plan(&plan, &metric_params(query, 1000), "t", "d")
+            .execute_plan(
+                &plan,
+                &metric_params(query, 1000),
+                "t",
+                "d",
+                &ScanStats::default(),
+            )
             .await
             .expect("execute_plan");
         let mut methods: Vec<String> = batches
@@ -1966,6 +1976,7 @@ mod tests {
                 ),
                 "t",
                 "d",
+                &ScanStats::default(),
             )
             .await
             .expect("grouped metric query");
@@ -2017,6 +2028,7 @@ mod tests {
                 ),
                 "t",
                 "d",
+                &ScanStats::default(),
             )
             .await
             .expect("grouping by an unbacked label is accepted, Loki-faithfully");
@@ -2176,7 +2188,12 @@ mod tests {
 
     async fn rows(service: &LogsService, query: &str, direction: Direction) -> Vec<(i64, String)> {
         let batches = service
-            .query_logs(&params(query, 0, 1000, direction), "t", "d")
+            .query_logs(
+                &params(query, 0, 1000, direction),
+                "t",
+                "d",
+                &ScanStats::default(),
+            )
             .await
             .expect("query");
         let mut out = Vec::new();
@@ -2344,6 +2361,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn logql_counts_scan_before_filter_and_limit() {
+        let service = service_with_data();
+        let stats = ScanStats::default();
+        let mut request = params(r#"{service_name="api"}"#, 0, 1000, Direction::Forward);
+        request.limit = 1;
+        let batches = service
+            .query_logs(&request, "t", "d", &stats)
+            .await
+            .unwrap();
+        assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
+        let report = stats.report();
+        assert_eq!(report.lines, 3);
+        assert!(report.bytes > 0);
+        assert!(report.elapsed_secs > 0.0);
+    }
+
+    #[tokio::test]
     async fn line_filter_narrows_results() {
         let service = service_with_data();
         let out = rows(
@@ -2378,6 +2412,7 @@ mod tests {
                 &params(r#"{service_name="api"}"#, 150, 1000, Direction::Forward),
                 "t",
                 "d",
+                &ScanStats::default(),
             )
             .await
             .unwrap();
@@ -2543,7 +2578,7 @@ mod tests {
             }))
             .unwrap();
             let batches = service_with_data()
-                .query_metric(&params, "t", "d")
+                .query_metric(&params, "t", "d", &ScanStats::default())
                 .await
                 .unwrap();
             assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
@@ -2569,7 +2604,7 @@ mod tests {
     async fn matrix(service: &LogsService, query: &str, step: i64) -> Vec<(f64, Option<String>)> {
         use datafusion::arrow::array::Float64Array;
         let batches = service
-            .query_metric(&metric_params(query, step), "t", "d")
+            .query_metric(&metric_params(query, step), "t", "d", &ScanStats::default())
             .await
             .expect("metric query");
         let mut out = Vec::new();
@@ -2626,7 +2661,13 @@ mod tests {
         };
         let plan = plan_metric_query(&metric).expect("plan metric query");
         let batches = service
-            .execute_plan(&plan, &metric_params(query, step), "t", "d")
+            .execute_plan(
+                &plan,
+                &metric_params(query, step),
+                "t",
+                "d",
+                &ScanStats::default(),
+            )
             .await
             .expect("execute_plan");
         let mut out = Vec::new();
@@ -2933,7 +2974,7 @@ mod tests {
             step: Some(1000),
         };
         let err = service
-            .query_metric(&params, "t", "d")
+            .query_metric(&params, "t", "d", &ScanStats::default())
             .await
             .expect_err("a plan_document rejection must surface as an error, not a silent fallback to the old path's success");
         assert!(
@@ -3018,6 +3059,7 @@ mod tests {
                 ),
                 "t",
                 "d",
+                &ScanStats::default(),
             )
             .await
             .expect("query");
@@ -3044,6 +3086,7 @@ mod tests {
                 ),
                 "t",
                 "d",
+                &ScanStats::default(),
             )
             .await
             .expect("query");
@@ -3246,7 +3289,12 @@ mod tests {
         let service = service_with_data();
         assert!(matches!(
             service
-                .query_metric(&metric_params(r#"{service_name="api"}"#, 1000), "t", "d")
+                .query_metric(
+                    &metric_params(r#"{service_name="api"}"#, 1000),
+                    "t",
+                    "d",
+                    &ScanStats::default()
+                )
                 .await,
             Err(QuerierError::InvalidInput(_))
         ));
@@ -3260,7 +3308,8 @@ mod tests {
                 .query_metric(
                     &metric_params(r#"count_over_time({a="b"}[5m])"#, 0),
                     "t",
-                    "d"
+                    "d",
+                    &ScanStats::default()
                 )
                 .await,
             Err(QuerierError::InvalidInput(_))
@@ -3315,6 +3364,7 @@ mod tests {
                 },
                 "t",
                 "d",
+                &ScanStats::default(),
             )
             .await
             .unwrap();
@@ -3329,6 +3379,7 @@ mod tests {
                 &metric_params(r#"count_over_time({service_name="api"}[1s])"#, 1_000_000),
                 "t",
                 "d",
+                &ScanStats::default(),
             )
             .await
             .unwrap();
@@ -3393,6 +3444,7 @@ mod tests {
                     },
                     "t",
                     "d",
+                    &ScanStats::default(),
                 )
                 .await,
             Err(QuerierError::InvalidInput(_))
@@ -3422,6 +3474,7 @@ mod tests {
                 ),
                 "t",
                 "d",
+                &ScanStats::default(),
             )
             .await
             .expect("grouping by an unbacked attribute is accepted, Loki-faithfully");
