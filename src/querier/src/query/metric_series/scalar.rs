@@ -88,7 +88,13 @@ pub(crate) fn pseudo_source_frame(
         })?;
     let value: Expr = match doc.constant {
         Some(c) => lit(c),
-        None => cast(col("__t"), DataType::Float64) / lit(1e9),
+        None => {
+            // Split before casting so time() keeps the fractional part of epoch seconds.
+            let ns_per_sec = lit(1_000_000_000_i64);
+            let seconds = cast(col("__t") / ns_per_sec.clone(), DataType::Float64);
+            let nanos = cast(col("__t") % ns_per_sec, DataType::Float64);
+            seconds + nanos / lit(1e9)
+        }
     };
     let windows = super::stage_windows(&doc.pipeline, window, Some(step_ns), doc.step.as_deref());
     let first = windows.first().copied().unwrap_or(window);

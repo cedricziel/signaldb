@@ -26087,9 +26087,8 @@ impl Client {
     }
     /**GET|POST /prometheus/api/v1/query — instant query
 
-    Evaluated once, at `time` (default: now): each series' value at that
-    instant, its latest point in the 5-minute lookback, as a vector, or a
-    scalar for a scalar expression.
+    Evaluates once at `time` (default now) and returns a vector, scalar, or
+    string. Each vector entry uses the latest point in the 5-minute lookback.
 
     Sends a `GET` request to `/prometheus/api/v1/query`
 

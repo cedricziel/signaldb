@@ -4878,7 +4878,7 @@
           "metrics"
         ],
         "summary": "GET|POST /prometheus/api/v1/query — instant query.",
-        "description": "Evaluated once, at `time` (default: now): each series' value at that\ninstant, its latest point in the 5-minute lookback, as a vector, or a\nscalar for a scalar expression.",
+        "description": "Evaluates once at `time` (default now) and returns a vector, scalar, or\nstring. Each vector entry uses the latest point in the 5-minute lookback.",
         "operationId": "promql_query",
         "parameters": [
           {
@@ -4902,7 +4902,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Prometheus instant-query response (vector)",
+            "description": "Prometheus instant-query response (vector, scalar, or string)",
             "content": {
               "application/json": {
                 "schema": {}

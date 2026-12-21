@@ -1384,9 +1384,8 @@ be told apart, and the query is a 400 "several series share the label set
 A **Scalar** is one value per instant with no labels, returned as the
 [`scalar` envelope](#result-envelopes). `scalar` turns a Series from `sample`
 into one: at each instant the value of its only series, `NaN` when it has
-none or several. `scalar` over any other Series (an aggregate with `step`,
-say) is not supported yet (501). `vector` turns a Scalar back into a Series
-of one series with no labels.
+none or several. `vector` turns a Scalar into a single unlabeled series.
+Applying `scalar` to that series recovers the original value.
 
 Two pseudo-sources produce a Scalar without reading data; both need the
 document `step`:
@@ -1396,8 +1395,9 @@ document `step`:
 { "irVersion": 10, "from": "constant", "constant": 2.5, "range": {...}, "step": "1m", "result": "scalar" }
 ```
 
-`time` is each instant in seconds since the epoch; `constant` is the given
-value at every instant.
+`time` returns epoch seconds including the fractional part. For example,
+the instant `1700000000250000000` nanoseconds yields `1700000000.25`.
+`constant` returns the given value at every instant.
 
 ### Series algebra
 

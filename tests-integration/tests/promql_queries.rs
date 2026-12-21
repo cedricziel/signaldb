@@ -1023,6 +1023,27 @@ async fn promql_rate_and_increase_are_reset_aware_across_a_counter_restart() {
 }
 
 #[tokio::test]
+async fn promql_instant_scalar_expressions_return_timestamped_values() {
+    let services = setup().await;
+    let app = build_router(&services).await;
+    for (expr, expected) in [
+        ("1+1", "2"),
+        ("time()", "1700000000.25"),
+        ("scalar(vector(42))", "42"),
+    ] {
+        let query = encode_query(expr);
+        let uri = format!("/prometheus/api/v1/query?query={query}&time=1700000000.25");
+        let (status, body) = get(&app, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{expr}: {body}");
+        assert_eq!(
+            body["data"],
+            serde_json::json!({"resultType": "scalar", "result": [1700000000.25, expected]}),
+            "{expr}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn promql_instant_query_returns_last_sample_per_series() {
     let (_services, app) = setup_with_ingested_metrics().await;
     let at = at_timestamp();

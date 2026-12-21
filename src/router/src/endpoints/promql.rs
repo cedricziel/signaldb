@@ -4,12 +4,12 @@
 //! Prometheus datasource expects, nested under `/prometheus`:
 //!
 //! - `GET|POST /api/v1/query_range` — range query → matrix
-//! - `GET|POST /api/v1/query` — instant query → vector
+//! - `GET|POST /api/v1/query` — instant query → vector, scalar, or string
 //! - `GET /api/v1/labels`, `/api/v1/label/{name}/values`, `/api/v1/series`
 //!
-//! The query handlers lower PromQL to a Query IR document
-//! (`ql_ir::promql_to_ir`), run it the way `POST /api/v1/query` runs one, and
-//! shape the metric Series or Scalar result into Prometheus JSON. Metadata
+//! The router returns instant string literals directly. Numeric expressions
+//! run as Query IR documents through the same path as `POST /api/v1/query`.
+//! The router shapes the series or scalar into Prometheus JSON. Metadata
 //! endpoints (labels/values/series) query the metrics tables via the querier.
 
 use std::collections::{BTreeMap, HashMap};
@@ -25,7 +25,7 @@ use axum::{
 };
 use common::auth::TenantContextExtractor;
 use common::catalog::{AttributeStatsRecord, Catalog};
-use common::query_ir::ResultEnvelope;
+use common::query_ir::{Document, ResultEnvelope};
 use datafusion::arrow::array::{Array, Float64Array, RecordBatch, StringArray};
 use datafusion::arrow::compute::kernels::cast_utils::parse_decimal;
 use datafusion::arrow::datatypes::Decimal128Type;
@@ -134,7 +134,9 @@ pub async fn query_range(
     let params = ql_ir::PromqlParams::range(start, end, step);
     // A range query answers a matrix even for a scalar expression: one
     // label-less series.
-    let (_, series) = run_promql(&state, &tenant_ctx, &promql, &params).await?;
+    let document =
+        ql_ir::promql_to_ir(&promql, &params).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let series = run_promql(&state, &tenant_ctx, &document).await?;
     Ok(axum::Json(QueryResponse::success(QueryResult::Matrix(
         series.into_iter().map(range_vector).collect(),
     ))))
@@ -142,9 +144,8 @@ pub async fn query_range(
 
 /// GET|POST /prometheus/api/v1/query — instant query.
 ///
-/// Evaluated once, at `time` (default: now): each series' value at that
-/// instant, its latest point in the 5-minute lookback, as a vector, or a
-/// scalar for a scalar expression.
+/// Evaluates once at `time` (default now) and returns a vector, scalar, or
+/// string. Each vector entry uses the latest point in the 5-minute lookback.
 #[utoipa::path(
     get,
     path = "/prometheus/api/v1/query",
@@ -156,7 +157,7 @@ pub async fn query_range(
         ("time" = Option<String>, Query, description = "Evaluation timestamp (unix seconds or RFC3339)"),
     ),
     responses(
-        (status = 200, description = "Prometheus instant-query response (vector)", body = serde_json::Value),
+        (status = 200, description = "Prometheus instant-query response (vector, scalar, or string)", body = serde_json::Value),
         (status = 400, description = "Missing or invalid parameter, or a query the Query IR cannot express (`bad_data`)", body = crate::endpoints::api_error::ApiErrorBody),
         (status = 429, response = crate::endpoints::api_error::RateLimited),
         (status = 501, description = "The querier does not implement the query (`not_implemented`)", body = crate::endpoints::api_error::ApiErrorBody),
@@ -173,19 +174,25 @@ pub async fn query(
     Query(params): Query<InstantParams>,
 ) -> Result<axum::Json<QueryResponse>, ApiError> {
     let promql = required_query(&params.query)?;
-    // Evaluated once, at `time`: each series' value at that instant (its
-    // latest point in the lookback), or a scalar for a scalar expression.
     let at = timestamp_param("time", params.time.as_deref())?.unwrap_or_else(super::now_ns);
-    let params = ql_ir::PromqlParams::instant(at);
-    let (envelope, series) = run_promql(&state, &tenant_ctx, &promql, &params).await?;
-    let result = match envelope {
+    let document = match ql_ir::plan_promql_instant(&promql, at)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?
+    {
+        ql_ir::PromqlInstant::String(value) => {
+            let result = QueryResult::String(sample(at, value));
+            return Ok(axum::Json(QueryResponse::success(result)));
+        }
+        ql_ir::PromqlInstant::Query(document) => document,
+    };
+    let series = run_promql(&state, &tenant_ctx, &document).await?;
+    let result = match document.result {
         ResultEnvelope::Scalar => {
             let value = series
                 .into_iter()
                 .next()
                 .and_then(|(_, points)| value_at(points, at))
                 .unwrap_or(f64::NAN);
-            QueryResult::Scalar(sample(at, value))
+            QueryResult::Scalar(sample(at, format_value(value)))
         }
         _ => QueryResult::Vector(
             series
@@ -193,7 +200,7 @@ pub async fn query(
                 .filter_map(|(labels, points)| {
                     Some(InstantVector {
                         metric: prometheus_labels(labels),
-                        value: sample(at, value_at(points, at)?),
+                        value: sample(at, format_value(value_at(points, at)?)),
                     })
                 })
                 .collect(),
@@ -359,26 +366,21 @@ fn label_stat_from_record(record: AttributeStatsRecord) -> LabelStat {
 
 // ---- execution + conversion ----
 
-/// Lower PromQL to an IR document and run it the way `POST /api/v1/query`
-/// runs one. Every lowering failure is the caller's (400).
+/// Run a numeric PromQL document the same way as `POST /api/v1/query`.
 async fn run_promql(
     state: &RouterAppState,
     tenant_ctx: &TenantContextExtractor,
-    promql: &str,
-    params: &ql_ir::PromqlParams,
-) -> Result<(ResultEnvelope, Vec<DecodedSeries<f64>>), ApiError> {
-    let document =
-        ql_ir::promql_to_ir(promql, params).map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let ticket = super::query::query_ir_ticket(&tenant_ctx.0, &document, super::now_ns())?;
+    document: &Document,
+) -> Result<Vec<DecodedSeries<f64>>, ApiError> {
+    let ticket = super::query::query_ir_ticket(&tenant_ctx.0, document, super::now_ns())?;
     let (batches, _correlate_report) = super::query::execute_ticket(state, ticket).await?;
-    let series = super::query::decode_series(&batches, |array, row| {
+    super::query::decode_series(&batches, |array, row| {
         array
             .as_any()
             .downcast_ref::<Float64Array>()
             .filter(|values| values.is_valid(row))
             .map(|values| values.value(row))
-    })?;
-    Ok((document.result, series))
+    })
 }
 
 /// Run a metadata ticket (`query_metric_*`) on a querier, bounded like an IR
@@ -396,7 +398,7 @@ fn range_vector((labels, points): DecodedSeries<f64>) -> RangeVector {
         metric: prometheus_labels(labels),
         values: points
             .into_iter()
-            .filter_map(|(t, v)| Some(sample(t.as_i64()?, v)))
+            .filter_map(|(t, v)| Some(sample(t.as_i64()?, format_value(v))))
             .collect(),
     }
 }
@@ -408,8 +410,12 @@ fn value_at(points: Vec<(serde_json::Value, f64)>, at_ns: i64) -> Option<f64> {
         .find_map(|(t, v)| (t.as_i64() == Some(at_ns)).then_some(v))
 }
 
-fn sample(t_ns: i64, v: f64) -> Sample {
-    Sample::new(t_ns as f64 / 1_000_000_000.0, format_value(v))
+fn sample(t_ns: i64, value: String) -> Sample {
+    // Casting epoch nanoseconds directly to f64 loses precision even at quarter seconds.
+    const NS_PER_SEC: i64 = 1_000_000_000;
+    let seconds = (t_ns / NS_PER_SEC) as f64;
+    let fraction = (t_ns % NS_PER_SEC) as f64 / NS_PER_SEC as f64;
+    Sample::new(seconds + fraction, value)
 }
 
 /// A Series label set under Prometheus label names: `metric.name` is
@@ -772,6 +778,34 @@ mod tests {
             assert_eq!(body["status"], "error", "{uri}: {body}");
             assert_eq!(body["errorType"], "bad_data", "{uri}: {body}");
         }
+    }
+
+    #[tokio::test]
+    async fn instant_string_literals_return_the_decoded_value_without_a_querier() {
+        for (query, expected) in [
+            ("%22hello%22", "hello"),
+            ("(%22a%5Cnb%22)", "a\nb"),
+            ("%60a%5Cnb%60", r"a\nb"),
+            ("%27%27", ""),
+        ] {
+            let uri = format!("/prometheus/api/v1/query?query={query}&time=1700000000.25");
+            let (status, body) = get_status(&uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(
+                body["data"],
+                serde_json::json!({"resultType": "string", "result": [1700000000.25, expected]}),
+                "{uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn range_queries_reject_string_literals() {
+        let (status, body) =
+            get_status("/prometheus/api/v1/query_range?query=%22hello%22&start=1&end=2&step=1")
+                .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["errorType"], "bad_data");
     }
 
     /// A scalar expression answers `resultType: "scalar"` at the instant.

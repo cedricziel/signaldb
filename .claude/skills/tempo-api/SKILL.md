@@ -37,6 +37,6 @@ SignalDB's native, non-dialect query surface is the Query IR
 range is `MAX_IR_VERSION` in `src/query-ir/src/version.rs`) — Tempo/LogQL/
 Prometheus are compatibility dialects that sit alongside it. They are
 projections onto the same logical schema: `ql-ir` lowers TraceQL, LogQL and
-PromQL to IR documents, Tempo `tags` lower through
+numeric PromQL to IR documents, Tempo `tags` lower through
 `querier/query/tags_to_ir.rs`, and the querier's `ir_planner` runs them all;
 LogQL keeps a fallback lowering only for what `ql-ir` refuses.
