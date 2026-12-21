@@ -78,6 +78,22 @@ fn parse_flush_scope(metadata: &tonic::metadata::MetadataMap) -> Result<FlushSco
     })
 }
 
+// The flush barrier is per WAL. A caller-supplied UUID on a different
+// tenant, dataset or signal must never acknowledge this WAL's delivery.
+fn delivery_key(
+    tenant: &str,
+    dataset: &str,
+    operation: &WalOperation,
+    id: uuid::Uuid,
+) -> uuid::Uuid {
+    common::ingest_dedup::fingerprint(&[
+        tenant.as_bytes(),
+        dataset.as_bytes(),
+        operation.signal().as_bytes(),
+        id.as_bytes(),
+    ])
+}
+
 /// Enhanced Flight service that uses Iceberg table writer instead of direct Parquet writes
 /// This demonstrates the integration of the new Iceberg-based processor
 pub struct IcebergWriterFlightService {
@@ -193,7 +209,13 @@ impl IcebergWriterFlightService {
                 };
                 let seen_at =
                     std::time::UNIX_EPOCH + std::time::Duration::from_secs(entry.timestamp);
-                if self.ingest_dedup.seed(ingest_id, seen_at) {
+                let key = delivery_key(
+                    &entry.tenant_id,
+                    &entry.dataset_id,
+                    &entry.operation,
+                    ingest_id,
+                );
+                if self.ingest_dedup.seed(key, seen_at) {
                     seeded += 1;
                 }
             }
@@ -471,233 +493,262 @@ impl FlightService for IcebergWriterFlightService {
         // Boxed: the state machine is large, and nesting it by value inside
         // the suppression wrapper overflows rustc's layout-query depth.
         let record_span = span.clone();
-        let result = common::self_monitoring::maybe_suppress_self_telemetry(suppress, Box::pin(async move {
-        if let Some(ref metadata) = flight_metadata {
-            log_received_data(metadata);
-        }
-
-        // Convert FlightData stream into Arrow RecordBatches. Dictionary-aware
-        // (#951): a hand-rolled decode via `arrow_flight::utils::flight_data_to_batches`
-        // silently assumes no dictionary batches are present.
-        let batches = decode_put_batches(data_vec).await?;
-
-        {
-            let app_metrics = common::self_monitoring::app_metrics();
-            let attrs = [opentelemetry::KeyValue::new("rpc.method", "do_put")];
-            app_metrics
-                .flight_request_duration
-                .record(put_start.elapsed().as_secs_f64(), &attrs);
-            app_metrics
-                .flight_bytes_received
-                .add(bytes_received, &attrs);
-            app_metrics.ingest_batches_written.add(1, &[]);
-            let rows: u64 = batches.iter().map(|b| b.num_rows() as u64).sum();
-            app_metrics.ingest_batch_size.record(rows, &[]);
-        }
-
-        // Determine WAL operation from metadata. An unrecognized signal_type
-        // is the sender's fault and recurs identically on every retry, so it
-        // must be `invalid_argument`, never a silent fallback to
-        // `WriteTraces` that then fails transform/coercion on every commit
-        // cycle (#1060 class, W4).
-        let wal_operation = if let Some(ref metadata) = flight_metadata {
-            determine_wal_operation(metadata.signal_type.as_deref())
-                .map_err(|e| Status::invalid_argument(format!("Flight metadata: {e}")))?
-        } else {
-            WalOperation::WriteTraces // Default fallback
-        };
-
-        tracing::debug!(operation = ?wal_operation, "Using WAL operation");
-
-        // Route before transforming: an unknown metrics `target_table` can
-        // never be committed (`IcebergTableWriter::new` fails to open it on
-        // every cycle), so it must be rejected here rather than transformed
-        // for a table that doesn't exist (#1060 class, W4). Routing also
-        // validates tenant/dataset (below) and goes through the same
-        // function the commit path uses, so the WAL a batch lands in and the
-        // table it is later committed to cannot disagree about what its
-        // metadata meant (#1319).
-        let route_metadata = flight_metadata.as_ref();
-        let RouteTarget {
-            tenant_id: wal_tenant,
-            dataset_id: wal_dataset,
-            ..
-        } = routing::route(
-            &wal_operation,
-            RouteMetadata {
-                tenant_id: route_metadata.and_then(|m| m.tenant_id.as_deref()),
-                dataset_id: route_metadata.and_then(|m| m.dataset_id.as_deref()),
-                target_table: route_metadata.and_then(|m| m.target_table.as_deref()),
-            },
-            common::bootstrap::DEFAULT_TENANT_ID,
-            common::bootstrap::DEFAULT_DATASET_ID,
-        )
-        .map_err(|e| Status::invalid_argument(format!("Flight metadata: {e}")))?;
-
-        let transformed_batches = if let Some(ref metadata) = flight_metadata {
-            if metadata.schema_version == "v1" {
-                let mut transformed = Vec::new();
-                for batch in batches {
-                    // Per-tenant materialized labels (the tenant's schema
-                    // block merged over the global one). Uses the
-                    // already-routed `wal_tenant`, not the raw metadata id,
-                    // so a padded id resolves to the same tenant's schema
-                    // config the batch is committed under (#1334).
-                    let materialized = materialized_labels_for_tenant(
-                        common::config::CONFIG.get(),
-                        &wal_tenant,
-                    );
-                    match transform_for_signal(
-                        metadata.signal_type.as_deref(),
-                        metadata.target_table.as_deref(),
-                        batch,
-                        &materialized,
-                    ) {
-                        Ok(transformed_batch) => {
-                            transformed.push(transformed_batch);
-                        }
-                        Err(e) => {
-                            // The batch cannot be shaped into the target
-                            // table — a fault in what was sent, not in this
-                            // writer, and one that recurs identically on
-                            // every retry. It must not be reported as
-                            // `internal`, which this service also returns for
-                            // its own recoverable WAL failures: the acceptor
-                            // classifies forward failures by status code to
-                            // decide whether retrying can ever succeed
-                            // (#1060), and conflating the two either wedges
-                            // the WAL forever or discards good batches.
-                            return Err(Status::invalid_argument(format!(
-                                "Schema transformation failed: {e}"
-                            )));
-                        }
+        let result = common::self_monitoring::maybe_suppress_self_telemetry(
+            suppress,
+            Box::pin(
+                async move {
+                    if let Some(ref metadata) = flight_metadata {
+                        log_received_data(metadata);
                     }
+
+                    // Convert FlightData stream into Arrow RecordBatches. Dictionary-aware
+                    // (#951): a hand-rolled decode via `arrow_flight::utils::flight_data_to_batches`
+                    // silently assumes no dictionary batches are present.
+                    let batches = decode_put_batches(data_vec).await?;
+
+                    {
+                        let app_metrics = common::self_monitoring::app_metrics();
+                        let attrs = [opentelemetry::KeyValue::new("rpc.method", "do_put")];
+                        app_metrics
+                            .flight_request_duration
+                            .record(put_start.elapsed().as_secs_f64(), &attrs);
+                        app_metrics
+                            .flight_bytes_received
+                            .add(bytes_received, &attrs);
+                        app_metrics.ingest_batches_written.add(1, &[]);
+                        let rows: u64 = batches.iter().map(|b| b.num_rows() as u64).sum();
+                        app_metrics.ingest_batch_size.record(rows, &[]);
+                    }
+
+                    // Determine WAL operation from metadata. An unrecognized signal_type
+                    // is the sender's fault and recurs identically on every retry, so it
+                    // must be `invalid_argument`, never a silent fallback to
+                    // `WriteTraces` that then fails transform/coercion on every commit
+                    // cycle (#1060 class, W4).
+                    let wal_operation = if let Some(ref metadata) = flight_metadata {
+                        determine_wal_operation(metadata.signal_type.as_deref()).map_err(|e| {
+                            Status::invalid_argument(format!("Flight metadata: {e}"))
+                        })?
+                    } else {
+                        WalOperation::WriteTraces // Default fallback
+                    };
+
+                    tracing::debug!(operation = ?wal_operation, "Using WAL operation");
+
+                    // Route before transforming: an unknown metrics `target_table` can
+                    // never be committed (`IcebergTableWriter::new` fails to open it on
+                    // every cycle), so it must be rejected here rather than transformed
+                    // for a table that doesn't exist (#1060 class, W4). Routing also
+                    // validates tenant/dataset (below) and goes through the same
+                    // function the commit path uses, so the WAL a batch lands in and the
+                    // table it is later committed to cannot disagree about what its
+                    // metadata meant (#1319).
+                    let route_metadata = flight_metadata.as_ref();
+                    let RouteTarget {
+                        tenant_id: wal_tenant,
+                        dataset_id: wal_dataset,
+                        ..
+                    } = routing::route(
+                        &wal_operation,
+                        RouteMetadata {
+                            tenant_id: route_metadata.and_then(|m| m.tenant_id.as_deref()),
+                            dataset_id: route_metadata.and_then(|m| m.dataset_id.as_deref()),
+                            target_table: route_metadata.and_then(|m| m.target_table.as_deref()),
+                        },
+                        common::bootstrap::DEFAULT_TENANT_ID,
+                        common::bootstrap::DEFAULT_DATASET_ID,
+                    )
+                    .map_err(|e| Status::invalid_argument(format!("Flight metadata: {e}")))?;
+
+                    let transformed_batches = if let Some(ref metadata) = flight_metadata {
+                        if metadata.schema_version == "v1" {
+                            let mut transformed = Vec::new();
+                            for batch in batches {
+                                // Per-tenant materialized labels (the tenant's schema
+                                // block merged over the global one). Uses the
+                                // already-routed `wal_tenant`, not the raw metadata id,
+                                // so a padded id resolves to the same tenant's schema
+                                // config the batch is committed under (#1334).
+                                let materialized = materialized_labels_for_tenant(
+                                    common::config::CONFIG.get(),
+                                    &wal_tenant,
+                                );
+                                match transform_for_signal(
+                                    metadata.signal_type.as_deref(),
+                                    metadata.target_table.as_deref(),
+                                    batch,
+                                    &materialized,
+                                ) {
+                                    Ok(transformed_batch) => {
+                                        transformed.push(transformed_batch);
+                                    }
+                                    Err(e) => {
+                                        // The batch cannot be shaped into the target
+                                        // table — a fault in what was sent, not in this
+                                        // writer, and one that recurs identically on
+                                        // every retry. It must not be reported as
+                                        // `internal`, which this service also returns for
+                                        // its own recoverable WAL failures: the acceptor
+                                        // classifies forward failures by status code to
+                                        // decide whether retrying can ever succeed
+                                        // (#1060), and conflating the two either wedges
+                                        // the WAL forever or discards good batches.
+                                        return Err(Status::invalid_argument(format!(
+                                            "Schema transformation failed: {e}"
+                                        )));
+                                    }
+                                }
+                            }
+                            transformed
+                        } else {
+                            batches
+                        }
+                    } else {
+                        batches
+                    };
+
+                    // Write all batches to WAL first for durability — the WAL of this
+                    // batch's own tenant/dataset/signal (#932), so one tenant's segment
+                    // never carries, or blocks, another tenant's data.
+                    // An absent *or empty* id falls back to the default tenant/dataset:
+                    // an empty string would otherwise reach the WAL as a tenant and be
+                    // rejected there, and the acceptor classifies the resulting
+                    // `internal` as retryable (#1060), retrying a batch that can never
+                    // succeed.
+                    //
+                    // These ids become path components of the WAL directory, and this
+                    // Flight surface can be configured without authentication, so they
+                    // were validated above (in `routing::route`) as well as inside
+                    // `get_wal`. A WAL that fails to open for any other reason (a full or
+                    // unwritable disk) is `internal` and retryable.
+                    let wal = self
+                        .wal_manager
+                        .get_wal(&wal_tenant, &wal_dataset, wal_operation.signal())
+                        .await
+                        .map_err(|e| Status::internal(format!("Failed to open WAL: {e}")))?;
+
+                    // Persist the active (flight_do_put) trace context alongside the
+                    // routing metadata so the asynchronous WAL processor can rejoin this
+                    // ingest trace instead of starting a detached root span.
+                    // current_trace_context_fields() reads the current span, which here is
+                    // `flight_do_put`; it is None when self-monitoring is disabled.
+                    let (traceparent, tracestate) =
+                        match common::flight::trace_context::current_trace_context_fields() {
+                            Some((tp, ts)) => (Some(tp), ts),
+                            None => (None, None),
+                        };
+
+                    // Serialize FlightMetadata to JSON for WAL storage (for writer routing)
+                    let metadata_json = flight_metadata.as_ref().map(|metadata| {
+                        serde_json::json!({
+                            "schema_version": metadata.schema_version,
+                            "signal_type": metadata.signal_type,
+                            "target_table": metadata.target_table,
+                            "tenant_id": metadata.tenant_id,
+                            "dataset_id": metadata.dataset_id,
+                            "traceparent": traceparent,
+                            "tracestate": tracestate,
+                            "ingest_id": metadata.ingest_id.map(|id| id.to_string()),
+                        })
+                        .to_string()
+                    });
+
+                    let serialize = |batch: &datafusion::arrow::record_batch::RecordBatch| {
+                        record_batch_to_bytes(batch).map_err(|e| {
+                            Status::internal(format!("Failed to serialize batch: {e}"))
+                        })
+                    };
+                    if let Some(ingest_id) = flight_metadata.as_ref().and_then(|m| m.ingest_id)
+                        && let Some(first) = transformed_batches.first()
+                    {
+                        // One framed record is the recovery boundary for the entire Flight
+                        // delivery. A crash cannot leave a prefix that suppresses its tail.
+                        let bytes = if transformed_batches.len() == 1 {
+                            serialize(first)?
+                        } else {
+                            if transformed_batches
+                                .iter()
+                                .skip(1)
+                                .any(|b| b.schema() != first.schema())
+                            {
+                                return Err(Status::invalid_argument(
+                                    "Delivery batches must share a schema",
+                                ));
+                            }
+                            let batch = datafusion::arrow::compute::concat_batches(
+                                &first.schema(),
+                                &transformed_batches,
+                            )
+                            .map_err(|e| {
+                                Status::invalid_argument(format!(
+                                    "Incompatible delivery batches: {e}"
+                                ))
+                            })?;
+                            serialize(&batch)?
+                        };
+                        let key =
+                            delivery_key(&wal_tenant, &wal_dataset, &wal_operation, ingest_id);
+                        let accepted = wal
+                            .append_ingest(
+                                wal_operation.clone(),
+                                bytes,
+                                metadata_json
+                                    .ok_or_else(|| Status::internal("Missing ingest metadata"))?,
+                                key,
+                                self.ingest_dedup.clone(),
+                            )
+                            .await
+                            .map_err(|e| {
+                                Status::internal(format!("Failed to persist delivery: {e}"))
+                            })?;
+                        if !accepted {
+                            let signal = wal_operation.signal();
+                            common::self_monitoring::app_metrics()
+                                .ingest_duplicates_dropped
+                                .add(
+                                    1,
+                                    &[
+                                        opentelemetry::KeyValue::new(
+                                            "tenant_id",
+                                            wal_tenant.clone(),
+                                        ),
+                                        opentelemetry::KeyValue::new("signal", signal),
+                                    ],
+                                );
+                            tracing::debug!(
+                                ingest_id = %ingest_id,
+                                tenant_id = %wal_tenant,
+                                signal,
+                                "Dropped duplicate ingest: already seen within the dedup window"
+                            );
+                        }
+                    } else {
+                        // Older clients have no delivery identity. Keep their per-batch WAL layout.
+                        for batch in &transformed_batches {
+                            wal.append(
+                                wal_operation.clone(),
+                                serialize(batch)?,
+                                metadata_json.clone(),
+                            )
+                            .await
+                            .map_err(|e| {
+                                Status::internal(format!("Failed to write to WAL: {e}"))
+                            })?;
+                        }
+                        wal.flush()
+                            .await
+                            .map_err(|e| Status::internal(format!("Failed to flush WAL: {e}")))?;
+                    }
+
+                    let result = PutResult {
+                        app_metadata: Bytes::new(),
+                    };
+                    let out = stream::once(async move { Ok(result) }).boxed();
+                    Ok(Response::new(out))
                 }
-                transformed
-            } else {
-                batches
-            }
-        } else {
-            batches
-        };
-
-        // Write all batches to WAL first for durability — the WAL of this
-        // batch's own tenant/dataset/signal (#932), so one tenant's segment
-        // never carries, or blocks, another tenant's data.
-        // An absent *or empty* id falls back to the default tenant/dataset:
-        // an empty string would otherwise reach the WAL as a tenant and be
-        // rejected there, and the acceptor classifies the resulting
-        // `internal` as retryable (#1060), retrying a batch that can never
-        // succeed.
-        //
-        // These ids become path components of the WAL directory, and this
-        // Flight surface can be configured without authentication, so they
-        // were validated above (in `routing::route`) as well as inside
-        // `get_wal`. A WAL that fails to open for any other reason (a full or
-        // unwritable disk) is `internal` and retryable.
-        let wal = self
-            .wal_manager
-            .get_wal(&wal_tenant, &wal_dataset, wal_operation.signal())
-            .await
-            .map_err(|e| Status::internal(format!("Failed to open WAL: {e}")))?;
-        let mut wal_entry_ids = Vec::new();
-
-        // Persist the active (flight_do_put) trace context alongside the
-        // routing metadata so the asynchronous WAL processor can rejoin this
-        // ingest trace instead of starting a detached root span.
-        // current_trace_context_fields() reads the current span, which here is
-        // `flight_do_put`; it is None when self-monitoring is disabled.
-        let (traceparent, tracestate) =
-            match common::flight::trace_context::current_trace_context_fields() {
-                Some((tp, ts)) => (Some(tp), ts),
-                None => (None, None),
-            };
-
-        // Serialize FlightMetadata to JSON for WAL storage (for writer routing)
-        let metadata_json = flight_metadata.as_ref().map(|metadata| {
-            serde_json::to_string(&serde_json::json!({
-                "schema_version": metadata.schema_version,
-                "signal_type": metadata.signal_type,
-                "target_table": metadata.target_table,
-                "tenant_id": metadata.tenant_id,
-                "dataset_id": metadata.dataset_id,
-                "traceparent": traceparent,
-                "tracestate": tracestate,
-                "ingest_id": metadata.ingest_id.map(|id| id.to_string()),
-            }))
-            .unwrap_or_default()
-        });
-
-        for batch in &transformed_batches {
-            // Serialize RecordBatch for WAL storage
-            let batch_bytes = record_batch_to_bytes(batch)
-                .map_err(|e| Status::internal(format!("Failed to serialize batch: {e}")))?;
-
-            // Write to WAL with correct operation type determined from metadata
-            // Pass metadata to enable proper table routing (e.g., metrics_exponential_histogram)
-            let entry_id = wal
-                .append(wal_operation.clone(), batch_bytes, metadata_json.clone())
-                .await
-                .map_err(|e| Status::internal(format!("Failed to write to WAL: {e}")))?;
-
-            wal_entry_ids.push(entry_id);
-        }
-
-        // Acknowledge once the data is durable in the WAL. The Iceberg commit
-        // is deferred to the background processing loop, which coalesces
-        // commits per (tenant, dataset, table) — this decouples ingest ack
-        // latency from Iceberg/catalog latency (#889) and lets the coalescing
-        // floor cap the commit rate (#888). Ingested data becomes queryable
-        // once the loop commits it (bounded by `commit_interval`); a client
-        // needing read-your-writes can force a drain with `do_action("flush")`.
-        wal.flush()
-            .await
-            .map_err(|e| Status::internal(format!("Failed to flush WAL: {e}")))?;
-        tracing::debug!(
-            entry_count = wal_entry_ids.len(),
-            "Durably buffered ingest entries; Iceberg commit deferred to the background loop"
-        );
-
-        // Ingest-id dedup (#1734 step 2): only after the flush above made
-        // these entries durable, and only recorded on success -- a flush
-        // failure must not poison the cache against an id that never
-        // actually landed. A repeat marks the entries just appended
-        // processed immediately, so the background loop never commits them;
-        // the batch is still acked (the data behind this ingest id is
-        // already durable from the earlier delivery).
-        if let Some(ingest_id) = flight_metadata.as_ref().and_then(|m| m.ingest_id)
-            && self.ingest_dedup.check_and_record(ingest_id)
-        {
-            wal.mark_processed_many(&wal_entry_ids).await.map_err(|e| {
-                Status::internal(format!(
-                    "Failed to mark duplicate ingest's WAL entries as processed: {e}"
-                ))
-            })?;
-            let signal = wal_operation.signal();
-            common::self_monitoring::app_metrics()
-                .ingest_duplicates_dropped
-                .add(
-                    1,
-                    &[
-                        opentelemetry::KeyValue::new("tenant_id", wal_tenant.clone()),
-                        opentelemetry::KeyValue::new("signal", signal),
-                    ],
-                );
-            tracing::debug!(
-                ingest_id = %ingest_id,
-                tenant_id = %wal_tenant,
-                signal,
-                "Dropped duplicate ingest: already seen within the dedup window"
-            );
-        }
-
-        let result = PutResult {
-            app_metadata: Bytes::new(),
-        };
-        let out = stream::once(async move { Ok(result) }).boxed();
-        Ok(Response::new(out))
-        }
-        .instrument(span)))
+                .instrument(span),
+            ),
+        )
         .await;
         let code = result
             .as_ref()
@@ -1456,7 +1507,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn do_put_with_repeat_ingest_id_marks_the_repeat_processed() {
+    async fn do_put_with_repeat_ingest_id_never_enqueues_the_repeat() {
         let temp_dir = tempdir().unwrap();
         let catalog_manager = Arc::new(CatalogManager::new_in_memory().await.unwrap());
         let (manager, wal) = test_wal_manager(temp_dir.path()).await;
@@ -1477,15 +1528,112 @@ mod tests {
             .await
             .unwrap();
 
-        // Only the first put's entries are left pending; the repeat's
-        // entries were marked processed immediately, so draining the WAL
-        // commits exactly one row set.
-        assert_eq!(
-            wal.get_unprocessed_entries().await.unwrap().len(),
-            1,
-            "a repeat ingest_id's entries must be marked processed, not left for the drain loop"
+        assert_eq!(wal.get_unprocessed_entries().await.unwrap().len(), 1);
+        assert_eq!(wal.get_entries().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn do_put_same_ingest_id_is_independent_across_datasets() {
+        let dir = tempdir().unwrap();
+        let (manager, production) = test_wal_manager(dir.path()).await;
+        let staging = manager.get_wal("acme", "staging", "metrics").await.unwrap();
+        let service = IcebergWriterFlightService::new(
+            Arc::new(CatalogManager::new_in_memory().await.unwrap()),
+            manager,
+            &WriterConfig::default(),
         );
-        assert_eq!(wal.get_entries().await.unwrap().len(), 2);
+        let (mut client, _server) = start_test_flight_server(service).await;
+        let id = uuid::Uuid::new_v4().to_string();
+        for dataset in ["production", "staging", "production", "staging"] {
+            let metadata = ingest_metadata_json(Some(&id), dataset);
+            do_put_ok(&mut client, put_flight_data_with_metadata(&metadata))
+                .await
+                .unwrap();
+        }
+        for wal in [production, staging] {
+            assert_eq!(wal.get_entries().await.unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn do_put_retry_must_finish_the_original_failed_sync() {
+        let dir = tempdir().unwrap();
+        let (manager, wal) = test_wal_manager(dir.path()).await;
+        let service = IcebergWriterFlightService::new(
+            Arc::new(CatalogManager::new_in_memory().await.unwrap()),
+            manager,
+            &WriterConfig::default(),
+        );
+        let (mut client, _server) = start_test_flight_server(service).await;
+        let metadata = ingest_metadata_json(Some(&uuid::Uuid::new_v4().to_string()), "production");
+        wal.set_sync_failure_for_test(true).await;
+        for _ in 0..2 {
+            let err = do_put_ok(&mut client, put_flight_data_with_metadata(&metadata))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), tonic::Code::Internal);
+            assert_eq!(wal.buffered_entry_count().await, 1);
+            assert!(wal.get_unprocessed_entries().await.unwrap().is_empty());
+        }
+        wal.set_sync_failure_for_test(false).await;
+        do_put_ok(&mut client, put_flight_data_with_metadata(&metadata))
+            .await
+            .unwrap();
+        assert_eq!(wal.buffered_entry_count().await, 0);
+        assert_eq!(wal.get_unprocessed_entries().await.unwrap().len(), 1);
+        assert_eq!(wal.get_entries().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_retries_and_drain_commit_every_batch_once() {
+        let dir = tempdir().unwrap();
+        let (manager, wal) = test_wal_manager(dir.path()).await;
+        let catalog = Arc::new(CatalogManager::new_in_memory().await.unwrap());
+        let service = IcebergWriterFlightService::with_type_authority(
+            catalog.clone(),
+            manager,
+            &WriterConfig::default(),
+            test_type_authority().await,
+        );
+        let processor = service.processor.clone();
+        let (mut client, _server) = start_test_flight_server(service).await;
+        let metadata = ingest_metadata_json(Some(&uuid::Uuid::new_v4().to_string()), "production");
+        let batches: Vec<_> = [2, 3]
+            .into_iter()
+            .map(|n| {
+                common::wal::bytes_to_record_batch(&crate::test_support::metrics_gauge_bytes(n))
+                    .unwrap()
+            })
+            .collect();
+        let mut frames =
+            common::flight::batches_to_compressed_flight_data(&batches[0].schema(), batches)
+                .unwrap();
+        frames[0].app_metadata = metadata.into();
+        let mut peer = client.clone();
+        tokio::try_join!(
+            do_put_ok(&mut client, frames.clone()),
+            do_put_ok(&mut peer, frames.clone()),
+        )
+        .unwrap();
+        let drain = || async {
+            processor
+                .lock()
+                .await
+                .force_commit_pending(FlushScope {
+                    tenant_id: "acme".into(),
+                    dataset_id: Some("production".into()),
+                })
+                .await
+                .unwrap();
+        };
+        let (retry, ()) = tokio::join!(do_put_ok(&mut client, frames), drain());
+        retry.unwrap();
+        drain().await;
+        assert_eq!(wal.get_entries().await.unwrap().len(), 1);
+        assert!(wal.get_unprocessed_entries().await.unwrap().is_empty());
+        let rows =
+            crate::test_support::scan_table_rows(&catalog, "acme", "production", "metrics").await;
+        assert_eq!(rows.iter().map(|batch| batch.num_rows()).sum::<usize>(), 5);
     }
 
     #[tokio::test]
@@ -1535,7 +1683,7 @@ mod tests {
         let (manager, wal) = test_wal_manager(temp_dir.path()).await;
         let service = dedup_service(
             catalog_manager.clone(),
-            manager.clone(),
+            manager,
             std::time::Duration::from_secs(3600),
             Arc::new(SystemClock),
         );
@@ -1543,15 +1691,22 @@ mod tests {
         let ingest_id = uuid::Uuid::new_v4().to_string();
         let metadata = ingest_metadata_json(Some(&ingest_id), "production");
         {
-            let (mut client, _server) = start_test_flight_server(service).await;
+            let (mut client, server) = start_test_flight_server(service).await;
             do_put_ok(&mut client, put_flight_data_with_metadata(&metadata))
                 .await
                 .unwrap();
+            do_put_ok(&mut client, put_flight_data_with_metadata(&metadata))
+                .await
+                .unwrap();
+            server.abort();
+            let _ = server.await;
         }
+        drop(wal);
 
         // Simulate a restart: a brand-new service instance, sharing only the
         // on-disk WAL, rebuilds its dedup cache from what's there before
         // serving traffic.
+        let (manager, wal) = test_wal_manager(temp_dir.path()).await;
         let restarted = dedup_service(
             catalog_manager,
             manager,
@@ -1570,6 +1725,6 @@ mod tests {
             1,
             "a new writer instance must reject a repeat ingest_id seen before restart"
         );
-        assert_eq!(wal.get_entries().await.unwrap().len(), 2);
+        assert_eq!(wal.get_entries().await.unwrap().len(), 1);
     }
 }

@@ -300,11 +300,15 @@ The acceptor picks the destination writer for a `do_put` by rendezvous
 (highest random weight) hashing on `ingest_id` instead of round-robin, so every
 copy of a batch reaches the same writer as long as the writer set is
 unchanged; see `InMemoryFlightTransport::get_client_for_capability_keyed`. That
-writer remembers each id for `[writer].ingest_dedup_window` (default 1h) and
-rebuilds the cache from its own WAL at startup; a repeat is acked and its WAL
-entries marked processed, so it is never committed. `ingest_id` is absent for
-acceptors that predate the field, which fall back to non-deduped behavior; a
-present-but-unparseable id is rejected with `invalid_argument`.
+writer reserves the id within the tenant, dataset, and signal when it queues
+the delivery. A concurrent retry waits for the same WAL sync without adding
+another entry. After sync the writer remembers the id for
+`[writer].ingest_dedup_window` (default 1h). At startup it rebuilds the cache
+from the timestamps and ids in retained WAL entries. Reclaimed entries can
+no longer suppress retries after a restart.
+
+Older acceptors that omit `ingest_id` get no deduplication. The writer rejects
+an unparseable id with `invalid_argument`.
 
 The hash pairs `ingest_id` with the writer's persistent `routing_id`. Restarting
 a writer on its original volume preserves its share of keys even if the

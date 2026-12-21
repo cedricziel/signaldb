@@ -23,6 +23,28 @@ pub(crate) mod test_support {
     use datafusion::arrow::array::RecordBatch;
     use std::sync::Arc;
 
+    pub(crate) async fn scan_table_rows(
+        catalog_manager: &common::CatalogManager,
+        tenant_id: &str,
+        dataset_id: &str,
+        table_name: &str,
+    ) -> Vec<RecordBatch> {
+        use futures::StreamExt;
+        let table = catalog_manager
+            .ensure_table(tenant_id, dataset_id, table_name)
+            .await
+            .unwrap();
+        let manifests = table.manifests(None, None).await.unwrap();
+        let datafiles = table
+            .datafiles(&manifests, None, (None, None))
+            .await
+            .unwrap();
+        let entries: Vec<_> = datafiles.map(|r| r.unwrap().1).collect().await;
+        let stream =
+            iceberg_rust::arrow::read::read(entries.into_iter(), table.object_store()).await;
+        stream.map(|r| r.unwrap()).collect().await
+    }
+
     /// A wire-format gauge metrics batch serialized for WAL append, so a
     /// test can drive a real Iceberg commit through the writer. An alias for
     /// [`metrics_wire_bytes`] kept under its own name where call sites read

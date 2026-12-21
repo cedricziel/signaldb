@@ -3,6 +3,7 @@ pub mod framing;
 pub mod manager;
 pub mod rlimit;
 
+use crate::ingest_dedup::IngestDedup;
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use datafusion::arrow::record_batch::RecordBatch;
@@ -135,7 +136,7 @@ pub struct WalSegment {
     /// On-disk layout of this segment (see [`framing`]). Only [`SegmentFormat::V1`]
     /// segments accept appends; legacy segments stay read-only until reclamation.
     format: SegmentFormat,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     fail_sync: bool,
 }
 
@@ -183,7 +184,7 @@ impl WalSegment {
         );
 
         Ok(Self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             fail_sync: false,
             id: segment_id,
             path,
@@ -393,7 +394,7 @@ impl WalSegment {
         let data_file = Some(data_handle);
 
         Ok(Self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             fail_sync: false,
             id: segment_id,
             path,
@@ -671,7 +672,7 @@ impl WalSegment {
     /// The data file is synced before the entry log: an entry record that
     /// survives a crash must never point at data that did not.
     pub async fn sync(&self) -> Result<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if self.fail_sync {
             anyhow::bail!("injected segment sync failure");
         }
@@ -912,11 +913,19 @@ impl Default for WalConfig {
     }
 }
 
-type BufferedEntry = (Uuid, WalOperation, Bytes, Option<String>);
+type BufferedEntry = (Uuid, WalOperation, Bytes, Option<String>, Option<Uuid>);
+
+#[derive(Default)]
+struct Pending {
+    entries: VecDeque<BufferedEntry>,
+    // Admission and enqueue share one lock. Keep failed writes reserved until
+    // a successful sync, even when the caller disconnects or the window rolls.
+    ingests: HashMap<Uuid, Arc<IngestDedup>>,
+}
 
 #[derive(Default)]
 struct WalBuffer {
-    pending: RwLock<VecDeque<BufferedEntry>>,
+    pending: RwLock<Pending>,
     // The lock serializes flushes through fsync. Keep the written prefix
     // queued until then so a retry resumes without appending it twice.
     written: Arc<Mutex<usize>>,
@@ -1568,7 +1577,7 @@ impl Wal {
             loop {
                 interval.tick().await;
 
-                let should_flush = !buffer.pending.read().await.is_empty();
+                let should_flush = !buffer.pending.read().await.entries.is_empty();
 
                 if should_flush
                     && let Err(e) = Self::flush_buffer(
@@ -1612,6 +1621,41 @@ impl Wal {
         data: Bytes,
         metadata: Option<String>,
     ) -> Result<Uuid> {
+        self.append_inner(operation, data, metadata, None)
+            .await?
+            .context("unconditional WAL append skipped")
+    }
+
+    /// Enqueue one complete delivery at most once, then cross the same fsync
+    /// barrier even for a retry of an in-flight write. Returns true for a new
+    /// delivery. The cache key must identify this WAL as well as the delivery.
+    pub async fn append_ingest(
+        &self,
+        operation: WalOperation,
+        data: Bytes,
+        metadata: String,
+        key: Uuid,
+        cache: Arc<IngestDedup>,
+    ) -> Result<bool> {
+        let accepted = self
+            .append_inner(operation, data, Some(metadata), Some((key, cache)))
+            .await?;
+        self.flush().await?;
+        Ok(accepted.is_some())
+    }
+
+    #[cfg(feature = "testing")]
+    pub async fn set_sync_failure_for_test(&self, fail: bool) {
+        self.current_segment.lock().await.fail_sync = fail;
+    }
+
+    async fn append_inner(
+        &self,
+        operation: WalOperation,
+        data: Bytes,
+        metadata: Option<String>,
+        ingest: Option<(Uuid, Arc<IngestDedup>)>,
+    ) -> Result<Option<Uuid>> {
         self.flush_recovered_seed().await;
 
         let entry_id = Uuid::new_v4();
@@ -1621,9 +1665,19 @@ impl Wal {
         let limit = self.config.max_buffer_entries.max(1);
         let should_flush = loop {
             let mut pending = self.buffer.pending.write().await;
-            if pending.len() < limit {
-                pending.push_back((entry_id, operation, data, metadata));
-                break pending.len() == limit;
+            if pending.entries.len() < limit {
+                let mut ingest_id = None;
+                if let Some((id, cache)) = ingest {
+                    if pending.ingests.contains_key(&id) || cache.contains(id) {
+                        return Ok(None);
+                    }
+                    pending.ingests.insert(id, cache);
+                    ingest_id = Some(id);
+                }
+                pending
+                    .entries
+                    .push_back((entry_id, operation, data, metadata, ingest_id));
+                break pending.entries.len() == limit;
             }
             drop(pending);
             self.flush().await?;
@@ -1651,7 +1705,7 @@ impl Wal {
             .await?;
         }
 
-        Ok(entry_id)
+        Ok(Some(entry_id))
     }
 
     /// Flush buffered entries to WAL
@@ -1663,7 +1717,7 @@ impl Wal {
         segments: &Arc<Mutex<Vec<Arc<Mutex<WalSegment>>>>>,
     ) -> Result<()> {
         let mut written = buffer.written.clone().lock_owned().await;
-        let count = buffer.pending.read().await.len();
+        let count = buffer.pending.read().await.entries.len();
         if count == 0 {
             return Ok(());
         }
@@ -1686,7 +1740,15 @@ impl Wal {
                 &segments,
             )
             .await?;
-            buffer.pending.write().await.drain(..count);
+            let mut pending = buffer.pending.write().await;
+            let Pending { entries, ingests } = &mut *pending;
+            for (_, _, _, _, key) in entries.drain(..count) {
+                if let Some(key) = key
+                    && let Some(cache) = ingests.remove(&key)
+                {
+                    cache.check_and_record(key);
+                }
+            }
             *written = 0;
             Ok(())
         })
@@ -1720,8 +1782,8 @@ impl Wal {
         let dataset_id = &config.dataset_id;
 
         while *written < count {
-            let (entry_id, operation, data, metadata) =
-                buffer.pending.read().await[*written].clone();
+            let (entry_id, operation, data, metadata, _) =
+                buffer.pending.read().await.entries[*written].clone();
             // Rotate when EITHER the entry-log or the payload data file would
             // exceed the segment size cap. The data file holds the payloads and
             // grows far faster than the log (which stores only fixed-size entry
@@ -1821,7 +1883,7 @@ impl Wal {
     /// closed, since [`Self::close`] flushes them into a segment belonging to
     /// an instance no eviction-driven drain loop iterates again.
     pub async fn buffered_entry_count(&self) -> usize {
-        self.buffer.pending.read().await.len()
+        self.buffer.pending.read().await.entries.len()
     }
 
     /// Force this WAL's last-append timestamp, for deterministic
@@ -2005,6 +2067,17 @@ impl Wal {
         for segment_arc in segments.iter() {
             let segment = segment_arc.lock().await;
             entries.extend(segment.entries.iter().filter(|e| !e.processed).cloned());
+        }
+        // A segment can contain a written prefix whose fsync failed. Do not
+        // publish those deliveries to a racing drain before the retry syncs.
+        let pending = self.buffer.pending.read().await;
+        if !pending.ingests.is_empty() {
+            let reserved: std::collections::HashSet<_> = pending
+                .entries
+                .iter()
+                .filter_map(|(id, _, _, _, key)| key.map(|_| *id))
+                .collect();
+            entries.retain(|entry| !reserved.contains(&entry.id));
         }
         Ok(entries)
     }
