@@ -99,6 +99,13 @@ dsn = "sqlite://.data/signaldb.db"
 # (setting it without one is a startup error, so you can't lock everyone out by
 # typo). Does NOT disable API keys, admin_api_key, or the CLI bootstrap path.
 # disable_password_login = false
+#
+# Sign-out of an SSO session also ends the IdP session (OIDC RP-Initiated
+# Logout), when the provider advertises end_session_endpoint. Register
+# post_logout_redirect_url with the IdP first; it rejects unregistered URLs.
+# Defaults to {[public].api_url}/login (never from request headers).
+# logout_at_provider = false
+# post_logout_redirect_url = "https://signaldb.example.com/login"
 
 # Default per-tenant rate limits and quotas, applied to every tenant without
 # an explicit [auth.tenants.limits] override. Unset fields mean unlimited.
