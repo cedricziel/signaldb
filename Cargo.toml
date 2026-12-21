@@ -262,7 +262,7 @@ rustc-hash = "2.1"
 # source-context snippet cache).
 lru = "0.18"
 
-testcontainers-modules = { version = "0.15", features = ["postgres", "kafka", "minio", "http_wait"] }
+testcontainers-modules = { version = "0.16", features = ["postgres", "kafka", "minio", "http_wait"] }
 tempfile = "3.20.0"
 rand = "0.10"
 
