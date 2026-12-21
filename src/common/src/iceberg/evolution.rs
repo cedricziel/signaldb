@@ -22,6 +22,7 @@ use iceberg_rust::table::Table;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::attrs::promotion::completeness_column;
 use crate::schema::logical::AttributeLevel;
 use crate::schema::schema_parser::{
     ResolvedField, SchemaDefinitions, TableSchemaDefinition, version_chain,
@@ -224,20 +225,53 @@ async fn commit_and_verify_schema(
     must_be_absent: &[String],
 ) -> Result<Schema> {
     let new_schema_id = *evolved.schema_id();
+    use iceberg_rust::spec::table_metadata::WRITE_METADATA_METRICS_COLUMN_PREFIX as METRICS;
+    use iceberg_rust::spec::table_metadata::WRITE_PARQUET_BLOOM_FILTER_ENABLED_COLUMN_PREFIX as BLOOM;
+    let mut properties = HashMap::new();
+    for (_, _, name, canonical) in
+        promoted_attrs_of(&evolved)
+            .into_iter()
+            .filter(|(_, _, name, _)| {
+                must_be_present.contains(name)
+                    || must_be_present.contains(&completeness_column(name))
+            })
+    {
+        properties.insert(format!("{BLOOM}{name}"), "true".to_owned());
+        // iceberg-rust 297fd36 only widens numeric and temporal bounds
+        // across row groups. Its first-group string/bool bounds can hide
+        // later matches. Keep null counts and Parquet statistics.
+        if matches!(canonical, CanonicalType::String | CanonicalType::Bool) {
+            properties.insert(format!("{METRICS}{name}"), "counts".to_owned());
+        }
+    }
+    let removals: Vec<_> = must_be_absent
+        .iter()
+        .filter(|name| name.starts_with("attr_"))
+        .flat_map(|name| [format!("{BLOOM}{name}"), format!("{METRICS}{name}")])
+        .collect();
+    let mut updates = vec![
+        TableUpdate::AddSchema {
+            schema: evolved,
+            last_column_id,
+        },
+        TableUpdate::SetCurrentSchema {
+            schema_id: new_schema_id,
+        },
+    ];
+    if !properties.is_empty() {
+        updates.push(TableUpdate::SetProperties {
+            updates: properties,
+        });
+    }
+    if !removals.is_empty() {
+        updates.push(TableUpdate::RemoveProperties { removals });
+    }
     catalog
         .clone()
         .update_table(CommitTable {
             identifier: identifier.clone(),
             requirements: vec![],
-            updates: vec![
-                TableUpdate::AddSchema {
-                    schema: evolved,
-                    last_column_id,
-                },
-                TableUpdate::SetCurrentSchema {
-                    schema_id: new_schema_id,
-                },
-            ],
+            updates,
         })
         .await
         .map_err(|e| anyhow::anyhow!("Failed to commit schema {what} for {identifier}: {e}"))?;
@@ -511,6 +545,9 @@ pub fn promoted_attrs_of(schema: &Schema) -> Vec<(AttributeLevel, String, String
 /// key)` rather than by key alone, and typed per [`CanonicalType`] rather
 /// than always `String`.
 ///
+/// Also adds missing completeness flags for previously promoted columns.
+/// Existing files read these flags as null until rewritten.
+///
 /// Idempotent: an entry whose column already exists with the exact same
 /// origin doc (found via [`promoted_attr_origin`]) is skipped, and when no
 /// new columns remain the current schema is returned without a commit. An
@@ -560,10 +597,6 @@ pub async fn add_promoted_attr_columns(
             None => new_columns.push((*level, key.clone(), column, *canonical)),
         }
     }
-    if new_columns.is_empty() {
-        return Ok(current.clone());
-    }
-
     let metadata = table.metadata();
     let mut fields: Vec<StructField> = current.fields().iter().cloned().collect();
     let mut next_id = max_field_id(current).max(metadata.last_column_id) + 1;
@@ -579,11 +612,38 @@ pub async fn add_promoted_attr_columns(
         });
         next_id += 1;
     }
+    // A prior writer may have physically emitted an all-null placeholder.
+    // Add flags for those existing promotions too, without marking old rows.
+    let flags: Vec<_> = fields
+        .iter()
+        .filter(|f| promoted_attr_origin(f.doc.as_deref()).is_some())
+        .map(|f| completeness_column(&f.name))
+        .filter(|flag| !existing_by_name.contains_key(flag.as_str()))
+        .collect();
+    for name in flags {
+        fields.push(StructField {
+            id: next_id,
+            name,
+            required: false,
+            field_type: Type::Primitive(PrimitiveType::Boolean),
+            doc: None,
+            initial_default: None,
+            write_default: None,
+        });
+        next_id += 1;
+    }
+    let present: Vec<_> = fields
+        .iter()
+        .skip(existing_by_name.len())
+        .map(|f| f.name.clone())
+        .collect();
+    if present.is_empty() {
+        return Ok(current.clone());
+    }
     let last_column_id = next_id - 1;
 
     let new_schema_id = next_schema_id(metadata, current);
     let evolved = Schema::from_struct_type(StructType::new(fields), new_schema_id, None);
-    let present: Vec<String> = new_columns.iter().map(|(_, _, c, _)| c.clone()).collect();
 
     let verified = commit_and_verify_schema(
         catalog,
@@ -638,6 +698,10 @@ pub async fn remove_promoted_attr_columns(
             .find(|f| f.doc.as_deref() == Some(doc.as_str()))
             && !drop_columns.iter().any(|c| c == &field.name)
         {
+            let flag = completeness_column(&field.name);
+            if current.fields().iter().any(|f| f.name == flag) {
+                drop_columns.push(flag);
+            }
             drop_columns.push(field.name.clone());
         }
     }
@@ -2259,7 +2323,7 @@ mod tests {
         // after the top-level maximum (3), and `last_column_id` matches.
         assert_eq!(count.id, 6);
         let table = load_table(&catalog, &identifier).await?;
-        assert_eq!(table.metadata().last_column_id, 9);
+        assert_eq!(table.metadata().last_column_id, 13);
         Ok(())
     }
 
@@ -2291,6 +2355,39 @@ mod tests {
             table.metadata().schemas.len(),
             2,
             "idempotent re-run must not add another schema"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upgrades_existing_promotion_without_replacing_the_value_column() -> anyhow::Result<()>
+    {
+        let manager = CatalogManager::new_in_memory().await?;
+        let catalog = manager.catalog();
+        let identifier = create_test_table(&catalog, "events").await?;
+        let mut fields: Vec<_> = base_schema_with_map().fields().iter().cloned().collect();
+        let mut value = string_field(6, "attr_record_env", false);
+        value.doc = Some(promoted_attr_doc(AttributeLevel::Record, "env"));
+        fields.push(value.clone());
+        commit_and_verify_schema(
+            catalog.clone(),
+            &identifier,
+            Schema::from_struct_type(StructType::new(fields), 1, None),
+            Some(6),
+            "legacy promotion",
+            &[],
+            &[],
+        )
+        .await?;
+        let upgraded = add_promoted_attr_columns(catalog.clone(), &identifier, &[]).await?;
+        assert_eq!(field(&upgraded, "attr_record_env"), Some(&value));
+        let flag = field(&upgraded, "__complete_attr_record_env").unwrap();
+        assert_eq!(flag.field_type, Type::Primitive(PrimitiveType::Boolean));
+        assert!(!flag.required);
+        let table = load_table(&catalog, &identifier).await?;
+        assert_eq!(
+            table.metadata().properties["write.parquet.bloom-filter-enabled.column.attr_record_env"],
+            "true"
         );
         Ok(())
     }
@@ -2381,7 +2478,14 @@ mod tests {
         );
 
         let table = load_table(&catalog, &identifier).await?;
-        assert_eq!(table.metadata().last_column_id, 7);
+        assert_eq!(table.metadata().last_column_id, 9);
+        assert!(field(&schema, "__complete_attr_record_count").is_none());
+        assert!(
+            !table
+                .metadata()
+                .properties
+                .contains_key("write.parquet.bloom-filter-enabled.column.attr_record_count")
+        );
 
         let re_added = add_promoted_attr_columns(
             catalog.clone(),
@@ -2390,7 +2494,7 @@ mod tests {
         )
         .await?;
         let readded = field(&re_added, "attr_record_count").expect("column re-added");
-        assert_eq!(readded.id, 8, "re-added column must get a fresh id");
+        assert_eq!(readded.id, 10, "re-added column must get a fresh id");
         Ok(())
     }
 

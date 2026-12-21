@@ -3814,12 +3814,47 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// [`typed_home_filter_expr`] over `parts`' unpacked homes/promoted/key/
-    /// prefix — the one-line call every OR-rewrite site in [`Self::lower_leaf`]
-    /// and [`Self::ordered`] shares.
-    fn typed_attr_filter_expr(parts: &TypedAttrFilterParts, op: Operator, literal: Expr) -> Expr {
+    /// Add a prunable equality guard when the table tracks completeness.
+    fn typed_attr_filter_expr(
+        &self,
+        parts: &TypedAttrFilterParts,
+        op: Operator,
+        literal: Expr,
+    ) -> Expr {
         let (homes, promoted, key, prefix) = parts;
-        typed_home_filter_expr(homes, promoted, key, prefix, op, literal)
+        // Old manifests can carry first-row-group-only string/boolean
+        // bounds. Keep those comparisons inside coalesce so only the
+        // guarded predicate below can prune on the promoted value.
+        let fallback = if promoted.iter().flatten().any(|name| {
+            name.starts_with("attr_")
+                && matches!(
+                    self.resolver.columns.get(name),
+                    Some(ValueType::String | ValueType::Bool)
+                )
+        }) {
+            datafusion::logical_expr::binary_expr(
+                typed_home_expr(homes, promoted, key, prefix),
+                op,
+                literal.clone(),
+            )
+        } else {
+            typed_home_filter_expr(homes, promoted, key, prefix, op, literal.clone())
+        };
+        // A single home has no lower-priority level that could still match.
+        // On marked rows the copy agrees with the map, including NULL, so
+        // this extra conjunct preserves three-valued logic even under NOT.
+        if prefix.is_empty()
+            && op == Operator::Eq
+            && let [Some(column)] = promoted.as_slice()
+            && let flag = common::attrs::promotion::completeness_column(column)
+            && self.resolver.columns.get(&flag) == Some(&ValueType::Bool)
+        {
+            return ident(flag)
+                .is_null()
+                .or(ident(column).eq(literal))
+                .and(fallback);
+        }
+        fallback
     }
 
     /// Record per-level attribute-promotion demand for a field used in a
@@ -4018,7 +4053,7 @@ impl<'a> Lowering<'a> {
                 if is_body {
                     field_expr.in_list(body_eq_candidates(&string_of(&literal)), false)
                 } else if let Some(parts) = &typed_attr {
-                    Self::typed_attr_filter_expr(
+                    self.typed_attr_filter_expr(
                         parts,
                         Operator::Eq,
                         self.value_lit(&literal, is_json),
@@ -4033,7 +4068,7 @@ impl<'a> Lowering<'a> {
                 if is_body {
                     field_expr.in_list(body_eq_candidates(&string_of(&literal)), true)
                 } else if let Some(parts) = &typed_attr {
-                    Self::typed_attr_filter_expr(
+                    self.typed_attr_filter_expr(
                         parts,
                         Operator::NotEq,
                         self.value_lit(&literal, is_json),
@@ -4230,7 +4265,7 @@ impl<'a> Lowering<'a> {
                 ComparisonOp::Lte => Operator::LtEq,
                 _ => unreachable!(),
             };
-            return Ok(Self::typed_attr_filter_expr(parts, df_op, rhs));
+            return Ok(self.typed_attr_filter_expr(parts, df_op, rhs));
         }
         Ok(match op {
             ComparisonOp::Gt => lhs.gt(rhs),
@@ -9833,7 +9868,7 @@ mod tests {
 
         type Row = (
             &'static str,
-            i64,
+            Option<i64>,
             f64,
             bool,
             Option<&'static str>,
@@ -9842,10 +9877,26 @@ mod tests {
         );
 
         const ROWS: [Row; 4] = [
-            ("apple", 1, 1.0, true, Some("prod"), "us", Some("gold")),
-            ("apple", 2, 2.0, false, Some("stg"), "us", Some("silver")),
-            ("banana", 3, 3.0, true, Some("prod"), "eu", None),
-            ("banana", 4, 4.0, false, None, "eu", Some("bronze")),
+            (
+                "apple",
+                Some(1),
+                1.0,
+                true,
+                Some("prod"),
+                "us",
+                Some("gold"),
+            ),
+            (
+                "apple",
+                Some(2),
+                2.0,
+                false,
+                Some("stg"),
+                "us",
+                Some("silver"),
+            ),
+            ("banana", Some(3), 3.0, true, Some("prod"), "eu", None),
+            ("banana", Some(4), 4.0, false, None, "eu", Some("bronze")),
         ];
 
         fn fixture_types() -> CanonicalTypes {
@@ -9885,9 +9936,12 @@ mod tests {
                 .iter()
                 .map(|&(s, i, d, b, env, _, tier)| {
                     let mut m = serde_json::json!({
-                        "str_field": s, "int_field": i, "double_field": d, "bool_field": b,
+                        "str_field": s, "double_field": d, "bool_field": b,
                     });
                     let obj = m.as_object_mut().unwrap();
+                    if let Some(i) = i {
+                        obj.insert("int_field".to_string(), serde_json::json!(i));
+                    }
                     if let Some(env) = env {
                         obj.insert("env".to_string(), serde_json::json!(env));
                     }
@@ -9944,7 +9998,7 @@ mod tests {
             }
             let columns: Vec<ArrayRef> = vec![
                 arr!(StringArray, |r| Some(r.0)),
-                arr!(Int64Array, |r| Some(r.1)),
+                arr!(Int64Array, |r| r.1),
                 arr!(Float64Array, |r| Some(r.2)),
                 arr!(BooleanArray, |r| Some(r.3)),
                 arr!(StringArray, |r| r.4),
@@ -9980,6 +10034,17 @@ mod tests {
                 }
                 Promotion::Backfilled | Promotion::Unbackfilled => {
                     let (pf, pc) = promoted_fields_and_columns(rows);
+                    for field in &pf {
+                        if field.name().starts_with("attr_") {
+                            fields.push(Field::new(
+                                format!("__complete_{}", field.name()),
+                                DataType::Boolean,
+                                true,
+                            ));
+                            let flag = matches!(promotion, Promotion::Backfilled).then_some(true);
+                            columns.push(Arc::new(BooleanArray::from(vec![flag; rows.len()])));
+                        }
+                    }
                     fields.extend(pf);
                     columns.extend(if matches!(promotion, Promotion::Unbackfilled) {
                         pc.iter()
@@ -10018,6 +10083,183 @@ mod tests {
             let batch1 = typed_batch(&ROWS[0..2], 0, Promotion::Unbackfilled);
             let batch2 = typed_batch(&ROWS[2..4], 2, Promotion::Backfilled);
             multi_batch_table_ctx(batch1.schema(), vec![batch1, batch2])
+        }
+
+        #[tokio::test]
+        async fn sparse_equality_prunes_files_and_row_groups() -> anyhow::Result<()> {
+            for (key, ty, literal, expected) in [
+                (
+                    "env",
+                    CanonicalType::String,
+                    serde_json::json!("prod"),
+                    (4, 3),
+                ),
+                (
+                    "int_field",
+                    CanonicalType::Int64,
+                    serde_json::json!(1),
+                    (3, 2),
+                ),
+            ] {
+                check_sparse_scan(key, ty, literal, expected).await?;
+            }
+            Ok(())
+        }
+
+        async fn check_sparse_scan(
+            key: &str,
+            ty: CanonicalType,
+            literal: serde_json::Value,
+            expected: (usize, usize),
+        ) -> anyhow::Result<()> {
+            use common::iceberg::{evolution, names};
+            use datafusion::datasource::physical_plan::ParquetSource;
+            use datafusion::datasource::source::DataSourceExec;
+            use datafusion::parquet::arrow::ArrowWriter;
+            use datafusion::physical_plan::{ExecutionPlan, metrics::MetricValue};
+            use iceberg_rust::catalog::{create::CreateTableBuilder, tabular::Tabular};
+            use iceberg_rust::spec::{schema::Schema as IceSchema, types::StructType};
+            use object_store::ObjectStoreExt;
+
+            let manager = common::CatalogManager::new_in_memory().await?;
+            let catalog = manager.catalog();
+            let id = names::build_table_identifier("t", "d", "logs");
+            catalog
+                .clone()
+                .create_namespace(&names::build_namespace("t", "d")?, None)
+                .await?;
+            let logs = common::schema::SCHEMA_DEFINITIONS
+                .resolve_log_schema("physical-v4")?
+                .to_iceberg_schema()?;
+            let fields = logs
+                .fields()
+                .iter()
+                .filter(|f| f.name == "timestamp" || f.name.starts_with("log_attributes_"))
+                .cloned()
+                .collect();
+            let base = IceSchema::from_struct_type(StructType::new(fields), 0, None);
+            let create = CreateTableBuilder::default()
+                .with_name("logs")
+                .with_schema(base.clone())
+                .with_location(names::build_table_location("t", "d", "logs"))
+                .create()?;
+            catalog.clone().create_table(id.clone(), create).await?;
+            let evolved = evolution::add_promoted_attr_columns(
+                catalog.clone(),
+                &id,
+                &[(Record, key.into(), ty)],
+            )
+            .await?;
+            let Tabular::Table(mut table) = catalog.clone().load_tabular(&id).await? else {
+                unreachable!()
+            };
+            // Every group has a missing key. The only hit in the mixed
+            // file comes after a group whose bounds exclude the literal.
+            let mut absent = ROWS[3];
+            absent.1 = None;
+            let miss = [ROWS[1], absent];
+            let hit = [ROWS[0], absent];
+            let mut files = Vec::new();
+            for (name, schema, groups) in [
+                ("old", &base, vec![(hit, Promotion::Off)]),
+                (
+                    "partial",
+                    &evolved,
+                    vec![
+                        (hit, Promotion::Unbackfilled),
+                        (miss, Promotion::Backfilled),
+                    ],
+                ),
+                ("miss", &evolved, vec![(miss, Promotion::Backfilled)]),
+                (
+                    "mixed",
+                    &evolved,
+                    vec![(miss, Promotion::Backfilled), (hit, Promotion::Backfilled)],
+                ),
+            ] {
+                let arrow: Arc<Schema> = Arc::new(schema.fields().try_into()?);
+                let mut bytes = vec![];
+                let mut writer = ArrowWriter::try_new(&mut bytes, arrow.clone(), None)?;
+                for (rows, promotion) in groups {
+                    let batch = typed_batch(&rows, 0, promotion);
+                    let arrays = arrow
+                        .fields()
+                        .iter()
+                        .map(|field| {
+                            datafusion::arrow::compute::cast(
+                                batch.column_by_name(field.name()).unwrap(),
+                                field.data_type(),
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    writer.write(&RecordBatch::try_new(arrow.clone(), arrays)?)?;
+                    writer.flush()?;
+                }
+                let metadata = writer.close()?;
+                let path = format!("t/d/logs/data/{name}.parquet");
+                files.push(iceberg_rust::file_format::parquet::parquet_to_datafile(
+                    &path,
+                    bytes.len() as u64,
+                    &metadata,
+                    schema,
+                    &[],
+                    None,
+                    &table.metadata().properties,
+                )?);
+                table.object_store().put(&path.into(), bytes.into()).await?;
+            }
+            table
+                .new_transaction(None)
+                .append_data(files)
+                .commit()
+                .await?;
+            let provider = datafusion_iceberg::DataFusionTable::new(
+                catalog.load_tabular(&id).await?,
+                None,
+                None,
+                None,
+            );
+            let ctx = SessionContext::new();
+            let sp = Arc::new(MemorySchemaProvider::new());
+            sp.register_table("logs".into(), Arc::new(provider))?;
+            let cat = Arc::new(MemoryCatalogProvider::new());
+            cat.register_schema("d", sp)?;
+            ctx.register_catalog("t", cat);
+            let d = doc(where_doc(&format!("log.{key}"), "eq", literal));
+            let plan = plan_typed(&ctx, &d, fixture_types())
+                .await
+                .create_physical_plan()
+                .await?;
+            let result = datafusion::physical_plan::collect(plan.clone(), ctx.task_ctx()).await?;
+            assert_eq!(result.iter().map(RecordBatch::num_rows).sum::<usize>(), 3);
+            fn counts(plan: &Arc<dyn ExecutionPlan>) -> (usize, usize) {
+                if let Some(exec) = plan.downcast_ref::<DataSourceExec>()
+                    && let Some((config, _)) = exec.downcast_to_file_source::<ParquetSource>()
+                {
+                    let files = config.file_groups.iter().map(|g| g.len()).sum();
+                    let pruned = plan
+                        .metrics()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|m| match m.value() {
+                            MetricValue::PruningMetrics {
+                                name,
+                                pruning_metrics,
+                            } if name == "row_groups_pruned_statistics" => {
+                                Some(pruning_metrics.pruned())
+                            }
+                            _ => None,
+                        })
+                        .sum();
+                    return (files, pruned);
+                }
+                plan.children()
+                    .into_iter()
+                    .map(counts)
+                    .fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
+            }
+            assert_eq!(counts(&plan), expected);
+            Ok(())
         }
 
         /// Asserts `d` (identified by `name`) plans to identical schema
