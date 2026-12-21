@@ -3,6 +3,7 @@ audience: operator
 type: how-to
 status: living
 sources:
+  - deploy/kubernetes/signaldb-writer.yaml
   - src/common/src/wal/**
   - src/acceptor/src/cli.rs
   - src/writer/src/cli.rs
@@ -137,43 +138,85 @@ identify individual WALs for commit recovery.
 
 ## Kubernetes Configuration
 
-This example is for a single writer. Stop the old pod before starting its replacement. For multiple replicas, use a StatefulSet with one claim per ordinal.
+The [writer manifest](https://github.com/cedricziel/signaldb/blob/main/deploy/kubernetes/signaldb-writer.yaml) runs
+three writers as a StatefulSet. The headless Service governs pod identity.
+The existing `signaldb-writer` ClusterIP remains available on port 50051.
+Each writer advertises its pod IP to discovery.
 
-```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: signaldb-writer
-spec:
-  template:
-    spec:
-      containers:
-        - name: writer
-          image: signaldb/writer:latest
-          env:
-            - name: WRITER_WAL_DIR
-              value: "/data/wal"
-          volumeMounts:
-            - name: wal-storage
-              mountPath: /data/wal
-      volumes:
-        - name: wal-storage
-          persistentVolumeClaim:
-            claimName: signaldb-writer-wal
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: signaldb-writer-wal
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 10Gi
-  # Configure storage class for performance requirements
-  storageClassName: fast-ssd
+| Storage | Mount | Ownership |
+| --- | --- | --- |
+| `wal-storage-signaldb-writer-0`, `-1`, `-2` | `/data/wal` | One 10 GiB claim per ordinal, retained on scale-down and StatefulSet deletion |
+| `signaldb-tables` | `/data/storage` | One 100 GiB ReadWriteMany claim shared by all writers, queriers and compactors |
+
+Use Kubernetes 1.32 or newer for the explicit retention policy. Choose a CSI
+storage class supporting `ReadWriteOncePod` and file locks for the WAL and
+a class supporting `ReadWriteMany` for tables. Set `storageClassName` separately
+in the claim template and table claim if the default class cannot serve both.
+The image runs as UID and GID 1000. Check that the volume driver honors
+`fsGroup` or provision writable directories for that user.
+
+For a new installation, create the `signaldb-postgres` Secret in the workload
+namespace with key `dsn` containing the PostgreSQL connection URI. The example
+uses it for the database, discovery and Iceberg catalog. Configure the other
+services to use the same backends. Mount the shared table claim at the same
+path on queriers and compactors and set `SIGNALDB_STORAGE_DSN=file:///data/storage`.
+For object storage, use the same object store DSN and credentials across
+services and omit the table claim, volume and mount. Keep the WAL claims.
+Pin the writer image to a tested digest before a production rollout.
+
+### Migrate from the shared-claim Deployment
+
+Do this before applying the new manifest. A Deployment and StatefulSet with
+the same name can coexist and select the same pods.
+
+1. Pause ingestion, drain pending writes where possible and record the actual
+   catalog URIs, table locations and volume bindings. The old example's
+   `SIGNALDB_STORAGE_ADAPTERS_LOCAL_URL` does not set the current storage DSN.
+   Verify where the data lives and preserve any pod-local data before stopping
+   pods. If multiple writers used one WAL, check for overlapping segments or
+   corruption before replay.
+2. Scale the old Deployment to zero and wait for every old writer to exit.
+   Quiesce other table writers, including compactors. Take consistent backups
+   of the catalogs, `signaldb-writer-wal`, `signaldb-writer-data` and any other
+   storage in use. Keep the original PVCs and backups intact. Remove only
+   the stopped Deployment controller.
+3. Preserve the existing catalog connections and table paths. If moving the
+   old table files, provision `signaldb-tables` first and copy the complete
+   tree offline, preserving permissions and relative paths. Verify the copy
+   against the catalog before cutover. Do not edit a bound claim's access mode.
+4. Pre-create `wal-storage-signaldb-writer-0` from the WAL claim template
+   in the same namespace. Restore the complete old WAL root there once,
+   including any `routing.id`, per-stream `writer.id` files and checkpoints.
+   Use an offline copy pod or a volume snapshot restore. Unmount the copy
+   pod before starting the writer. Leave the other ordinals empty so they
+   receive independent identities.
+5. Apply the manifest with `replicas: 1` first. Confirm ordinal zero opens
+   the restored WAL and drains pending entries. Check historical queries
+   against the shared tables. Then apply the three-replica manifest, check
+   the claims and identities below, and resume traffic. Retain the old
+   volumes until recovery is verified. Once new writes arrive, rolling
+   back to the original snapshot alone would lose those writes.
+
+### Verify replacement
+
+Run these checks in the workload namespace. Expect three distinct bound WAL
+volumes and three distinct IDs. Each pod must refer to the claim matching its
+ordinal. All three should also mount `signaldb-tables` in the filesystem example.
+
+```bash
+kubectl rollout status statefulset/signaldb-writer
+for i in 0 1 2; do
+  pod=signaldb-writer-$i
+  claim=$(kubectl get pod "$pod" -o jsonpath='{.spec.volumes[?(@.name=="wal-storage")].persistentVolumeClaim.claimName}')
+  test "$claim" = "wal-storage-$pod" || exit 1
+  kubectl get pvc "$claim"
+  kubectl exec "$pod" -- cat /data/wal/routing.id
+  echo
+done
 ```
+
+Repeat after a normal pod replacement. The replacement must show the same
+claim, bound volume and routing ID for its ordinal, even if its pod IP changed.
 
 ## Storage Requirements
 
