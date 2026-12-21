@@ -9,12 +9,13 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use datafusion::arrow::array::Array;
+use datafusion::functions::core::expr_fn::coalesce;
 use datafusion::functions::regex::expr_fn::regexp_like;
-use datafusion::functions::string::expr_fn::contains;
 use datafusion::logical_expr::{Expr, col, lit, not};
 use datafusion::prelude::{DataFrame, SessionContext};
 use futures::TryStreamExt;
-use promql_parser::parser::{self, Expr as PromExpr};
+use promql_parser::label::{MatchOp, Matcher};
+use promql_parser::parser::{self, Expr as PromExpr, VectorSelector};
 
 use super::error::QuerierError;
 use super::metric_series::labels::{
@@ -30,46 +31,24 @@ const METRIC_TYPES: &[&str] = &["gauge", "sum", "histogram", "exponential_histog
 const LOG_ATTRIBUTES: &str = "attributes";
 const RESOURCE_ATTRIBUTES: &str = "resource_attributes";
 
-/// Label matcher operator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MatchKind {
-    Eq,
-    Neq,
-    Re,
-    Nre,
-}
-
-/// A label matcher on a selector (excluding `__name__`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LabelMatch {
-    name: String,
-    op: MatchKind,
-    value: String,
-}
-
-/// A parsed series selector: the metric name comparison plus label matchers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Selector {
-    metric_name: String,
-    metric_name_op: MatchKind,
-    matchers: Vec<LabelMatch>,
-}
-
-fn match_kind(op: &promql_parser::label::MatchOp) -> MatchKind {
-    use promql_parser::label::MatchOp;
-    match op {
-        MatchOp::Equal => MatchKind::Eq,
-        MatchOp::NotEqual => MatchKind::Neq,
-        MatchOp::Re(_) => MatchKind::Re,
-        MatchOp::NotRe(_) => MatchKind::Nre,
-    }
-}
-
 /// Parse a `series` selector such as `up{job="api"}` or `{__name__=~"up.*"}`.
 /// Dotted OTel metric names are accepted bare, as on the query path.
-fn parse_selector(selector: &str) -> Result<Selector, QuerierError> {
+fn parse_selector(selector: &str) -> Result<VectorSelector, QuerierError> {
     let rewritten = ql_ir::quote_dotted_metric_names(selector);
+    // The expression parser rejects a bare name alongside an explicit
+    // __name__ matcher. Metadata selectors intersect both constraints.
     let expr = parser::parse(&rewritten)
+        .or_else(|err| {
+            if let Some((prefix, rest)) = rewritten.split_once('{')
+                && rest.contains("__name__")
+                && let Ok(PromExpr::VectorSelector(bare)) = parser::parse(prefix.trim())
+                && let Some(name) = bare.name
+                && name == prefix.trim()
+            {
+                return parser::parse(&format!(r#"{{__name__="{name}",{rest}"#));
+            }
+            Err(err)
+        })
         .map_err(|e| QuerierError::InvalidInput(format!("invalid PromQL: {e}")))?;
     let mut expr = &expr;
     while let PromExpr::Paren(p) = expr {
@@ -80,32 +59,7 @@ fn parse_selector(selector: &str) -> Result<Selector, QuerierError> {
             "series selector must be an instant vector selector".to_string(),
         ));
     };
-    // The metric name may be given directly or via a `__name__` matcher; a
-    // matcher other than `=` (regex, negated) is kept as-is.
-    let mut metric_name = vs.name.clone();
-    let mut metric_name_op = MatchKind::Eq;
-    let mut matchers = Vec::new();
-    for m in &vs.matchers.matchers {
-        if m.name == "__name__" {
-            if metric_name.is_none() {
-                metric_name = Some(m.value.clone());
-                metric_name_op = match_kind(&m.op);
-            }
-            continue;
-        }
-        matchers.push(LabelMatch {
-            name: m.name.clone(),
-            op: match_kind(&m.op),
-            value: m.value.clone(),
-        });
-    }
-    let metric_name = metric_name
-        .ok_or_else(|| QuerierError::InvalidInput("selector has no metric name".to_string()))?;
-    Ok(Selector {
-        metric_name,
-        metric_name_op,
-        matchers,
-    })
+    Ok(vs.clone())
 }
 
 /// Answers the Prometheus metadata endpoints from the `metrics` table.
@@ -309,12 +263,10 @@ async fn distinct_labels<T: Ord, I: IntoIterator<Item = T>>(
 }
 
 /// Each selector is a conjunction. Repeated selectors form a union.
-fn apply_filters(df: DataFrame, plans: &[Selector]) -> Result<DataFrame, QuerierError> {
+fn apply_filters(df: DataFrame, plans: &[VectorSelector]) -> Result<DataFrame, QuerierError> {
     if plans.is_empty() {
         return Ok(df);
     }
-    // Materialized `label_<key>` columns present in this metrics table, so
-    // label matchers on them are exact instead of JSON substring.
     let attr_ctx = super::logql::AttrContext {
         materialized: super::logs::materialized_columns_of(&df),
         map_attrs: common::attrs::expr::is_typed_layout(df.schema().as_arrow(), LOG_ATTRIBUTES),
@@ -322,131 +274,66 @@ fn apply_filters(df: DataFrame, plans: &[Selector]) -> Result<DataFrame, Querier
     };
     let mut union = lit(false);
     for plan in plans {
-        let mut predicate = metric_name_expr(plan);
-        for m in &plan.matchers {
-            predicate = predicate.and(matcher_expr(m, &attr_ctx)?);
+        let conjunction = |group: &[Matcher]| {
+            group
+                .iter()
+                .map(|m| matcher_expr(m, &attr_ctx))
+                .reduce(Expr::and)
+                .unwrap_or_else(|| lit(true))
+        };
+        let mut predicate = conjunction(&plan.matchers.matchers);
+        if let Some(name) = &plan.name {
+            predicate = predicate.and(col("metric_name").eq(lit(name.clone())));
+        }
+        if let Some(alternatives) = plan
+            .matchers
+            .or_matchers
+            .iter()
+            .map(|group| conjunction(group))
+            .reduce(Expr::or)
+        {
+            predicate = predicate.and(alternatives);
         }
         union = union.or(predicate);
     }
     df.filter(union).map_err(QuerierError::QueryFailed)
 }
 
-/// Build an exact/negated/regex predicate against a non-nullable column.
-/// `anchored` fully anchors the regex pattern (`^(?:pattern)$`), matching
-/// Prometheus' `__name__` matcher semantics; other labels keep the
-/// pre-existing unanchored (substring) regex behavior.
-fn column_op_expr(column: Expr, op: MatchKind, value: &str, anchored: bool) -> Expr {
-    let pattern = |p: &str| {
-        if anchored {
-            anchor_regex(p)
+/// Resolve the label before matching. An absent label is the empty string
+/// only when neither the point nor the resource supplies a value.
+fn matcher_expr(m: &Matcher, ctx: &super::logql::AttrContext) -> Expr {
+    let attr = |container: &str| {
+        if ctx.map_attrs {
+            common::attrs::expr::compat_attr_expr(ctx.schema.as_deref(), container, &m.name)
         } else {
-            p.to_string()
+            super::ir_planner::json_field_expr(col(container), &m.name)
         }
     };
-    match op {
-        MatchKind::Eq => column.eq(lit(value.to_string())),
-        MatchKind::Neq => column.not_eq(lit(value.to_string())),
-        MatchKind::Re => regexp_like(column, lit(pattern(value)), None),
-        MatchKind::Nre => not(regexp_like(column, lit(pattern(value)), None)),
-    }
-}
-
-/// Anchor a PromQL regex pattern to the whole value, matching Prometheus'
-/// `^(?:pattern)$` matcher semantics.
-fn anchor_regex(pattern: &str) -> String {
-    format!("^(?:{pattern})$")
-}
-
-/// Build the predicate for the `__name__` selector against the `metric_name`
-/// column, anchoring `=~`/`!~` patterns to the whole name per Prometheus
-/// semantics (`{__name__=~"wal"}` does not match `"signaldb.wal.count"`).
-fn metric_name_expr(plan: &Selector) -> Expr {
-    column_op_expr(
-        col("metric_name"),
-        plan.metric_name_op,
-        &plan.metric_name,
-        true,
-    )
-}
-
-/// Lower one label matcher to a filter expression, mapping well-known
-/// labels to columns and others to the attribute JSON.
-fn matcher_expr(m: &LabelMatch, ctx: &super::logql::AttrContext) -> Result<Expr, QuerierError> {
-    let materialized = &ctx.materialized;
-    // A well-known or materialized label matches its dedicated column
-    // exactly (and supports regex); other labels fall back to the JSON
-    // substring match. A materialized column is nullable, so `!=`/`!~` also
-    // keeps rows where the label is absent.
-    let column_match = |column: String| match m.op {
-        MatchKind::Eq => col(&column).eq(lit(m.value.clone())),
-        MatchKind::Neq => col(&column)
-            .clone()
-            .is_null()
-            .or(col(&column).not_eq(lit(m.value.clone()))),
-        MatchKind::Re => regexp_like(col(&column), lit(m.value.clone()), None),
-        MatchKind::Nre => col(&column).clone().is_null().or(not(regexp_like(
-            col(&column),
-            lit(m.value.clone()),
-            None,
-        ))),
+    let value = match column_for_label(&m.name).or_else(|| ctx.materialized.column_for(&m.name)) {
+        Some(column) => coalesce(vec![col(column), lit("")]),
+        None => coalesce(vec![
+            attr(LOG_ATTRIBUTES),
+            attr(RESOURCE_ATTRIBUTES),
+            lit(""),
+        ]),
     };
-    match column_for_label(&m.name) {
-        Some(column) => Ok(column_op_expr(col(column), m.op, &m.value, false)),
-        None if let Some(column) = materialized.column_for(&m.name) => {
-            Ok(column_match(column.to_string()))
-        }
-        // Map-typed attribute tables: per-key extraction, all four
-        // operators, on both attribute columns.
-        None if ctx.map_attrs => {
-            let per = |column: &str| {
-                let e =
-                    common::attrs::expr::compat_attr_expr(ctx.schema.as_deref(), column, &m.name);
-                match m.op {
-                    MatchKind::Eq => e.eq(lit(m.value.clone())),
-                    MatchKind::Neq => e.clone().is_null().or(e.not_eq(lit(m.value.clone()))),
-                    MatchKind::Re => regexp_like(e, lit(m.value.clone()), None),
-                    MatchKind::Nre => {
-                        e.clone()
-                            .is_null()
-                            .or(not(regexp_like(e, lit(m.value.clone()), None)))
-                    }
-                }
-            };
-            Ok(match m.op {
-                MatchKind::Eq | MatchKind::Re => per(LOG_ATTRIBUTES).or(per(RESOURCE_ATTRIBUTES)),
-                MatchKind::Neq | MatchKind::Nre => {
-                    per(LOG_ATTRIBUTES).and(per(RESOURCE_ATTRIBUTES))
-                }
-            })
-        }
-        None => {
-            let fragment = attribute_fragment(&m.name, &m.value);
-            let present = contains(col(LOG_ATTRIBUTES), lit(fragment.clone()))
-                .or(contains(col(RESOURCE_ATTRIBUTES), lit(fragment.clone())));
-            match m.op {
-                MatchKind::Eq => Ok(present),
-                MatchKind::Neq => Ok(not(present)),
-                _ => Err(QuerierError::Unsupported(format!(
-                    "regex matcher on attribute label '{}'",
-                    m.name
-                ))),
-            }
-        }
+    // The parser supplies the whole-string anchors. As on the query path,
+    // a dot also matches a newline.
+    match &m.op {
+        MatchOp::Equal => value.eq(lit(m.value.clone())),
+        MatchOp::NotEqual => value.not_eq(lit(m.value.clone())),
+        MatchOp::Re(re) => regexp_like(value, lit(re.as_str()), Some(lit("s"))),
+        MatchOp::NotRe(re) => not(regexp_like(value, lit(re.as_str()), Some(lit("s")))),
     }
 }
 
 /// Well-known PromQL labels mapped to dedicated columns.
 fn column_for_label(label: &str) -> Option<&'static str> {
     match label {
+        "__name__" => Some("metric_name"),
         "job" | "service" | "service_name" => Some("service_name"),
         _ => None,
     }
-}
-
-fn attribute_fragment(key: &str, value: &str) -> String {
-    let json_key = serde_json::to_string(key).unwrap_or_else(|_| format!("\"{key}\""));
-    let json_value = serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""));
-    format!("{json_key}:{json_value}")
 }
 
 #[cfg(test)]
@@ -461,25 +348,16 @@ mod tests {
         CatalogProvider, MemoryCatalogProvider, MemorySchemaProvider, SchemaProvider,
     };
 
-    fn selector(q: &str) -> Selector {
+    fn selector(q: &str) -> VectorSelector {
         parse_selector(q).unwrap()
     }
 
     #[test]
     fn selector_parses_name_and_label_matchers() {
         let s = selector(r#"reqs{code="200", env!~"dev.*"}"#);
-        assert_eq!(
-            (s.metric_name.as_str(), s.metric_name_op),
-            ("reqs", MatchKind::Eq)
-        );
-        assert_eq!(s.matchers.len(), 2);
-        assert_eq!(s.matchers[1].op, MatchKind::Nre);
-
-        let s = selector(r#"{__name__=~"req.*"}"#);
-        assert_eq!(
-            (s.metric_name.as_str(), s.metric_name_op),
-            ("req.*", MatchKind::Re)
-        );
+        assert_eq!(s.name.as_deref(), Some("reqs"));
+        assert_eq!(s.matchers.matchers.len(), 2);
+        assert!(matches!(s.matchers.matchers[1].op, MatchOp::NotRe(_)));
     }
 
     #[test]
@@ -496,7 +374,7 @@ mod tests {
             "this is ((not promql",
             "sum(reqs)",
             "reqs[5m]",
-            r#"{job="x"}"#,
+            r#"{job=~".*"}"#,
         ] {
             assert!(
                 matches!(parse_selector(q), Err(QuerierError::InvalidInput(_))),
@@ -507,21 +385,13 @@ mod tests {
 
     #[test]
     fn matcher_routes_materialized_label_to_column() {
-        let m = LabelMatch {
-            name: "namespace".to_string(),
-            op: MatchKind::Eq,
-            value: "prod".to_string(),
-        };
-        // No materialized column → attribute-JSON substring match.
-        let ctx = super::super::logql::AttrContext::default();
-        let json = format!("{:?}", matcher_expr(&m, &ctx).unwrap());
-        assert!(json.contains(r#""namespace":"prod""#), "{json}");
+        let m = Matcher::new(MatchOp::Equal, "namespace", "prod");
         // With the column → exact equality on `label_namespace`.
         let ctx = super::super::logql::AttrContext {
             materialized: common::schema::MaterializedLabels::from_names(["label_namespace"]),
             ..Default::default()
         };
-        let rendered = format!("{:?}", matcher_expr(&m, &ctx).unwrap());
+        let rendered = format!("{:?}", matcher_expr(&m, &ctx));
         assert!(rendered.contains("label_namespace"), "{rendered}");
         assert!(!rendered.contains("attributes"), "{rendered}");
     }
@@ -733,6 +603,8 @@ mod tests {
     async fn series_matchers_filter_as_prometheus_does() {
         let service = service_with_data();
         for (query, want) in [
+            (r#"reqs{job=~"ap"}"#, 0),
+            (r#"reqs{job!~"a"}"#, 3),
             (r#"{__name__=~"re"}"#, 0),
             (r#"{__name__=~"req.*"}"#, 3),
             (r#"{__name__!~"reqs", job="web"}"#, 0),
@@ -744,6 +616,88 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(series.len(), want, "{query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn absent_labels_match_as_empty_strings() {
+        let service = service_with_data();
+        for (query, want) in [
+            (r#"reqs{env=""}"#, 3),
+            (r#"reqs{env!=""}"#, 0),
+            (r#"reqs{env=~".*"}"#, 3),
+            (r#"reqs{env!~".*"}"#, 0),
+            (r#"reqs{code=""}"#, 0),
+            (r#"reqs{code=~"20"}"#, 0),
+            (r#"reqs{code=~"2.."}"#, 2),
+        ] {
+            let series = service
+                .get_series(&[query.into()], 0, 1000, "t", "d")
+                .await
+                .unwrap();
+            assert_eq!(series.len(), want, "{query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn selectors_intersect_all_name_constraints() {
+        let service = service_with_data();
+        for (query, want) in [
+            (r#"{__name__="reqs",__name__!="reqs"}"#, 0),
+            (r#"reqs{__name__="other"}"#, 0),
+            (r#"reqs{__name__=~"req.*"}"#, 3),
+            (r#"{job="api"}"#, 2),
+            (r#"{job="api" or job="other"}"#, 2),
+        ] {
+            let series = service
+                .get_series(&[query.into()], 0, 1000, "t", "d")
+                .await
+                .unwrap();
+            assert_eq!(series.len(), want, "{query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn label_metadata_accepts_nameless_selectors() {
+        let service = service_with_data();
+        let selectors = [r#"{code=~"5..",env=""}"#.into()];
+        assert_eq!(
+            service
+                .get_label_values("job", &selectors, 0, 1000, "t", "d")
+                .await
+                .unwrap(),
+            ["api"]
+        );
+        assert!(
+            service
+                .get_labels(&[r#"{job=~"ap"}"#.into()], 0, 1000, "t", "d")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn wire_attributes_match_whole_values_across_both_scopes() {
+        let batch = RecordBatch::try_from_iter([
+            (
+                LOG_ATTRIBUTES,
+                Arc::new(StringArray::from(vec![r#"{"env":"prod"}"#, "{}", "{}"])) as ArrayRef,
+            ),
+            (
+                RESOURCE_ATTRIBUTES,
+                Arc::new(StringArray::from(vec!["{}", r#"{"env":"prod"}"#, "{}"])) as ArrayRef,
+            ),
+        ])
+        .unwrap();
+        let df = SessionContext::new().read_batch(batch).unwrap();
+        for (query, want) in [
+            (r#"{env=~"pro"}"#, 0),
+            (r#"{env=~"pr.*"}"#, 2),
+            (r#"{env!=""}"#, 2),
+        ] {
+            let filtered = apply_filters(df.clone(), &[selector(query)]).unwrap();
+            assert_eq!(filtered.count().await.unwrap(), want, "{query}");
         }
     }
 

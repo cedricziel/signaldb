@@ -4489,6 +4489,10 @@ fn arrow_type_for(vt: &ValueType) -> DataType {
     }
 }
 
+pub(super) fn json_field_expr(document: Expr, key: &str) -> Expr {
+    ScalarUDF::from(ExtractUdf::new()).call(vec![document, lit("json"), lit(key)])
+}
+
 /// A scalar UDF that extracts a field from a log body string, `ir_extract(body,
 /// parser, key) -> Utf8`. `body` accepts any of `Utf8`, `LargeUtf8`, or
 /// `Utf8View` (DataFusion's string-view optimization). `extract` v1 supports

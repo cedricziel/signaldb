@@ -145,11 +145,23 @@ For example, two samples from the same `service_name` with different `code`
 values appear as separate series. Resource labels use the same names as query
 results, such as `resource.zone`. You can still select a service with `job`.
 
+All three endpoints search an inclusive time window. Pass `start` and `end` as
+Unix seconds or RFC3339 timestamps. SignalDB defaults `end` to now and `start` to
+one hour before the resolved `end` to limit the cost of discovery scans. To
+find older series, set `start` explicitly. An invalid timestamp or a `start`
+later than `end` returns HTTP 400 with `errorType` set to `bad_data`.
+
 All three endpoints accept repeated `match[]` parameters. A series matches if it
 satisfies any selector. For example, `match[]=reqs{code="500"}` on
 `/label/service_name/values` lists only services with matching samples in the window.
 `/series` requires at least one selector. Omitting selectors on either label
 endpoint searches all series in the window.
+
+Within a selector, all matchers must hold, including any constraints on
+`__name__`. You can omit the metric name when at least one matcher rejects the
+empty string, as in `{job="api"}`. Regexes match the entire label value, so
+`{job=~"ap"}` excludes `api`. A missing label matches like an empty string.
+For example, `reqs{env=""}` includes series without an `env` label.
 
 First-party discovery does not use these endpoints: `signaldb-cli discover
 attributes --signal metrics [--tag NAME]` / `discover metrics`, and the MCP
