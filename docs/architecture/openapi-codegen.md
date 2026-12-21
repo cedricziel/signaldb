@@ -307,6 +307,12 @@ null`, in `to_schema.rs`) — the panic was in client generation, so
   callers see no signature change, and otherwise strips the `429` body
   (keeping its headers) so the operation's error type stays exactly what it
   was.
+- **An operation with more than one distinct 2xx body type breaks it too**,
+  by the same assertion (`DELETE /ui/session` answers `200` with a body or
+  `204` without one). `homogenize_success_response_bodies` strips the 2xx
+  bodies of such an operation in progenitor's input only, so its Rust SDK
+  method returns `ResponseValue<()>`; the served spec and the TypeScript
+  client keep the typed body.
 - The Tempo (trace), Loki (LogQL), and Prometheus (PromQL) instant/range query
   endpoints are all annotated. Tempo responses are **typed** (`SearchResult`,
   `Trace`, …). The PromQL and LogQL responses, however, are declared with a

@@ -10,8 +10,8 @@ import { evalPage, evalPageMeta, pageStories } from "./evalStories";
 const ComparePage = evalPage(CompareView, "/evals/compare");
 
 const meta = {
-  title: "Pages/Evals/Compare",
   ...evalPageMeta,
+  title: "Pages/Evals/Compare",
 } satisfies Meta<typeof ComparePage>;
 
 export default meta;

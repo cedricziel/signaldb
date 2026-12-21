@@ -16,8 +16,8 @@ const SetsPage = evalPage(EvalSetsView, "/evals/sets", {
 });
 
 const meta = {
-  title: "Pages/Evals/Eval Sets",
   ...evalPageMeta,
+  title: "Pages/Evals/Eval Sets",
 } satisfies Meta<typeof SetsPage>;
 
 export default meta;

@@ -314,3 +314,190 @@ endpoints or from hardcoded configuration.
 - **WHEN** the OpenAPI document is inspected
 - **THEN** the login-configuration probe, SSO start, and callback endpoints
   appear with their schemas, each with an empty security requirement
+
+### Requirement: Operators can force an interactive prompt
+
+`[auth.oidc]` SHALL accept an optional `prompt` list drawn from `login`,
+`consent` and `select_account`, sent space-separated as the `prompt`
+parameter of the authorization request. A `none` or unknown value SHALL fail
+startup with an error naming `prompt`, because the SSO button always starts
+an interactive login. When `prompt` is unset, no `prompt` parameter SHALL be
+sent.
+
+#### Scenario: Configured prompt appears on the authorization URL
+
+- **WHEN** `[auth.oidc]` sets `prompt = ["login", "consent"]`
+- **THEN** the authorization URL carries `prompt=login consent`
+
+#### Scenario: Unset prompt is not sent
+
+- **WHEN** `[auth.oidc]` does not set `prompt`
+- **THEN** the authorization URL carries no `prompt` parameter
+
+#### Scenario: Non-interactive or unknown prompt fails startup
+
+- **WHEN** the instance starts with `prompt = ["none"]` or an unknown prompt
+  value
+- **THEN** startup fails with an error naming `prompt`
+
+### Requirement: Operators can require a recent authentication
+
+`[auth.oidc]` SHALL accept an optional `max_age_secs`, sent as the `max_age`
+parameter of the authorization request. When it is set, the ID token SHALL
+carry an `auth_time` claim no older than `max_age_secs` plus a 30-second
+clock-skew allowance; a token with a missing or older `auth_time` SHALL fail
+validation like any other ID-token check. When it is unset, no `max_age`
+parameter SHALL be sent and `auth_time` SHALL NOT be checked.
+
+#### Scenario: Configured max_age appears on the authorization URL
+
+- **WHEN** `[auth.oidc]` sets `max_age_secs = 300`
+- **THEN** the authorization URL carries `max_age=300`
+
+#### Scenario: Stale or missing auth_time is rejected
+
+- **WHEN** `max_age_secs` is set and the ID token's `auth_time` is older than
+  `max_age_secs` plus the skew allowance, or the token has no `auth_time`
+- **THEN** no session is created and the user returns to the login page with
+  the generic failure message
+
+#### Scenario: Recent auth_time is accepted
+
+- **WHEN** `max_age_secs` is set and the ID token's `auth_time` is within
+  `max_age_secs`
+- **THEN** the login completes and a session is issued
+
+#### Scenario: Unset max_age is neither sent nor checked
+
+- **WHEN** `[auth.oidc]` does not set `max_age_secs`
+- **THEN** the authorization URL carries no `max_age` parameter and an ID
+  token without `auth_time` is accepted
+
+### Requirement: Operators can require an authentication context class
+
+`[auth.oidc]` SHALL accept an optional `acr_values` list, sent
+space-separated as the `acr_values` parameter of the authorization request.
+Because the provider treats that parameter only as a hint, when it is set the
+ID token's `acr` claim SHALL equal one of the listed values; a token with a
+missing or unlisted `acr` SHALL fail validation like any other ID-token
+check. When it is unset, no `acr_values` parameter SHALL be sent and `acr`
+SHALL NOT be checked.
+
+#### Scenario: Configured acr_values appear on the authorization URL
+
+- **WHEN** `[auth.oidc]` sets `acr_values = ["mfa", "phr"]`
+- **THEN** the authorization URL carries `acr_values=mfa phr`
+
+#### Scenario: Unlisted acr is rejected
+
+- **WHEN** `acr_values` is set and the ID token's `acr` is missing or not
+  one of the listed values
+- **THEN** no session is created and the user returns to the login page with
+  the generic failure message
+
+#### Scenario: Listed acr is accepted
+
+- **WHEN** `acr_values` is set and the ID token's `acr` is one of the listed
+  values
+- **THEN** the login completes and a session is issued
+
+#### Scenario: Unset acr_values is neither sent nor checked
+
+- **WHEN** `[auth.oidc]` does not set `acr_values`
+- **THEN** the authorization URL carries no `acr_values` parameter and an ID
+  token without `acr` is accepted
+
+### Requirement: Missing identity claims are read from userinfo
+
+When discovery advertises a `userinfo_endpoint` and the verified ID token
+lacks `email`, `email_verified`, or the configured `[auth.oidc].group_claim`,
+the system SHALL request userinfo with the access token from the token
+response. ID-token claims SHALL take precedence; userinfo SHALL only fill
+claims the ID token lacks, and its `email_verified` SHALL apply only to the
+email it asserts. When the ID token carries all of those claims, the system
+SHALL NOT call userinfo.
+
+#### Scenario: Groups only in userinfo grant the mapped membership
+
+- **WHEN** a mapping rule assigns group `observability-admins` to tenant
+  `acme`, and the provider returns that group from userinfo but not in the ID
+  token
+- **THEN** after login the user holds the mapped membership in `acme`
+
+#### Scenario: Verified email only in userinfo links the existing user
+
+- **WHEN** the ID token carries no email, userinfo asserts a verified email
+  equal to an existing user's email, and no user carries the OIDC subject yet
+- **THEN** the OIDC identity is linked to the existing user
+
+#### Scenario: ID-token claims win
+
+- **WHEN** the ID token and userinfo both assert an email or a group claim
+  with different values
+- **THEN** the identity uses the ID token's values
+
+#### Scenario: Complete ID token skips userinfo
+
+- **WHEN** the ID token carries `email`, `email_verified` and the configured
+  group claim
+- **THEN** the userinfo endpoint is not called
+
+### Requirement: Untrusted or failed userinfo responses
+
+A userinfo response SHALL be accepted only when its `sub` equals the ID
+token's `sub` and, when it is a signed JWT, only when its signature verifies;
+otherwise the login SHALL be refused with the generic failure. If the userinfo
+request fails while the group claim is configured and absent from the ID
+token, the login SHALL be refused and memberships SHALL NOT change. Any other
+userinfo failure SHALL fall back to the ID token's claims.
+
+#### Scenario: Userinfo for a different subject is refused
+
+- **WHEN** the userinfo response names a `sub` other than the ID token's
+- **THEN** login is refused with the generic failure and no identity is
+  linked or created
+
+#### Scenario: Userinfo outage does not revoke mapped memberships
+
+- **WHEN** the group claim is configured and absent from the ID token, and
+  the userinfo request fails
+- **THEN** login is refused with the generic failure and the user's mapped
+  memberships are unchanged
+
+#### Scenario: Userinfo outage without a group need falls back
+
+- **WHEN** no group claim is needed and the userinfo request fails
+- **THEN** login continues with the ID token's claims
+
+### Requirement: An absent group claim leaves mapped memberships unchanged
+
+When group mapping is configured and the group claim is absent from both the
+ID token and userinfo, or userinfo is not available, the system SHALL let the
+login proceed without granting or revoking any mapping-granted membership,
+and SHALL log a warning naming the issuer and the claim. A claim whose value
+is neither a string nor an array of strings SHALL count as absent. A claim
+that is present but empty, or carries no mapped group, SHALL revoke
+mapping-granted memberships as a lost group does.
+
+#### Scenario: Absent group claim leaves memberships unchanged
+
+- **WHEN** a user holds a mapped membership in `globex` and a locally granted
+  membership in `acme`, and signs in with neither the ID token nor userinfo
+  carrying the configured group claim
+- **THEN** the login succeeds, both memberships are unchanged, and a warning
+  names the issuer and the claim
+
+#### Scenario: Malformed group claim counts as absent
+
+- **WHEN** the configured group claim is a JSON object or number rather than
+  a string or an array of strings
+- **THEN** no mapped membership is granted or revoked and a warning is
+  logged
+
+#### Scenario: Empty group claim revokes mapped memberships
+
+- **WHEN** a user holds a mapped membership in `globex` and a locally granted
+  membership in `acme`, and the token carries the group claim as an empty
+  array
+- **THEN** the mapped membership in `globex` is removed and the local
+  membership in `acme` is untouched

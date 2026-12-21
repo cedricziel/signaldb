@@ -10,50 +10,16 @@
 //! other router-forwarding method in this crate, those are tested by calling
 //! the handler directly with a manually-built credential.
 
-use rmcp::{
-    ClientHandler, ServiceExt,
-    model::{
-        ArgumentInfo, CacheScope, ClientInfo, CompleteRequestParams, GetPromptRequestParams,
-        Reference,
-    },
-    service::RunningService,
+mod common;
+
+use common::connect;
+use rmcp::model::{
+    ArgumentInfo, CacheScope, CompleteRequestParams, GetPromptRequestParams, Reference,
 };
-
-use mcp_server::server::McpServer;
-
-#[derive(Clone)]
-struct TestClient;
-
-impl ClientHandler for TestClient {
-    fn get_info(&self) -> ClientInfo {
-        ClientInfo::default()
-    }
-}
-
-/// Serve the handler over an in-memory duplex and connect a client to it. The
-/// router URL is never dialed: nothing here calls a router-backed tool.
-async fn connect() -> RunningService<rmcp::RoleClient, TestClient> {
-    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
-
-    tokio::spawn(async move {
-        let server = McpServer::new(
-            "http://router.invalid".to_string(),
-            std::time::Duration::from_secs(5),
-        );
-        if let Ok(running) = server.serve(server_transport).await {
-            let _ = running.waiting().await;
-        }
-    });
-
-    TestClient
-        .serve(client_transport)
-        .await
-        .expect("client connects to the in-memory server")
-}
 
 #[tokio::test]
 async fn prompts_are_listed_with_cache_hints() {
-    let client = connect().await;
+    let client = common::connect_discover().await;
 
     let result = client
         .list_prompts(None)

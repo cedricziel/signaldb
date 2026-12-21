@@ -22,8 +22,8 @@ const SetPage = evalPage(TriageGolden, "/evals/sets/triage-golden-200", {
 });
 
 const meta = {
-  title: "Pages/Evals/Eval Set",
   ...evalPageMeta,
+  title: "Pages/Evals/Eval Set",
 } satisfies Meta<typeof SetPage>;
 
 export default meta;

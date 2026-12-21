@@ -10,7 +10,6 @@
 // the active span's context for free, no separate wiring needed here.
 
 import { logs } from "@opentelemetry/api";
-import { registerInstrumentations } from "@opentelemetry/instrumentation";
 import { ConsoleInstrumentation } from "@opentelemetry/browser-instrumentation/experimental/console";
 import { ErrorsInstrumentation } from "@opentelemetry/browser-instrumentation/experimental/errors";
 import { NavigationInstrumentation } from "@opentelemetry/browser-instrumentation/experimental/navigation";
@@ -92,37 +91,37 @@ export function initBrowserLogs(): void {
   });
   logs.setGlobalLoggerProvider(provider);
 
-  registerInstrumentations({
-    loggerProvider: provider,
-    instrumentations: [
-      new WebVitalsInstrumentation(),
-      new NavigationTimingInstrumentation(),
-      new ResourceTimingInstrumentation({
-        // Don't report on our own telemetry export requests — they are not
-        // meaningful "resources" and would just add export-triggered export
-        // noise.
-        ignoreUrls: [/\/v1\/traces$/, /\/v1\/logs$/],
-      }),
-      // Complements, not replaces, the span-based Navigation collapse in
-      // navigationSpanProcessor.ts: instrumentation-user-interaction renames
-      // the active click span on any history.pushState/replaceState call
-      // with no way to disable just that behavior, so both signals coexist.
-      // sanitizeUrl redacts credentials/known-sensitive query params before
-      // the URL reaches a log record (the upstream package's documented
-      // `defaultSanitizeUrl` helper is not present in the pinned version).
-      new NavigationInstrumentation({ sanitizeUrl: sanitizeNavigationUrl }),
-      // Replaces installErrorCapture(): same window error/unhandledrejection
-      // listeners, as log-record exception events instead of hand-rolled
-      // browser.error/browser.unhandledrejection spans. Deliberate signal
-      // change — see docs/users/explore-ui.md.
-      new ErrorsInstrumentation(),
-      // Scoped to error/warn only (not the full log/warn/error/info/debug
-      // default): console.log/debug output routinely carries stack dumps,
-      // query results, or accidentally-logged tokens that should not ship to
-      // the backend by default.
-      new ConsoleInstrumentation({ logMethods: ["error", "warn"] }),
-      // Retargets clicks on SVG icons, which the upstream class drops.
-      new SvgAwareUserActionInstrumentation(),
-    ],
-  });
+  const instrumentations = [
+    new WebVitalsInstrumentation(),
+    new NavigationTimingInstrumentation(),
+    new ResourceTimingInstrumentation({
+      // Don't report on our own telemetry export requests — they are not
+      // meaningful "resources" and would just add export-triggered export
+      // noise.
+      ignoreUrls: [/\/v1\/traces$/, /\/v1\/logs$/],
+    }),
+    // Complements, not replaces, the span-based Navigation collapse in
+    // navigationSpanProcessor.ts: instrumentation-user-interaction renames
+    // the active click span on any history.pushState/replaceState call
+    // with no way to disable just that behavior, so both signals coexist.
+    // sanitizeUrl redacts credentials/known-sensitive query params before
+    // the URL reaches a log record (the upstream package's documented
+    // `defaultSanitizeUrl` helper is not present in the pinned version).
+    new NavigationInstrumentation({ sanitizeUrl: sanitizeNavigationUrl }),
+    // Replaces installErrorCapture(): same window error/unhandledrejection
+    // listeners, as log-record exception events instead of hand-rolled
+    // browser.error/browser.unhandledrejection spans. Deliberate signal
+    // change — see docs/users/explore-ui.md.
+    new ErrorsInstrumentation(),
+    // Scoped to error/warn only (not the full log/warn/error/info/debug
+    // default): console.log/debug output routinely carries stack dumps,
+    // query results, or accidentally-logged tokens that should not ship to
+    // the backend by default.
+    new ConsoleInstrumentation({ logMethods: ["error", "warn"] }),
+    // Attribute SVG icon clicks to their containing HTML control.
+    new SvgAwareUserActionInstrumentation(),
+  ];
+  for (const instrumentation of instrumentations) {
+    instrumentation.enable({ loggerProvider: provider });
+  }
 }

@@ -72,21 +72,43 @@ dsn = "sqlite://.data/signaldb.db"
 # allowed_email_domains = ["example.com"]
 #
 # Map IdP groups to tenant memberships, re-applied at every login. group_claim
-# names the ID-token/userinfo claim carrying the user's groups and is REQUIRED
-# for group_mappings to have any effect. Mapped memberships coexist with
-# locally-granted ones (effective role = higher); a lost group revokes only the
-# mapped row; mapping never grants instance-admin; a rule naming a nonexistent
-# tenant is skipped with a warning rather than blocking login.
+# names the claim carrying the user's groups and is REQUIRED for group_mappings
+# to have any effect. It is read from the ID token; when the ID token lacks it
+# (or email/email_verified) and discovery advertises a userinfo_endpoint, the
+# userinfo response fills the gap (ID-token values win). If that userinfo call
+# fails while the group claim is needed, the login is refused rather than
+# revoking mapped memberships. If the claim is absent from both (or is neither
+# a string nor an array of strings), the login proceeds, mapped memberships are
+# left unchanged and a warning is logged; a present but empty claim revokes
+# them. Mapped memberships coexist with locally-granted ones (effective role =
+# higher); a lost group revokes only the mapped row; mapping never grants
+# instance-admin; a rule naming a nonexistent tenant is skipped with a warning
+# rather than blocking login.
 # group_claim = "groups"
 # [[auth.oidc.group_mappings]]
 # group = "observability-admins"
 # tenant = "acme"
 # role = "admin"                      # one of: admin | member | viewer
 #
+# Tighten the authorization request. Each is optional; unset sends nothing.
+# max_age and acr_values are only hints to the IdP, so SignalDB also checks
+# the ID token: a missing or stale auth_time, or a missing or unlisted acr,
+# refuses the login.
+# prompt = ["login"]                  # any of: login | consent | select_account
+# max_age_secs = 900                  # auth_time must be within this (+30s skew)
+# acr_values = ["mfa"]                # the ID token's acr must be one of these
+#
 # Make SSO the only door. Only honoured when a provider is configured above
 # (setting it without one is a startup error, so you can't lock everyone out by
 # typo). Does NOT disable API keys, admin_api_key, or the CLI bootstrap path.
 # disable_password_login = false
+#
+# Sign-out of an SSO session also ends the IdP session (OIDC RP-Initiated
+# Logout), when the provider advertises end_session_endpoint. Register
+# post_logout_redirect_url with the IdP first; it rejects unregistered URLs.
+# Defaults to {[public].api_url}/login (never from request headers).
+# logout_at_provider = false
+# post_logout_redirect_url = "https://signaldb.example.com/login"
 
 # Default per-tenant rate limits and quotas, applied to every tenant without
 # an explicit [auth.tenants.limits] override. Unset fields mean unlimited.

@@ -13,7 +13,8 @@ fn client_exposes_registry_management_builders() {
     let client = Client::new(
         "http://localhost:8080",
         signaldb_sdk::RetryPolicy::default(),
-    );
+    )
+    .expect("build client");
 
     let _list = client.schema_list_registries();
     let _get = client
@@ -37,7 +38,8 @@ fn client_exposes_resolve_and_search_builders() {
     let client = Client::new(
         "http://localhost:8080",
         signaldb_sdk::RetryPolicy::default(),
-    );
+    )
+    .expect("build client");
 
     let _attr = client.schema_resolve_attribute().key("k8s.pod.uid");
     let _attrs = client
@@ -60,7 +62,8 @@ fn registry_document_body_is_a_json_object() {
     let client = Client::new(
         "http://localhost:8080",
         signaldb_sdk::RetryPolicy::default(),
-    );
+    )
+    .expect("build client");
     let document = serde_json::json!({
         "name": "acme",
         "version": "1.0.0",
