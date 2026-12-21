@@ -467,6 +467,13 @@ all following entries.
 
 ### Corrupt or Unreadable Entries
 
+When a file is missing or the operating system reports a read error, the
+acceptor and writer leave the entry pending for retry. Check the volume
+mount, permissions and file descriptor limits. Restore access to the
+original file. If the WAL could not open during startup, reopen it after
+restoring the file. Creating an empty replacement would make every pending
+payload in that file appear truncated.
+
 An entry can become unreadable — a truncated or partial data write, an entry
 whose stored byte range runs past the data file, a `.data` record whose CRC no
 longer matches its payload — or readable but undecodable (bytes that are not a
@@ -491,9 +498,8 @@ the writer (and the acceptor's retry consumer) handle it in three steps:
    `<wal_dir>/dead-letter/<entry_id>.bin` with its raw payload preserved.
    Either way the entries around it keep processing in the same cycle.
 
-A growing dead-letter directory or a spike in these error logs indicates
-corrupt WAL segments; inspect the preserved payloads and, if a whole segment
-is unreadable, remove it so replay stops retrying it.
+Inspect the preserved payloads and the reported failure before taking
+action. Removing a whole segment can discard other pending entries.
 
 ### Entries the Writer Refuses
 

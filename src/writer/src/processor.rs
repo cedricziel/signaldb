@@ -7,7 +7,7 @@ use common::config::WriterConfig;
 use common::iceberg::schemas::TableSchema;
 use common::schema::type_authority::TypeAuthority;
 use common::wal::manager::WalManager;
-use common::wal::{Wal, WalEntry, bytes_to_record_batch};
+use common::wal::{Wal, WalEntry, WalReadError, bytes_to_record_batch};
 use datafusion::arrow::array::RecordBatch;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -169,15 +169,10 @@ fn classify_table_creation_error(e: &anyhow::Error) -> CommitFailureKind {
 /// as duplicated rows on the retry path, never as an error.
 type GroupKey = (usize, String, String, String);
 
-/// Why a WAL entry's payload could not be turned into a batch. The two are
-/// retired differently: an unreadable payload (bounds/CRC failure) is
-/// deterministic and has no bytes worth preserving, so it is retired at once
-/// via [`Wal::dead_letter_unreadable`]; an undecodable one is retried a few
-/// times and then preserved via [`Wal::dead_letter`].
+/// Storage access failures must never consume the poison-entry retry budget.
 #[derive(Debug)]
 enum EntryDecodeError {
-    /// The WAL refused to hand out the bytes (out of bounds, CRC mismatch).
-    Unreadable(anyhow::Error),
+    Read(WalReadError),
     /// The bytes read fine but are not a valid Arrow IPC stream.
     Undecodable(anyhow::Error),
 }
@@ -185,7 +180,7 @@ enum EntryDecodeError {
 impl std::fmt::Display for EntryDecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            EntryDecodeError::Unreadable(e) => write!(f, "unreadable payload: {e}"),
+            EntryDecodeError::Read(e) => e.fmt(f),
             EntryDecodeError::Undecodable(e) => write!(f, "undecodable payload: {e}"),
         }
     }
@@ -745,6 +740,7 @@ impl WalProcessor {
         // `commit_interval` is configured much larger than the tick, gate the
         // floor on entry metadata (`data_size`) before deserializing instead.
         let mut grouped_entries: HashMap<GroupKey, TableBatch> = HashMap::new();
+        let mut blocked = std::collections::HashSet::new();
 
         // A `Flush` marker is a force-commit request scoped to its own
         // tenant/dataset: it carries no data, but force-commits that scope's
@@ -799,6 +795,15 @@ impl WalProcessor {
             // telemetry must not emit logs/spans that get exported and
             // re-ingested as _system telemetry.
             let suppress = common::self_monitoring::is_self_monitoring_tenant(&tenant_id);
+            let key = (
+                Arc::as_ptr(&wal) as usize,
+                tenant_id,
+                dataset_id,
+                table_name,
+            );
+            if blocked.contains(&key) {
+                continue;
+            }
             let batch = match common::self_monitoring::maybe_suppress_self_telemetry(
                 suppress,
                 Self::deserialize_entry_data(&wal, &entry),
@@ -816,12 +821,17 @@ impl WalProcessor {
                             data_offset = entry.data_offset,
                             data_size = entry.data_size,
                             error = %e,
-                            "Failed to deserialize WAL entry"
+                            "Failed to read or decode WAL entry"
                         );
                         match e {
-                            EntryDecodeError::Unreadable(cause) => {
-                                self.record_unreadable_entry(&wal, &entry, &cause.to_string())
-                                    .await;
+                            EntryDecodeError::Read(WalReadError::Corrupt(reason)) => {
+                                self.record_unreadable_entry(&wal, &entry, &reason).await;
+                            }
+                            EntryDecodeError::Read(_) => {
+                                // A new commit replaces the replay marker. Keep it
+                                // intact until this whole group can be checked.
+                                grouped_entries.remove(&key);
+                                blocked.insert(key);
                             }
                             EntryDecodeError::Undecodable(cause) => {
                                 self.record_entry_failure(
@@ -842,18 +852,11 @@ impl WalProcessor {
             };
 
             let trace_ctx = trace_context_from_metadata(&entry.metadata);
-            let group = grouped_entries
-                .entry((
-                    Arc::as_ptr(&wal) as usize,
-                    tenant_id,
-                    dataset_id,
-                    table_name,
-                ))
-                .or_insert_with(|| TableBatch {
-                    wal: wal.clone(),
-                    entries: Vec::new(),
-                    trace_contexts: Vec::new(),
-                });
+            let group = grouped_entries.entry(key).or_insert_with(|| TableBatch {
+                wal: wal.clone(),
+                entries: Vec::new(),
+                trace_contexts: Vec::new(),
+            });
             group.entries.push((entry.id, batch));
             group.trace_contexts.push(trace_ctx);
         }
@@ -1131,7 +1134,11 @@ impl WalProcessor {
             .iter()
             .filter(|o| matches!(o, GroupOutcome::Deferred))
             .count() as u64;
-        let forced_commit_failed = outcomes
+        let forced_commit_failed = blocked.iter().any(|(_, tenant, dataset, _)| {
+            flush_scopes
+                .iter()
+                .any(|scope| scope.matches(tenant, dataset))
+        }) || outcomes
             .iter()
             .any(|o| matches!(o, GroupOutcome::ForcedCommitFailed));
         let transient_sample = outcomes.iter().find_map(|o| match o {
@@ -1695,7 +1702,7 @@ impl WalProcessor {
         let data = wal
             .read_entry_data(entry)
             .await
-            .map_err(EntryDecodeError::Unreadable)?;
+            .map_err(EntryDecodeError::Read)?;
         bytes_to_record_batch(&data).map_err(|e| {
             EntryDecodeError::Undecodable(anyhow::anyhow!(
                 "Failed to deserialize WAL entry data: {e}"
@@ -2371,6 +2378,65 @@ mod tests {
             .join(format!("{}.bin", entry_id.simple()));
         let preserved = tokio::fs::read(&dead_letter_path).await.unwrap();
         assert_eq!(preserved, b"not arrow ipc");
+    }
+
+    #[tokio::test]
+    async fn temporary_read_failure_retries_without_spending_the_poison_budget() {
+        let dir = tempdir().unwrap();
+        let mut config = coalescing_wal_config(dir.path());
+        config.max_segment_size = 1;
+        let wal = Arc::new(Wal::new(config).await.unwrap());
+        let catalog = Arc::new(CatalogManager::new_in_memory().await.unwrap());
+        let mut processor = WalProcessor::new(manager_for(&wal).await, catalog.clone())
+            .with_type_authority(test_type_authority().await);
+        let meta = Some(r#"{"tenant_id":"acme","dataset_id":"production"}"#.to_string());
+        // Force one entry per segment and take only the middle one offline.
+        let mut ids = Vec::new();
+        for n in 1..=3 {
+            ids.push(
+                wal.append(
+                    WalOperation::WriteMetrics,
+                    metrics_wire_bytes(n),
+                    meta.clone(),
+                )
+                .await
+                .unwrap(),
+            );
+        }
+        wal.flush().await.unwrap();
+        let path = dir.path().join("wal-0000000002.data");
+        let offline = path.with_extension("offline");
+        tokio::fs::rename(&path, &offline).await.unwrap();
+        for _ in 0..=MAX_ENTRY_FAILURES {
+            processor.process_pending_entries().await.unwrap();
+        }
+        assert_eq!(
+            wal.get_unprocessed_entries().await.unwrap().len(),
+            ids.len()
+        );
+        assert!(processor.entry_failures.lock().await.is_empty());
+        assert!(
+            processor
+                .force_commit_pending(FlushScope {
+                    tenant_id: "acme".into(),
+                    dataset_id: Some("production".into())
+                })
+                .await
+                .is_err()
+        );
+        tokio::fs::rename(offline, path).await.unwrap();
+        processor.process_pending_entries().await.unwrap();
+        assert!(wal.get_unprocessed_entries().await.unwrap().is_empty());
+        let mut writer = IcebergTableWriter::new(
+            &catalog,
+            "acme".into(),
+            "production".into(),
+            "metrics".into(),
+        )
+        .await
+        .unwrap();
+        let committed = writer.load_committed_marker(wal.writer_id()).await.unwrap();
+        assert!(ids.iter().all(|id| committed.contains(id)));
     }
 
     #[tokio::test]
