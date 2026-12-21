@@ -4514,7 +4514,7 @@
           "logs"
         ],
         "summary": "GET /loki/api/v1/query — instant query.",
-        "description": "For a log selector this returns the most recent lines in the window;\nthe instant `time` (or now) is treated as the window end with a\ndefault one-hour lookback, matching how Grafana renders instant log\npanels.",
+        "description": "Metric queries return one sample per series at `time` (default now).\nLog queries return streams from the preceding hour.",
         "operationId": "logql_query",
         "parameters": [
           {
@@ -4558,7 +4558,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Loki instant-query response (streams or matrix)",
+            "description": "Loki instant-query response (streams or vector)",
             "content": {
               "application/json": {
                 "schema": {}

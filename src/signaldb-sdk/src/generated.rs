@@ -25939,10 +25939,8 @@ impl Client {
     }
     /**GET /loki/api/v1/query — instant query
 
-    For a log selector this returns the most recent lines in the window;
-    the instant `time` (or now) is treated as the window end with a
-    default one-hour lookback, matching how Grafana renders instant log
-    panels.
+    Metric queries return one sample per series at `time` (default now).
+    Log queries return streams from the preceding hour.
 
     Sends a `GET` request to `/loki/api/v1/query`
 

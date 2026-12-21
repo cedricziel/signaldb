@@ -155,6 +155,20 @@ impl Clone for LogsService {
     }
 }
 
+impl MetricQueryParams {
+    fn scan_start(&self, range_ns: u128) -> Result<i64, QuerierError> {
+        if self.step.is_some() {
+            return Ok(self.start);
+        }
+        // time_window takes inclusive bounds. Loki uses (t-range, t].
+        let width = i64::try_from(range_ns)
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| QuerierError::InvalidInput("invalid instant query range".into()))?;
+        Ok(self.end.saturating_sub(width - 1))
+    }
+}
+
 impl LogsService {
     pub fn new(session_context: SessionContext) -> Self {
         Self {
@@ -233,7 +247,7 @@ impl LogsService {
                 params.start,
                 params.end,
                 "log",
-                (tenant_slug, dataset_slug),
+                super::ir_planner::PlanRequest::new(tenant_slug, dataset_slug, 0),
                 |doc| {
                     doc.fields = Some(
                         LOG_FIELD_PAIRS
@@ -290,10 +304,9 @@ impl LogsService {
         start_ns: i64,
         end_ns: i64,
         kind: &str,
-        tenant_dataset: (&str, &str),
+        request: super::ir_planner::PlanRequest<'_>,
         finish: impl FnOnce(&mut common::query_ir::Document),
     ) -> Result<IrOutcome, QuerierError> {
-        let (tenant_slug, dataset_slug) = tenant_dataset;
         let mut doc = match ql_ir::logql_to_ir(query, &start_ns.to_string(), &end_ns.to_string()) {
             Ok(doc) => doc,
             Err(ql_ir::LowerError::Inexpressible(reason)) => {
@@ -312,12 +325,8 @@ impl LogsService {
         };
         finish(&mut doc);
 
-        let planned = super::ir_planner::plan_document(
-            &self.session_context,
-            &doc,
-            super::ir_planner::PlanRequest::new(tenant_slug, dataset_slug, 0),
-        )
-        .await?;
+        let planned =
+            super::ir_planner::plan_document(&self.session_context, &doc, request).await?;
         Ok(match planned {
             Some((df, _window, _correlate_truncated)) => IrOutcome::Planned(Box::new(df)),
             None => IrOutcome::NoTable,
@@ -326,15 +335,15 @@ impl LogsService {
 
     /// Execute a LogQL metric query, returning a matrix: one row per
     /// (time bucket, series) with a `bucket` timestamp, the grouping
-    /// columns, and a `value`. Rows are bucketed by `step` via
-    /// `date_bin` (see [`super::logql_metric`] for the semantics).
+    /// columns, and a `value`. Without a step each series has a single
+    /// bucket at the evaluation time.
     pub async fn query_metric(
         &self,
         params: &MetricQueryParams,
         tenant_slug: &str,
         dataset_slug: &str,
     ) -> Result<Vec<RecordBatch>, QuerierError> {
-        if params.step <= 0 {
+        if params.step.is_some_and(|step| step <= 0) {
             return Err(QuerierError::InvalidInput(
                 "step must be a positive nanosecond interval".to_string(),
             ));
@@ -377,13 +386,7 @@ impl LogsService {
 
         let plan = plan_metric_query(&metric)?;
         if let Some(batches) = self
-            .query_metric_via_ir(
-                &params.query,
-                params,
-                &plan.log_query,
-                tenant_slug,
-                dataset_slug,
-            )
+            .query_metric_via_ir(params, &plan, tenant_slug, dataset_slug)
             .await?
         {
             return Ok(batches);
@@ -397,53 +400,33 @@ impl LogsService {
     /// case. `Ok(None)` is the D5 fallback signal, same as
     /// [`Self::query_logs_via_ir`].
     ///
-    /// Two post-`plan_document` corrections, both projection/naming only
-    /// (never a filter), keep the result schema identical to
-    /// [`Self::execute_plan`]'s:
-    /// - **`step`**: `ql_ir::logql_to_ir` sets the aggregate's bucket width
-    ///   from the LogQL range literal (`[5m]` → `"5m"`), but the Loki API's
-    ///   own `step` parameter is the caller's requested bucket resolution —
-    ///   a *different* value `execute_plan` buckets by
-    ///   (`params.step` is nanoseconds; a bare integer string is accepted
-    ///   as-is, see `query_ir::parse_duration_ns`). Overridden here so both
-    ///   paths bucket identically. (This would be better owned by `ql_ir`
-    ///   itself accepting a step override instead of deriving one it is
-    ///   then told to discard — filed as a follow-up, not done here.)
-    /// - **`value`'s type**: `ir_planner::agg_expr`'s `count` aggregate is
-    ///   `count(lit(1))`, Arrow `Int64`, unless a `rate` divisor promotes it
-    ///   — `execute_plan` always casts to `Float64`
-    ///   (`logs.rs`'s own aggregate assembly), which is also what the
-    ///   router's `batches_to_matrix` requires (`downcast_ref::<Float64Array>`,
-    ///   silently reading `0.0` for any other type). Cast explicitly so a
-    ///   plain `count_over_time`/`min`/`max` doesn't silently zero out. (The
-    ///   same Int64/Float64 inconsistency exists in `ir_planner::agg_expr`
-    ///   for `min`/`max`/`first`/`last` too — a planner-wide invariant gap
-    ///   beyond this method's reach; also a follow-up.)
+    /// Range queries bucket by the requested step. Instant queries use
+    /// the exact range duration in nanoseconds as the lookback at `end`.
+    /// Both paths cast aggregate values (including integer counts) to
+    /// Float64 for the router's matrix decoder.
     async fn query_metric_via_ir(
         &self,
-        query: &str,
         params: &MetricQueryParams,
-        log_query: &LogQuery,
+        plan: &super::logql_metric::MetricPlan,
         tenant_slug: &str,
         dataset_slug: &str,
     ) -> Result<Option<Vec<RecordBatch>>, QuerierError> {
         use common::query_ir::Stage;
 
+        let mut request = super::ir_planner::PlanRequest::new(tenant_slug, dataset_slug, 0);
+        request.logql_instant = params.step.is_none();
+        let (start, step) = match params.step {
+            Some(step) => (params.start, step.to_string()),
+            None => (params.end, plan.range_ns.to_string()),
+        };
         let outcome = self
-            .lower_and_plan_via_ir(
-                query,
-                params.start,
-                params.end,
-                "metric",
-                (tenant_slug, dataset_slug),
-                |doc| {
-                    for stage in &mut doc.pipeline {
-                        if let Stage::Aggregate(agg) = stage {
-                            agg.step = Some(params.step.to_string());
-                        }
+            .lower_and_plan_via_ir(&params.query, start, params.end, "metric", request, |doc| {
+                for stage in &mut doc.pipeline {
+                    if let Stage::Aggregate(agg) = stage {
+                        agg.step = Some(step.clone());
                     }
-                },
-            )
+                }
+            })
             .await?;
         let df = match outcome {
             IrOutcome::Planned(df) => df,
@@ -456,7 +439,7 @@ impl LogsService {
             .with_column("value", cast(col("value"), DataType::Float64))
             .map_err(QuerierError::QueryFailed)?;
         let batches = df.collect().await.map_err(QuerierError::QueryFailed)?;
-        record_attr_demand(log_query, tenant_slug, dataset_slug);
+        record_attr_demand(&plan.log_query, tenant_slug, dataset_slug);
         Ok(Some(batches))
     }
 
@@ -515,23 +498,25 @@ impl LogsService {
         };
 
         let filter = log_query_filter_with_columns(&plan.log_query, &attr_context_of(&df))?;
-        df = time_window(df, params.start, params.end)?;
+        df = time_window(df, params.scan_start(plan.range_ns)?, params.end)?;
         if let Some(filter) = filter {
             df = df.filter(filter).map_err(QuerierError::QueryFailed)?;
         }
 
-        // Bucket timestamps into step-aligned windows.
-        let stride = lit(ScalarValue::IntervalMonthDayNano(Some(
-            IntervalMonthDayNano::new(0, 0, params.step),
-        )));
-        // Align buckets to the unix epoch. Cast the (microsecond) storage
-        // timestamp to nanoseconds so the nanosecond stride/origin agree.
-        let origin = lit(ScalarValue::TimestampNanosecond(Some(0), None));
-        let timestamp_ns = cast(
-            col("timestamp"),
-            DataType::Timestamp(datafusion::arrow::datatypes::TimeUnit::Nanosecond, None),
-        );
-        let bucket = date_bin(stride, timestamp_ns, origin).alias("bucket");
+        let bucket = if let Some(step) = params.step {
+            let stride = lit(ScalarValue::IntervalMonthDayNano(Some(
+                IntervalMonthDayNano::new(0, 0, step),
+            )));
+            let origin = lit(ScalarValue::TimestampNanosecond(Some(0), None));
+            let timestamp_ns = cast(
+                col("timestamp"),
+                DataType::Timestamp(datafusion::arrow::datatypes::TimeUnit::Nanosecond, None),
+            );
+            date_bin(stride, timestamp_ns, origin)
+        } else {
+            lit(ScalarValue::TimestampNanosecond(Some(params.end), None))
+        }
+        .alias("bucket");
 
         let mut group_exprs = vec![bucket];
         group_exprs.extend(range_group_cols.iter().map(|c| ident(c.as_str())));
@@ -1462,15 +1447,17 @@ fn synthesize_vector(
     n: f64,
     start: i64,
     end: i64,
-    step: i64,
+    step: Option<i64>,
 ) -> Result<Vec<RecordBatch>, QuerierError> {
     let mut buckets = Vec::new();
-    if step > 0 {
+    if let Some(step) = step {
         let mut b = start.div_euclid(step) * step;
         while b <= end {
             buckets.push(b);
             b += step;
         }
+    } else {
+        buckets.push(end);
     }
     let values = vec![n; buckets.len()];
 
@@ -2535,7 +2522,46 @@ mod tests {
             query: query.to_string(),
             start: 0,
             end: 1000,
-            step,
+            step: Some(step),
+        }
+    }
+
+    #[tokio::test]
+    async fn instant_metric_aggregates_one_window_across_bucket_boundaries() {
+        // The scalar operation uses the fallback planner. Both planners must
+        // include 200 and 300, and exclude 100, for the window (100, 300].
+        for (query, expected) in [
+            (r#"sum(count_over_time({service_name=~".+"}[200ns]))"#, 2.0),
+            (
+                r#"sum(count_over_time({service_name=~".+"}[200ns])) * 2"#,
+                4.0,
+            ),
+            ("vector(7)", 7.0),
+        ] {
+            let params: MetricQueryParams = serde_json::from_value(serde_json::json!({
+                "query": query, "start": 300, "end": 300
+            }))
+            .unwrap();
+            let batches = service_with_data()
+                .query_metric(&params, "t", "d")
+                .await
+                .unwrap();
+            assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
+            let batch = batches.iter().find(|b| b.num_rows() > 0).unwrap();
+            let bucket = batch
+                .column_by_name("bucket")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<TimestampNanosecondArray>()
+                .unwrap();
+            let value = batch
+                .column_by_name("value")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<datafusion::arrow::array::Float64Array>()
+                .unwrap();
+            assert_eq!(bucket.value(0), 300);
+            assert_eq!(value.value(0), expected, "{query}");
         }
     }
 
@@ -2904,7 +2930,7 @@ mod tests {
                 .to_string(),
             start: 0,
             end: 1000,
-            step: 1000,
+            step: Some(1000),
         };
         let err = service
             .query_metric(&params, "t", "d")

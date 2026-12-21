@@ -67,8 +67,8 @@ pub struct MetricQueryParams {
     pub start: i64,
     /// Inclusive range end, unix epoch nanoseconds.
     pub end: i64,
-    /// Bucket width (query resolution) in nanoseconds.
-    pub step: i64,
+    /// Bucket width in nanoseconds. Absent for a single evaluation at `end`.
+    pub step: Option<i64>,
 }
 
 /// Parameters shared by the Prometheus metadata Flight tickets.

@@ -934,10 +934,8 @@ export const logqlLabels = <ThrowOnError extends boolean = false>(options?: Opti
 /**
  * GET /loki/api/v1/query — instant query.
  *
- * For a log selector this returns the most recent lines in the window;
- * the instant `time` (or now) is treated as the window end with a
- * default one-hour lookback, matching how Grafana renders instant log
- * panels.
+ * Metric queries return one sample per series at `time` (default now).
+ * Log queries return streams from the preceding hour.
  */
 export const logqlQuery = <ThrowOnError extends boolean = false>(options: Options<LogqlQueryData, ThrowOnError>): RequestResult<LogqlQueryResponses, LogqlQueryErrors, ThrowOnError> => (options.client ?? client).get<LogqlQueryResponses, LogqlQueryErrors, ThrowOnError>({
     security: [{
