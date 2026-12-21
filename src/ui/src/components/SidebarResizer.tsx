@@ -13,11 +13,15 @@ const KEY_STEP_LARGE = 64;
 function paneOf(handle: HTMLElement): Element | null {
   const parent = handle.parentElement;
   if (parent?.tagName === "ASIDE") return parent;
-  return handle.nextElementSibling?.querySelector("aside") ?? null;
+  let drawer = handle.nextElementSibling;
+  if (drawer?.classList.contains("mobile-sidebar-backdrop")) {
+    drawer = drawer.nextElementSibling;
+  }
+  return drawer?.querySelector("aside") ?? null;
 }
 
-function drawnStart(panel: PanelWidth, handle: HTMLElement): number {
-  return panel.dragStart(paneOf(handle)?.getBoundingClientRect().width);
+function renderedWidth(handle: HTMLElement) {
+  return paneOf(handle)?.getBoundingClientRect().width;
 }
 
 /**
@@ -34,19 +38,21 @@ export function SidebarResizer({ panel }: { panel: PanelWidth }) {
     pointerId: number;
     startX: number;
     startWidth: number;
-    width: number;
+    startRendered: number | undefined;
+    width: number | null;
   } | null>(null);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    const startWidth = drawnStart(panel, e.currentTarget);
+    const startRendered = renderedWidth(e.currentTarget);
     dragRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
-      startWidth,
-      width: startWidth,
+      startRendered,
+      startWidth: panel.dragStart(startRendered),
+      width: null,
     };
   };
 
@@ -57,17 +63,26 @@ export function SidebarResizer({ panel }: { panel: PanelWidth }) {
     const next = panel.clamp(
       drag.startWidth + (panel.grows === "left" ? -dx : dx),
     );
-    if (next !== drag.width) drag.width = panel.apply(next);
+    if (next !== (drag.width ?? drag.startWidth))
+      drag.width = panel.apply(next);
   };
 
   const endDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (drag?.pointerId !== e.pointerId) return;
     dragRef.current = null;
-    // Persist once, at the end of the drag, not on every move — and not for
-    // a click that moved nothing, which would overwrite a saved width with
-    // the capped one it is drawn at.
-    if (drag.width !== drag.startWidth) panel.set(drag.width);
+    if (drag.width === null) return;
+    // A CSS cap can absorb the entire drag. Undo the temporary override
+    // so the saved width still takes effect when the container grows.
+    if (
+      drag.width === drag.startWidth ||
+      (drag.startRendered &&
+        renderedWidth(e.currentTarget) === drag.startRendered)
+    ) {
+      panel.init();
+    } else {
+      panel.set(drag.width);
+    }
   };
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -75,7 +90,8 @@ export function SidebarResizer({ panel }: { panel: PanelWidth }) {
     e.preventDefault();
     const step = e.shiftKey ? KEY_STEP_LARGE : KEY_STEP;
     const widens = (e.key === "ArrowLeft") === (panel.grows === "left");
-    panel.set(drawnStart(panel, e.currentTarget) + (widens ? step : -step));
+    const start = panel.dragStart(renderedWidth(e.currentTarget));
+    panel.set(start + (widens ? step : -step));
   };
 
   return (
