@@ -442,17 +442,29 @@ pub(crate) async fn resolve_session_user(
     Ok((token, user, session))
 }
 
+/// `DELETE /ui/session`'s body when the identity provider's session must
+/// also be ended.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DeleteSessionResponse {
+    /// OIDC RP-Initiated Logout URL the browser must navigate to, which ends
+    /// the provider session and returns to the post-logout redirect URI.
+    pub end_session_url: String,
+}
+
 /// DELETE /ui/session
 ///
-/// Clears the session cookie (logout).
+/// Revokes the session and clears the session cookie (logout). For an SSO
+/// session whose provider logout is enabled, also returns the provider's
+/// end-session URL.
 #[utoipa::path(
     delete,
     path = "/ui/session",
     operation_id = "delete_session",
     tag = "session",
     security((), ("sessionCookie" = [])),
-    description = "Revokes the session named by the `signaldb_session` cookie, if any, and clears the cookie. Without a valid session cookie this is a no-op that still answers 204.",
+    description = "Revokes the session named by the `signaldb_session` cookie, if any, and clears the cookie. Without a valid session cookie this is a no-op that still answers 204. When the session was created by SSO, `[auth.oidc].logout_at_provider` is on, and the provider advertises an end-session endpoint, the answer is 200 with the URL the browser must navigate to in order to end the provider session.",
     responses(
+        (status = 200, description = "Session revoked and cookie cleared; navigate to `end_session_url` to end the provider session", body = DeleteSessionResponse),
         (status = 204, description = "Session revoked and cookie cleared"),
         (status = 500, description = "Internal error", body = SessionErrorBody),
     )
@@ -472,6 +484,14 @@ pub async fn delete_session(
                     tracing::error!(session_id = %session.id, error = %error, "Session revocation failed");
                     return error_response(500, "Unable to revoke session".to_string());
                 }
+                if let Some(end_session_url) = provider_end_session_url(&state, &session).await {
+                    return (
+                        StatusCode::OK,
+                        [(header::SET_COOKIE, cleared_session_cookie_header())],
+                        Json(DeleteSessionResponse { end_session_url }),
+                    )
+                        .into_response();
+                }
             }
             Ok(None) => {}
             Err(error) => {
@@ -485,6 +505,32 @@ pub async fn delete_session(
         [(header::SET_COOKIE, cleared_session_cookie_header())],
     )
         .into_response()
+}
+
+/// The provider logout URL for a just-revoked SSO session, or `None` when
+/// logout stays local (not an SSO session, the flag is off, the provider is
+/// unavailable or advertises no end-session endpoint).
+async fn provider_end_session_url(
+    state: &RouterAppState,
+    session: &UserSessionRecord,
+) -> Option<String> {
+    if session.auth_method != Some(SessionAuthMethod::Oidc) {
+        return None;
+    }
+    let runtime = state.oidc()?;
+    if !runtime.config.logout_at_provider {
+        return None;
+    }
+    let provider = runtime.provider().await?;
+    // Like the OIDC callback URL, never derived from request headers.
+    let post_logout_redirect_uri = runtime
+        .config
+        .post_logout_redirect_url
+        .clone()
+        .unwrap_or_else(|| format!("{}/login", state.config().public.api_url()));
+    provider
+        .end_session_url(&post_logout_redirect_uri)
+        .map(String::from)
 }
 
 /// A single-sign-on provider offered by the login-configuration probe.

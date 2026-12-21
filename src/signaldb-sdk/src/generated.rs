@@ -868,6 +868,19 @@ pub mod types {
             Default::default()
         }
     }
+    /**`DELETE /ui/session`'s body when the identity provider's session must
+    also be ended.*/
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+    pub struct DeleteSessionResponse {
+        /**OIDC RP-Initiated Logout URL the browser must navigate to, which ends
+        the provider session and returns to the post-logout redirect URI.*/
+        pub end_session_url: ::std::string::String,
+    }
+    impl DeleteSessionResponse {
+        pub fn builder() -> builder::DeleteSessionResponse {
+            Default::default()
+        }
+    }
     /**The demo account's credentials, returned by `login_config` only when
     `[demo].enabled` is true (change: demo-mode) so the login page can offer
     an "Explore the demo" shortcut.*/
@@ -9665,6 +9678,46 @@ pub mod types {
                 Self {
                     dataset: Ok(value.dataset),
                     tables: Ok(value.tables),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct DeleteSessionResponse {
+            end_session_url: ::std::result::Result<::std::string::String, ::std::string::String>,
+        }
+        impl ::std::default::Default for DeleteSessionResponse {
+            fn default() -> Self {
+                Self {
+                    end_session_url: Err("no value supplied for end_session_url".to_string()),
+                }
+            }
+        }
+        impl DeleteSessionResponse {
+            pub fn end_session_url<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.end_session_url = value.try_into().map_err(|e| {
+                    format!("error converting supplied value for end_session_url: {e}")
+                });
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<DeleteSessionResponse> for super::DeleteSessionResponse {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: DeleteSessionResponse,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    end_session_url: value.end_session_url?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::DeleteSessionResponse> for DeleteSessionResponse {
+            fn from(value: super::DeleteSessionResponse) -> Self {
+                Self {
+                    end_session_url: Ok(value.end_session_url),
                 }
             }
         }
@@ -26348,7 +26401,7 @@ impl Client {
     }
     /**DELETE /ui/session
 
-    Revokes the session named by the `signaldb_session` cookie, if any, and clears the cookie. Without a valid session cookie this is a no-op that still answers 204.
+    Revokes the session named by the `signaldb_session` cookie, if any, and clears the cookie. Without a valid session cookie this is a no-op that still answers 204. When the session was created by SSO, `[auth.oidc].logout_at_provider` is on, and the provider advertises an end-session endpoint, the answer is 200 with the URL the browser must navigate to in order to end the provider session.
 
     Sends a `DELETE` request to `/ui/session`
 
@@ -33955,6 +34008,7 @@ pub mod builder {
             client.post(&result, &info).await?;
             let response = result?;
             match response.status().as_u16() {
+                200u16 => Ok(ResponseValue::empty(response)),
                 204u16 => Ok(ResponseValue::empty(response)),
                 500u16 => Err(Error::ErrorResponse(
                     ResponseValue::from_response(response).await?,

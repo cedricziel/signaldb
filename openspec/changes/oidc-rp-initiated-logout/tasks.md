@@ -5,14 +5,14 @@
 
 ## 2. Router
 
-- [ ] 2.1 Failing handler tests (`cargo test -p router`): SSO session + setting + endpoint gives `200` with a correct URL; password session, setting off, and missing endpoint give `204`; every case revokes the session and clears the cookie
-- [ ] 2.2 Add `logout_at_provider` and `post_logout_redirect_url` to `OidcConfig` with validation
-- [ ] 2.3 Read `end_session_endpoint` at discovery, warn once when the setting is on and it is missing, and build the end-session URL in `DELETE /ui/session`
+- [x] 2.1 Failing handler tests (`cargo test -p router`): SSO session + setting + endpoint gives `200` with a correct URL; password session, setting off, and missing endpoint give `204`; every case revokes the session and clears the cookie
+- [x] 2.2 Add `logout_at_provider` and `post_logout_redirect_url` to `OidcConfig` with validation
+- [x] 2.3 Read `end_session_endpoint` at discovery, warn once when the setting is on and it is missing, and build the end-session URL in `DELETE /ui/session`
 
 ## 3. Contract and clients
 
-- [ ] 3.1 Update the utoipa annotations, regenerate `api/signaldb-api.json`, the Rust SDK and the TypeScript client (`cargo xtask generate`)
-- [ ] 3.2 CLI: no change; the CLI does not sign UI sessions out (scoped out)
+- [x] 3.1 Update the utoipa annotations, regenerate `api/signaldb-api.json`, the Rust SDK and the TypeScript client (`cargo xtask generate`)
+- [x] 3.2 CLI: no change; the CLI does not sign UI sessions out (scoped out)
 
 ## 4. UI
 
@@ -21,4 +21,4 @@
 
 ## 5. Docs
 
-- [ ] 5.1 Document the settings and the provider-side registration step (Authentik, Keycloak) in `docs/operations/oidc-sso.md`, `signaldb.dist.toml` and `docs/users/authentication.md`
+- [x] 5.1 Document the settings and the provider-side registration step (Authentik, Keycloak) in `docs/operations/oidc-sso.md`, `signaldb.dist.toml` and `docs/users/authentication.md`

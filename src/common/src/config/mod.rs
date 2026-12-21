@@ -1345,6 +1345,14 @@ pub struct OidcConfig {
     /// Sent as `acr_values`. When non-empty, the ID token's `acr` must be one
     /// of these or the login is refused: the request is only a hint.
     pub acr_values: Vec<String>,
+    /// Ends the IdP session on sign-out of an SSO session via OpenID Connect
+    /// RP-Initiated Logout. Opt-in because providers reject a
+    /// `post_logout_redirect_uri` they have not registered.
+    #[serde(default)]
+    pub logout_at_provider: bool,
+    /// Where the IdP sends the browser after provider logout. Defaults to
+    /// `{[public].api_url}/login`; must be registered with the IdP.
+    pub post_logout_redirect_url: Option<String>,
 }
 
 /// Manual `Debug`: redacts `client_secret` so it can never leak via `{:?}`
@@ -1365,6 +1373,8 @@ impl std::fmt::Debug for OidcConfig {
             .field("prompt", &self.prompt)
             .field("max_age_secs", &self.max_age_secs)
             .field("acr_values", &self.acr_values)
+            .field("logout_at_provider", &self.logout_at_provider)
+            .field("post_logout_redirect_url", &self.post_logout_redirect_url)
             .finish()
     }
 }
@@ -1398,6 +1408,11 @@ impl OidcConfig {
         if let Some(redirect_url) = &self.redirect_url {
             url::Url::parse(redirect_url)
                 .map_err(|e| format!("[auth.oidc].redirect_url is not a valid URL: {e}"))?;
+        }
+        if let Some(url) = &self.post_logout_redirect_url {
+            url::Url::parse(url).map_err(|e| {
+                format!("[auth.oidc].post_logout_redirect_url is not a valid URL: {e}")
+            })?;
         }
         if !self.group_mappings.is_empty() && self.group_claim.is_none() {
             return Err(
@@ -5159,6 +5174,26 @@ mod tests {
         };
         let err = config.validate().unwrap_err();
         assert!(err.contains("redirect_url"), "{err}");
+    }
+
+    #[test]
+    fn oidc_malformed_post_logout_redirect_url_is_a_config_error() {
+        let config = OidcConfig {
+            issuer_url: "https://idp.example.com".to_string(),
+            client_id: "signaldb".to_string(),
+            client_secret: "s3cret".to_string(),
+            logout_at_provider: true,
+            post_logout_redirect_url: Some("not a url".to_string()),
+            ..OidcConfig::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.contains("post_logout_redirect_url"), "{err}");
+
+        let ok = OidcConfig {
+            post_logout_redirect_url: Some("https://signaldb.example.com/login".to_string()),
+            ..config
+        };
+        assert!(ok.validate().is_ok());
     }
 
     #[test]
