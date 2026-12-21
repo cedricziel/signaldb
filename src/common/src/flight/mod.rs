@@ -195,6 +195,7 @@ pub fn parse_correlate_report_trailer(
 }
 
 pub mod trace_context;
+pub mod trace_tag_values;
 pub mod transport;
 
 #[cfg(test)]

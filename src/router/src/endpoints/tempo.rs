@@ -1123,11 +1123,17 @@ async fn tag_values_for(
         tracing::warn!(error = %e, "Rejecting tag values query with invalid time bounds");
         ApiError::bad_request(e)
     })?;
-    let payload = serde_json::json!({ "start": start_ns, "end": end_ns });
-    let ticket = format!(
-        "trace_tag_values:{}:{}:{tag}:{payload}",
-        tenant_ctx.tenant_slug, tenant_ctx.dataset_slug
-    );
+    use common::flight::trace_tag_values::{TraceTagValuesParams, TraceTagValuesTicket};
+    let ticket = TraceTagValuesTicket {
+        tenant: &tenant_ctx.tenant_slug,
+        dataset: &tenant_ctx.dataset_slug,
+        tag: &tag,
+        params: TraceTagValuesParams {
+            start: start_ns,
+            end: end_ns,
+        },
+    }
+    .encode();
     let batches = execute_ticket(&state.0, ticket).await?;
     Ok(string_column(&batches, "value"))
 }

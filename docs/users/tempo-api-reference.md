@@ -118,6 +118,11 @@ request):
 - Values that are too large to be unix seconds (typically milliseconds
   from a client that guessed the wrong unit) are rejected with **400**.
 
+Keep colons in discovered keys. For a span attribute named `http:route`,
+use `/api/search/tag/http:route/values` or
+`/api/v2/search/tag/span.http:route/values`. The key `http.route` is a
+separate attribute.
+
 Names and values are deduplicated and sorted; values are capped at 1000
 per tag. Attribute values come from decoding the whole resource/span attribute
 container (typed homes and residue) and are rendered as strings, so a typed

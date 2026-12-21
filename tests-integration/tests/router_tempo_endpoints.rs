@@ -790,13 +790,22 @@ async fn test_tag_discovery_reflects_custom_attributes() {
                     kind: 1, // Server
                     start_time_unix_nano: 1_000_000_000,
                     end_time_unix_nano: 2_000_000_000,
-                    attributes: vec![KeyValue {
-                        key_strindex: 0,
-                        key: "http.route".to_string(),
-                        value: Some(AnyValue {
-                            value: Some(Value::StringValue("/api/orders".to_string())),
-                        }),
-                    }],
+                    attributes: vec![
+                        KeyValue {
+                            key_strindex: 0,
+                            key: "http.route".to_string(),
+                            value: Some(AnyValue {
+                                value: Some(Value::StringValue("/api/orders".to_string())),
+                            }),
+                        },
+                        KeyValue {
+                            key_strindex: 0,
+                            key: "http:route".to_string(),
+                            value: Some(AnyValue {
+                                value: Some(Value::StringValue("/api/items".to_string())),
+                            }),
+                        },
+                    ],
                     dropped_attributes_count: 0,
                     events: vec![],
                     dropped_events_count: 0,
@@ -853,11 +862,6 @@ async fn test_tag_discovery_reflects_custom_attributes() {
         "v1 tags must include the resource attribute, got {:?}",
         tags.tag_names
     );
-    assert!(
-        tags.tag_names.contains(&"http.route".to_string()),
-        "v1 tags must include the span attribute, got {:?}",
-        tags.tag_names
-    );
 
     // v2 places them under their respective scopes.
     let response = app
@@ -904,44 +908,43 @@ async fn test_tag_discovery_reflects_custom_attributes() {
         .iter()
         .find(|s| s.scope == "span")
         .expect("a span scope entry");
-    assert!(
-        span_scope.tags.contains(&"http.route".to_string()),
-        "v2 span scope must include the span attribute, got {:?}",
-        span_scope.tags
-    );
 
-    // Values: v1 for the unscoped name, v2 for the scoped name.
-    let response = app
-        .clone()
-        .oneshot(get(
-            "/api/search/tag/http.route/values?start=0&end=4102444800".to_string(),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let values: tempo_api::TagValuesResponse =
-        serde_json::from_slice(&body).expect("valid tag values response");
-    assert_eq!(values.tag_values, vec!["/api/orders".to_string()]);
+    for (key, expected) in [("http.route", "/api/orders"), ("http:route", "/api/items")] {
+        assert!(tags.tag_names.iter().any(|name| name == key));
+        assert!(span_scope.tags.iter().any(|name| name == key));
+        // Values: v1 for the unscoped name, v2 for the scoped name.
+        let response = app
+            .clone()
+            .oneshot(get(format!(
+                "/api/search/tag/{key}/values?start=0&end=4102444800"
+            )))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let values: tempo_api::TagValuesResponse =
+            serde_json::from_slice(&body).expect("valid tag values response");
+        assert_eq!(values.tag_values, vec![expected.to_string()]);
 
-    let response = app
-        .clone()
-        .oneshot(get(
-            "/api/v2/search/tag/span.http.route/values?start=0&end=4102444800".to_string(),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let scoped_values: tempo_api::v2::TagValuesResponse =
-        serde_json::from_slice(&body).expect("valid v2 tag values response");
-    assert_eq!(scoped_values.tag_values.len(), 1);
-    assert_eq!(scoped_values.tag_values[0].tag, "span.http.route");
-    assert_eq!(scoped_values.tag_values[0].value, "/api/orders");
+        let response = app
+            .clone()
+            .oneshot(get(format!(
+                "/api/v2/search/tag/span.{key}/values?start=0&end=4102444800"
+            )))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let scoped_values: tempo_api::v2::TagValuesResponse =
+            serde_json::from_slice(&body).expect("valid v2 tag values response");
+        assert_eq!(scoped_values.tag_values.len(), 1);
+        assert_eq!(scoped_values.tag_values[0].tag, format!("span.{key}"));
+        assert_eq!(scoped_values.tag_values[0].value, expected);
+    }
 
     // An unknown/unobserved attribute is an empty list, never an error.
     let response = app

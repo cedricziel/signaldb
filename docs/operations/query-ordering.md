@@ -19,6 +19,11 @@ This page is for operators: what changes when you upgrade, how to tell whether
 it is working, and how to turn it off. For the design, see
 [Storage Layout](../architecture/storage-layout.md#declared-sort-order).
 
+Tempo tag discovery sorts distinct names and values independently of
+file order. Use the same time window for discovery and value lookups,
+and preserve the [exact attribute key](../users/tempo-api-reference.md#tag-discovery-time-window),
+including colons.
+
 ## What changes when you upgrade
 
 **Nothing you have to do.** But something does change in how queries execute,
