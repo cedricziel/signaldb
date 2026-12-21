@@ -27,6 +27,8 @@ use common::auth::TenantContextExtractor;
 use common::catalog::{AttributeStatsRecord, Catalog};
 use common::query_ir::ResultEnvelope;
 use datafusion::arrow::array::{Array, Float64Array, RecordBatch, StringArray};
+use datafusion::arrow::compute::kernels::cast_utils::parse_decimal;
+use datafusion::arrow::datatypes::Decimal128Type;
 use prometheus_api::{
     InstantVector, LabelStat, LabelStatsResponse, LabelsResponse, QueryResponse, QueryResult,
     RangeVector, Sample, SeriesResponse,
@@ -519,8 +521,9 @@ fn step_param(value: Option<&str>) -> Result<Option<i64>, ApiError> {
 /// Parse a Prometheus timestamp (unix seconds float, or RFC3339) → ns.
 fn parse_timestamp_ns(value: Option<&str>) -> Option<i64> {
     let value = value.map(str::trim).filter(|s| !s.is_empty())?;
-    if let Ok(seconds) = value.parse::<f64>() {
-        return Some((seconds * 1_000_000_000.0) as i64);
+    // A scale of nine gives nanoseconds without rounding Unix seconds through f64.
+    if let Ok(nanos) = parse_decimal::<Decimal128Type>(value, 19, 9) {
+        return i64::try_from(nanos).ok();
     }
     chrono::DateTime::parse_from_rfc3339(value)
         .ok()
@@ -579,15 +582,15 @@ mod tests {
     }
 
     #[test]
-    fn metadata_accepts_equal_bounds() {
+    fn metadata_accepts_equal_bounds_across_timestamp_formats() {
         let params = MetadataParams {
-            start: Some("1.5".into()),
-            end: Some("1.5".into()),
+            start: Some("2023-11-14T22:13:20.001Z".into()),
+            end: Some("1700000000.001".into()),
             ..Default::default()
         };
         let payload = metadata_payload(&params).unwrap();
-        assert_eq!(payload["start"], 1_500_000_000);
-        assert_eq!(payload["end"], 1_500_000_000);
+        assert_eq!(payload["start"], 1_700_000_000_001_000_000_i64);
+        assert_eq!(payload["end"], 1_700_000_000_001_000_000_i64);
     }
 
     #[test]
@@ -968,7 +971,12 @@ mod tests {
     #[tokio::test]
     async fn invalid_metadata_windows_are_bad_data_before_any_querier() {
         for endpoint in ["labels", "label/job/values", "series"] {
-            for window in ["start=garbage", "end=garbage", "start=2&end=1"] {
+            for window in [
+                "start=garbage",
+                "end=garbage",
+                "start=2&end=1",
+                "start=1700000000.001000001&end=1700000000.001",
+            ] {
                 let uri = format!("/prometheus/api/v1/{endpoint}?match[]=up&{window}");
                 let (status, body) = get_status(&uri).await;
                 assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
