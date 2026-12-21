@@ -1326,6 +1326,7 @@ async fn plan_operand(
         match_limits,
         attribute_type_request,
         page,
+        logql_instant,
     } = request;
     reject_pseudo_source(doc)?;
     // Before the missing-table shortcut below skips `validate`.
@@ -1419,7 +1420,9 @@ async fn plan_operand(
             Stage::Aggregate(agg) if let Some(a) = range_agg(agg) => {
                 lookback = lookback.max(range_step_window(agg, a, &window)?.1);
             }
-            Stage::Aggregate(agg) if let Some(step) = instant_grid_step(agg, &source) => {
+            Stage::Aggregate(agg)
+                if let Some(step) = instant_grid_step(agg, &source, logql_instant) =>
+            {
                 lookback = lookback.max(parse_step(step)?);
             }
             _ => {}
@@ -1500,7 +1503,7 @@ async fn plan_operand(
             Stage::Aggregate(agg) if let Some(a) = range_agg(agg) => {
                 lowering.lower_rate_aggregate(df, agg, a, &window)?
             }
-            Stage::Aggregate(agg) if instant_grid_step(agg, &source).is_some() => {
+            Stage::Aggregate(agg) if instant_grid_step(agg, &source, logql_instant).is_some() => {
                 lowering.lower_aggregate(df, agg, Some(&window))?
             }
             // Needs its own scan of the target table (the parent span side
@@ -1761,10 +1764,16 @@ fn range_agg(agg: &Aggregate) -> Option<&common::query_ir::Agg> {
     }
 }
 
-/// A stepped aggregate over metrics buckets on the evaluation-instant grid
-/// (D11); other sources keep epoch-aligned `date_bin` buckets.
-fn instant_grid_step<'a>(agg: &'a Aggregate, source: &SourcePlan) -> Option<&'a str> {
-    agg.step.as_deref().filter(|_| source.name == "metrics")
+/// Metrics and instant LogQL use the evaluation grid. Range LogQL retains
+/// epoch-aligned `date_bin` buckets.
+fn instant_grid_step<'a>(
+    agg: &'a Aggregate,
+    source: &SourcePlan,
+    logql_instant: bool,
+) -> Option<&'a str> {
+    agg.step
+        .as_deref()
+        .filter(|_| source.name == "metrics" || logql_instant)
 }
 
 fn parse_step(step: &str) -> Result<i64, QuerierError> {
@@ -2374,6 +2383,8 @@ pub(crate) struct PlanRequest<'a> {
     pub tenant_slug: &'a str,
     pub dataset_slug: &'a str,
     pub now_ns: i64,
+    /// Evaluate LogQL range aggregations on the single instant in the request.
+    pub logql_instant: bool,
     pub correlate_max_rows: usize,
     pub correlate_max_source_rows: usize,
     pub match_limits: MatchLimits,
@@ -2389,6 +2400,7 @@ impl<'a> PlanRequest<'a> {
             tenant_slug,
             dataset_slug,
             now_ns,
+            logql_instant: false,
             correlate_max_rows: DEFAULT_CORRELATE_MAX_ROWS,
             correlate_max_source_rows: DEFAULT_CORRELATE_MAX_SOURCE_ROWS,
             match_limits: MatchLimits::default(),

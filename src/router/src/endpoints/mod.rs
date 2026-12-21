@@ -25,6 +25,8 @@ pub mod source_context;
 pub mod tempo;
 pub mod tenant;
 pub mod tenants;
+#[cfg(test)]
+mod test_querier;
 
 /// Current time as unix-epoch nanoseconds.
 pub(crate) fn now_ns() -> i64 {

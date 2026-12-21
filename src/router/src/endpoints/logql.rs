@@ -127,10 +127,8 @@ fn validate_direction(direction: &str) -> Result<(), ApiError> {
 
 /// GET /loki/api/v1/query — instant query.
 ///
-/// For a log selector this returns the most recent lines in the window;
-/// the instant `time` (or now) is treated as the window end with a
-/// default one-hour lookback, matching how Grafana renders instant log
-/// panels.
+/// Metric queries return one sample per series at `time` (default now).
+/// Log queries return streams from the preceding hour.
 #[utoipa::path(
     get,
     path = "/loki/api/v1/query",
@@ -144,7 +142,7 @@ fn validate_direction(direction: &str) -> Result<(), ApiError> {
         ("direction" = Option<String>, Query, description = "`forward` or `backward`"),
     ),
     responses(
-        (status = 200, description = "Loki instant-query response (streams or matrix)", body = serde_json::Value),
+        (status = 200, description = "Loki instant-query response (streams or vector)", body = serde_json::Value),
         (status = 429, response = crate::endpoints::api_error::RateLimited),
     )
 )]
@@ -164,6 +162,21 @@ pub async fn query(
     validate_direction(&params.direction)?;
 
     let end = parse_timestamp_ns(params.time.as_deref()).unwrap_or_else(super::now_ns);
+    if is_metric_query(&logql) {
+        let series = run_metric_query(&state, &tenant_ctx, &logql, end, end, None).await?;
+        let vector = series
+            .into_iter()
+            .filter_map(|mut series| {
+                Some(loki_api::InstantValue {
+                    metric: series.metric,
+                    value: series.values.pop()?,
+                })
+            })
+            .collect();
+        return Ok(axum::Json(QueryResponse::success(QueryResult::Vector(
+            vector,
+        ))));
+    }
     let start = end - HOUR_NS;
     let streams = run_log_query(
         &state,
@@ -222,7 +235,7 @@ pub async fn query_range(
     if is_metric_query(&logql) {
         let step =
             parse_step_ns(params.step.as_deref()).unwrap_or_else(|| default_step_ns(start, end));
-        let matrix = run_metric_query(&state, &tenant_ctx, &logql, start, end, step).await?;
+        let matrix = run_metric_query(&state, &tenant_ctx, &logql, start, end, Some(step)).await?;
         return Ok(axum::Json(QueryResponse::success(QueryResult::Matrix(
             matrix,
         ))));
@@ -458,14 +471,14 @@ fn is_metric_query(logql: &str) -> bool {
 }
 
 /// Build and execute a `query_metric` ticket, converting the result into a
-/// Loki matrix.
+/// Loki matrix. Without a step the querier evaluates one sample at `end`.
 async fn run_metric_query(
     state: &RouterAppState,
     tenant_ctx: &TenantContextExtractor,
     logql: &str,
     start: i64,
     end: i64,
-    step: i64,
+    step: Option<i64>,
 ) -> Result<Vec<loki_api::MetricSeries>, ApiError> {
     let payload = serde_json::json!({
         "query": logql,
@@ -1247,6 +1260,45 @@ mod tests {
                 ],
             )
             .unwrap()
+        }
+
+        #[tokio::test]
+        async fn instant_query_returns_vector_for_metrics_and_streams_for_logs() {
+            use crate::endpoints::test_querier::{Reply, send};
+            let (status, body) = send(
+                "/loki/api/v1/query?query=count_over_time(%7Bapp%3D%22x%22%7D%5B5m%5D)&time=1",
+                Some(Reply::ForTicket(|ticket| {
+                    let payload = ticket.strip_prefix("query_metric:acme:default:").unwrap();
+                    let params: serde_json::Value = serde_json::from_str(payload).unwrap();
+                    assert_eq!(params["end"], 1_000_000_000);
+                    assert!(params["step"].is_null());
+                    let batch = matrix_batch();
+                    vec![batch.slice(0, 1), batch.slice(2, 1)]
+                })),
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert_eq!(
+                body["data"],
+                serde_json::json!({
+                    "resultType": "vector",
+                    "result": [
+                        {"metric":{"service_name":"api","level":"error"}, "value":[1,"2"]},
+                        {"metric":{"service_name":"web","level":"info"}, "value":[1,"1.5"]}
+                    ]
+                })
+            );
+            let (status, body) = send(
+                "/loki/api/v1/query?query=%7Bapp%3D%22x%22%7D&time=2",
+                Some(Reply::ForTicket(|ticket| {
+                    assert!(ticket.starts_with("query_logs:acme:default:"));
+                    vec![log_batch()]
+                })),
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert_eq!(body["data"]["resultType"], "streams");
+            assert!(!body["data"]["result"].as_array().unwrap().is_empty());
         }
 
         #[test]

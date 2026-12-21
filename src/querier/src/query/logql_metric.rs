@@ -8,7 +8,8 @@
 //!
 //! ## Scope and approximation
 //!
-//! Range aggregations are evaluated over **fixed, step-aligned buckets**
+//! Instant queries evaluate the range once at the requested time.
+//! Range queries use **fixed, step-aligned buckets**
 //! (`date_bin(step, timestamp)`), not Loki's sliding `[range]` window —
 //! exact when the caller's step equals the range (Grafana's default for
 //! `count_over_time` panels), an approximation otherwise. The common
@@ -180,8 +181,7 @@ pub struct MetricPlan {
     pub sort: Option<SortSpec>,
     /// A `label_replace` label rewrite to apply to the finished matrix.
     pub label_replace: Option<LabelReplaceSpec>,
-    /// The `[range]` window in nanoseconds (informational; bucketing uses
-    /// the caller's step).
+    /// The `[range]` lookback in nanoseconds for instant evaluation.
     pub range_ns: u128,
 }
 

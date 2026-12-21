@@ -36,7 +36,7 @@ APIs (see [Authentication](authentication.md)):
 | Endpoint                               | Status                                                                                                                                    |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /loki/api/v1/query_range`         | Range query. Returns a **streams** result for log queries, a **matrix** for metric queries                                                |
-| `GET /loki/api/v1/query`               | Instant query. Returns the most recent lines over a one-hour window ending at `time` (log queries only)                                   |
+| `GET /loki/api/v1/query`               | Instant query. Returns **streams** for the hour ending at `time` or a **vector** for metric queries                                       |
 | `GET /loki/api/v1/labels`              | Label names available in the window                                                                                                       |
 | `GET /loki/api/v1/label/{name}/values` | Distinct values of one label                                                                                                              |
 | `GET /loki/api/v1/series`              | Series (label sets) matching a selector                                                                                                   |
@@ -50,7 +50,7 @@ attributes --signal logs [--tag NAME]` and the MCP `discover_attributes`
 
 Common query parameters: `query` (the LogQL string), `start`/`end`
 (unix nanoseconds, unix seconds, or RFC3339), `limit`, `direction`
-(`forward`/`backward`), and `step` (metric queries; Go duration like
+(`forward`/`backward`), and `step` (range metric queries; Go duration like
 `30s` or a number of seconds).
 
 ## Labels and how they map to storage
@@ -188,8 +188,14 @@ tables support only `=`/`!=` on non-materialized attributes.
 
 ## Metric queries
 
-Metric queries aggregate log streams into a numeric matrix and are
-evaluated through `query_range`. Supported forms:
+Use `/loki/api/v1/query` for one sample per series at `time` (default now).
+For example, `count_over_time({service_name="api"}[5m])` at 12:03 counts
+entries after 11:58 through 12:03 inclusive. The response has
+`resultType: "vector"`. Each series has a `metric` label set and a single
+`value` pair such as `[1700000000, "42"]`. No `step` is needed.
+
+Use `/loki/api/v1/query_range` for a matrix of samples across a time range.
+Both endpoints support the following forms.
 
 ```logql
 count_over_time({service_name="api"}[5m])
@@ -254,10 +260,10 @@ sum by (level) (rate({service_name="api"}[5m]))
   with `foo` absent/empty rather than an error, whether `foo` is a column
   we happen to store or an attribute we don't.
 
-### Time bucketing — the key approximation
+### Range query time bucketing
 
 Loki evaluates a range aggregation over a _sliding_ `[range]` window at
-each step. SignalDB instead buckets into **fixed, step-aligned windows**
+each step. SignalDB range queries use **fixed, step-aligned windows**
 with `date_bin(step, timestamp)`. This is **exact when `step` equals the
 range** (Grafana's default for `count_over_time` panels) and an
 approximation otherwise. Set the panel step equal to the range window for

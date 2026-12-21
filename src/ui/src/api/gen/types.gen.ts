@@ -7423,7 +7423,7 @@ export type LogqlQueryError = LogqlQueryErrors[keyof LogqlQueryErrors];
 
 export type LogqlQueryResponses = {
     /**
-     * Loki instant-query response (streams or matrix)
+     * Loki instant-query response (streams or vector)
      */
     200: unknown;
 };
