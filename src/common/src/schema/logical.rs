@@ -475,7 +475,7 @@ impl LogicalSchema {
     /// `logical_schema_version` in `schemas.toml` together whenever
     /// `core()`'s field set changes; `tests::FIELD_SET_FINGERPRINT` fails
     /// until you do.
-    pub const VERSION: &'static str = "otel-2026-10";
+    pub const VERSION: &'static str = "otel-2026-11";
 }
 
 #[cfg(test)]
@@ -756,7 +756,7 @@ mod tests {
     }
 
     const FIELD_SET_FINGERPRINT: &str =
-        "d0553a79f01a2be14888ad04899f083f3cf368af992f2f129b2b00bfcfddef16";
+        "d5dcba4642bad74e07513e2c0b8bc31a3b96c8ed3ce890caf6032f8d79b7220f";
 
     fn fingerprint() -> String {
         use sha2::{Digest, Sha256};
