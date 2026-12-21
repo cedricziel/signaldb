@@ -172,11 +172,14 @@ describe("whoami", () => {
 
 describe("loginConfig / currentSession", () => {
   it("loginConfig() returns the probe response", async () => {
-    mockFetchOnce({ password_enabled: true, oidc: null });
-    await expect(loginConfig()).resolves.toEqual({
+    const body = {
       password_enabled: true,
       oidc: null,
-    });
+      oidc_providers: [],
+      demo: null,
+    };
+    mockFetchOnce(body);
+    await expect(loginConfig()).resolves.toEqual(body);
   });
 
   it("loginConfig() throws ApiError(404) on an older router", async () => {

@@ -9,6 +9,17 @@ import { DarkScope } from "../../stories/DarkScope";
 import { pageFrame } from "../../stories/PageFrame";
 import { LoginRoute } from "./LoginRoute";
 
+const okta = {
+  id: "okta",
+  name: "Okta",
+  start_url: "/ui/session/oidc/okta/start",
+};
+const google = {
+  id: "google",
+  name: "Google",
+  start_url: "/ui/session/oidc/google/start",
+};
+
 function routesFor(config: LoginConfigResponse): JsonRoute[] {
   return [
     // "/ui/session" is a substring of "/ui/session/config" — anchor the
@@ -47,7 +58,14 @@ type Story = StoryObj<typeof meta>;
 
 export const PasswordOnly: Story = {
   render: () => (
-    <LoginPage config={{ demo: null, oidc: null, password_enabled: true }} />
+    <LoginPage
+      config={{
+        demo: null,
+        oidc: null,
+        oidc_providers: [],
+        password_enabled: true,
+      }}
+    />
   ),
 };
 
@@ -55,7 +73,12 @@ export const Dark: Story = {
   render: () => (
     <DarkScope>
       <LoginPage
-        config={{ demo: null, oidc: { name: "Okta" }, password_enabled: true }}
+        config={{
+          demo: null,
+          oidc: okta,
+          oidc_providers: [okta],
+          password_enabled: true,
+        }}
       />
     </DarkScope>
   ),
@@ -66,7 +89,21 @@ export const SsoAndPassword: Story = {
     <LoginPage
       config={{
         demo: null,
-        oidc: { name: "Okta" },
+        oidc: okta,
+        oidc_providers: [okta],
+        password_enabled: true,
+      }}
+    />
+  ),
+};
+
+export const MultipleSsoProviders: Story = {
+  render: () => (
+    <LoginPage
+      config={{
+        demo: null,
+        oidc: okta,
+        oidc_providers: [okta, google],
         password_enabled: true,
       }}
     />
@@ -79,6 +116,7 @@ export const DemoEnabled: Story = {
       config={{
         demo: { username: "demo@example.com", password: "demo" },
         oidc: null,
+        oidc_providers: [],
         password_enabled: true,
       }}
     />

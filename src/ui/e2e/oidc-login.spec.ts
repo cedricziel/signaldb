@@ -28,6 +28,12 @@ async function json(route: import("@playwright/test").Route, body: unknown) {
   });
 }
 
+const SSO_PROVIDER = {
+  id: "default",
+  name: SSO_NAME,
+  start_url: "/ui/session/oidc/default/start",
+};
+
 async function mockLoginConfig(
   page: import("@playwright/test").Page,
   passwordEnabled: boolean,
@@ -35,7 +41,8 @@ async function mockLoginConfig(
   await page.route("**/ui/session/config", (route) =>
     json(route, {
       password_enabled: passwordEnabled,
-      oidc: { name: SSO_NAME },
+      oidc: SSO_PROVIDER,
+      oidc_providers: [SSO_PROVIDER],
     }),
   );
 }
@@ -76,7 +83,7 @@ test("consent's SSO redirect carries the full consent URL, authorize params incl
   await expect(ssoLink).toBeVisible();
   await expect(ssoLink).toHaveAttribute(
     "href",
-    `/ui/session/oidc/start?redirect=${encodeURIComponent(CONSENT_PATH)}`,
+    `/ui/session/oidc/default/start?redirect=${encodeURIComponent(CONSENT_PATH)}`,
   );
 });
 
