@@ -845,6 +845,17 @@ a matching UUID cannot prove coverage, even if its spans have recent
 timestamps. See [table provisioning](../operations/table-provisioning.md)
 for activation and rollback.
 
+Coverage has two dimensions. `signaldb.trace_index.complete_from` records
+the oldest covered UTC hour in Unix microseconds. The companion's
+`covered_snapshot` property records the pinned trace snapshot used to
+seed it. Every subsequent trace snapshot up to the reader's pinned
+snapshot must attest the same index UUID. A missing ancestor or an
+untagged write invalidates that proof. This also covers writers that
+skipped indexing during a rolling upgrade. Maintenance seeds again
+from a pinned snapshot and moves backward one populated hour per cycle.
+Hours before the boundary always require a direct scan, even if the
+retention policy has already expired their postings.
+
 ## WAL Layout
 
 ### Directory Structure

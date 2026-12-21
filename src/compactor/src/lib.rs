@@ -59,3 +59,4 @@ pub use retention::{
 pub use rewriter::ParquetRewriter;
 pub use service::CompactorService;
 pub use table_lock::TableLockRegistry;
+pub mod trace_index;

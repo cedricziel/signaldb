@@ -109,7 +109,15 @@ pub fn postings(batches: &[RecordBatch]) -> Result<RecordBatch> {
             ));
         }
     }
-    let (ids, hours): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+    posting_batch(&pairs)
+}
+
+/// Encode an ordered set without losing the order attested on disk.
+pub fn posting_batch<S: AsRef<str> + Ord>(
+    pairs: &std::collections::BTreeSet<(S, i64)>,
+) -> Result<RecordBatch> {
+    let (ids, hours): (Vec<_>, Vec<_>) =
+        pairs.iter().map(|(id, hour)| (id.as_ref(), *hour)).unzip();
     let prefixes = StringArray::from_iter_values(ids.iter().map(|id| prefix(id)));
     Ok(RecordBatch::try_from_iter_with_nullable([
         (
@@ -124,6 +132,41 @@ pub fn postings(batches: &[RecordBatch]) -> Result<RecordBatch> {
         ),
         ("prefix", Arc::new(prefixes), false),
     ])?)
+}
+
+/// Check the pinned traces snapshot against a subsequently loaded index.
+/// A rolling upgrade, rollback or lost ancestor invalidates pruning until
+/// maintenance can seed a fresh anchor. Event time alone cannot detect this.
+pub fn covers(traces: &Table, index: &Table) -> bool {
+    let props = &index.metadata().properties;
+    if props.get(ACTIVE).is_none_or(String::is_empty)
+        || props.get(SEEDED).map(String::as_str) != Some("true")
+        || props.get(SOURCE) != Some(&traces.metadata().table_uuid.to_string())
+    {
+        return false;
+    }
+    let Some(anchor) = props.get(COVERED).and_then(|s| s.parse::<i64>().ok()) else {
+        return false;
+    };
+    let generation = index.metadata().table_uuid.to_string();
+    let metadata = traces.metadata();
+    let mut current = metadata.current_snapshot(None).ok().flatten();
+    for _ in 0..metadata.snapshots.len() {
+        let Some(snapshot) = current else {
+            return false;
+        };
+        if *snapshot.snapshot_id() == anchor {
+            return true;
+        }
+        if snapshot.summary().other.get(INDEXED) != Some(&generation) {
+            return false;
+        }
+        current = snapshot
+            .parent_snapshot_id()
+            .as_ref()
+            .and_then(|id| metadata.snapshots.get(id));
+    }
+    false
 }
 
 /// Load a fresh index snapshot, rejecting a view with the same name.
