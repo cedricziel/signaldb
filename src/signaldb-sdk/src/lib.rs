@@ -27,6 +27,7 @@ pub mod builder;
 pub mod ir;
 pub mod query;
 pub mod retry;
+pub mod trace_view;
 
 pub use builder::{ClientBuildError, ClientBuilder};
 pub use generated::*;

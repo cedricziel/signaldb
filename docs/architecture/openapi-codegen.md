@@ -218,6 +218,11 @@ surface-parity check (`client-surface-parity` spec). Each operation needs
 one `MANIFEST` row naming its CLI command and MCP tool, or a reviewed
 `EXCLUDED` entry explaining the exception.
 
+The CLI’s `--trace-id` and MCP’s `get_trace` both use `query_ir` through
+`signaldb_sdk::trace_view`. The external Tempo operation `query_single_trace`
+is excluded from the manifest. A separate parity test checks that both
+trace lookup commands remain available.
+
 For a temporary gap, keep the operation in `MANIFEST` with its intended
 command and tool. Add `(operation, surface, issue_number)` to `DEFERRED`
 in `tests-integration/tests/query_parity/deferrals.rs`. Use `Surface::Cli`,

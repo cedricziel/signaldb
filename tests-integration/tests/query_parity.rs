@@ -25,6 +25,10 @@ use mcp_server::server::McpServer;
 /// below fails the moment one doesn't.
 const EXCLUDED: &[(&str, &str)] = &[
     (
+        "query_single_trace",
+        "external Tempo compatibility endpoint. Both --trace-id and get_trace use query_ir for full span detail",
+    ),
+    (
         "oauth_consent_context",
         "browser OAuth 2.1 consent flow, authenticated by the session cookie — no CLI or MCP surface makes sense",
     ),
@@ -479,11 +483,6 @@ const MANIFEST: &[(&str, CliSurface, &str)] = &[
         CliSurface::Path(&["discover", "sources"]),
         "discover_sources",
     ),
-    (
-        "query_single_trace",
-        CliSurface::QueryFlag("trace_id"),
-        "get_trace",
-    ),
     // ---- Identity ----
     ("whoami", CliSurface::Path(&["whoami"]), "server_info"),
     (
@@ -655,4 +654,13 @@ fn profile_tools_still_exist() {
     ] {
         assert!(McpServer::has_tool(tool), "MCP tool `{tool}` is missing");
     }
+}
+
+#[test]
+fn trace_detail_is_available_through_both_ir_clients() {
+    assert!(cli_covers(
+        &signaldb_cli::commands::Cli::command(),
+        CliSurface::QueryFlag("trace_id")
+    ));
+    assert!(McpServer::has_tool("get_trace"));
 }

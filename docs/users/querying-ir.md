@@ -3,6 +3,7 @@ audience: user
 type: reference
 status: living
 sources:
+  - src/signaldb-sdk/src/trace_view.rs
   - src/router/src/endpoints/query.rs
   - src/query-ir/src/**
   - src/querier/src/query/ir_planner.rs
@@ -2590,6 +2591,12 @@ to an attribute extraction — same query, same result either way.
 
   (`--ir` is one of the mutually-exclusive language flags on `query`, alongside
   `--sql`/`--promql`/`--logql`/`--traceql`/`--trace-id`.)
+
+  `signaldb-cli query --trace-id <id>` builds a `rows` query over `traces`
+  with an exact trace ID filter from the Unix epoch through server time.
+  This covers older retained traces. It prints a single trace with
+  `spanSets`, including `links`, `kind`, and `statusMessage` when present.
+  An empty result exits with a trace-not-found error.
 
   `--page-size N` adds a `page` to the document (see
   [Pagination](#pagination-ir-v14)) and prints one page with its
