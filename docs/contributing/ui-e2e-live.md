@@ -62,6 +62,10 @@ service name on the catalog page.
 2. Import `test` and `expect` from `./fixtures`, not from
    `@playwright/test`. Otherwise the API-failure check does not run.
 3. Read the tenant, dataset and seeded service from the `liveEnv` fixture.
+4. Trigger the action and wait for its result. An absent error banner also
+   passes on a blank or still-loading page. For a query, click Run and wait
+   for a result row. When empty data is legitimate, wait for the completed
+   table or the explicit empty state.
 
 ## CI
 

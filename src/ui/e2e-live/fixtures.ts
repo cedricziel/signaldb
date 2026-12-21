@@ -13,25 +13,25 @@ export const test = base.extend<{ liveEnv: LiveEnv }>({
   },
 
   page: async ({ page }, use) => {
-    const apiFailures: string[] = [];
+    const pendingFailures: Promise<string>[] = [];
     const pageErrors: string[] = [];
 
     page.on("response", (response) => {
       const url = response.url();
       if (!url.includes("/api/v1/")) return;
       if (response.status() < 400) return;
-      // Fire-and-forget: Playwright doesn't let a sync listener await body
-      // reads reliably, so collect what we can without blocking the event.
-      void (async () => {
-        const request = response.request();
-        const requestBody = request.postData() ?? "";
-        const responseBody = await response.text().catch(() => "<unreadable>");
-        apiFailures.push(
-          `${request.method()} ${url} -> ${response.status()}\n` +
-            `  request body: ${requestBody}\n` +
-            `  response body: ${responseBody}`,
-        );
-      })();
+      const request = response.request();
+      pendingFailures.push(
+        response
+          .text()
+          .catch(() => "<unreadable>")
+          .then(
+            (body) =>
+              `${request.method()} ${url} -> ${response.status()}\n` +
+              `  request body: ${request.postData() ?? ""}\n` +
+              `  response body: ${body}`,
+          ),
+      );
     });
 
     page.on("pageerror", (error) => {
@@ -40,9 +40,7 @@ export const test = base.extend<{ liveEnv: LiveEnv }>({
 
     await use(page);
 
-    // Give in-flight response-body reads a moment to settle before asserting.
-    await new Promise((r) => setTimeout(r, 100));
-
+    const apiFailures = await Promise.all(pendingFailures);
     expect(
       apiFailures,
       `one or more /api/v1/* requests failed:\n${apiFailures.join("\n\n")}`,
