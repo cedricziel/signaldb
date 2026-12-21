@@ -234,3 +234,47 @@ async fn the_querier_session_preserves_the_declared_ordering() -> Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn recent_first_limit_reverses_rows_and_stops_before_older_files() -> Result<()> {
+    use tests_integration::fixtures::SequentialLayout;
+    use tests_integration::ordering::{SequentialTraces, scan_report};
+
+    let layout = SequentialLayout::two_hours_of_ingest();
+    let population = SequentialTraces::seed("recent-first", &layout).await?;
+    let ctx = population.context(true).await?;
+    // Keep several files per partition even on high-core-count CI hosts.
+    ctx.sql("SET datafusion.execution.target_partitions = 2")
+        .await?;
+    let mut keys = trace_sort_keys(
+        &ctx.sql("SELECT timestamp, trace_id FROM traces")
+            .await?
+            .collect()
+            .await?,
+    )?;
+    keys.sort_by(|a, b| b.cmp(a));
+    for (nulls, limit) in [("", 20), ("NULLS LAST", layout.rows_per_file + 17)] {
+        let sql = format!(
+            "SELECT timestamp, trace_id FROM traces ORDER BY timestamp DESC {nulls} LIMIT {limit}"
+        );
+        let (report, batches) = scan_report(&ctx, &sql).await?;
+        assert_eq!(trace_sort_keys(&batches)?, keys[..limit]);
+        assert!(
+            !report.sorts && (1..=4).contains(&report.files_reached),
+            "{report}"
+        );
+    }
+    // A file count cannot predict how many rows survive a predicate.
+    let (report, batches) = scan_report(
+        &ctx,
+        "SELECT timestamp, trace_id FROM traces WHERE trace_id LIKE '%-0' ORDER BY timestamp DESC LIMIT 20",
+    ).await?;
+    assert!(report.sorts, "{report}");
+    let expected: Vec<_> = keys
+        .into_iter()
+        .filter(|(_, id)| id.ends_with("-0"))
+        .take(20)
+        .collect();
+    assert_eq!(trace_sort_keys(&batches)?, expected);
+    Ok(())
+}

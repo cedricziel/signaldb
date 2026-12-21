@@ -5,6 +5,7 @@ status: living
 sources:
   - src/common/src/iceberg/sort.rs
   - src/querier/src/flight.rs
+  - src/querier/src/recent_first.rs
 ---
 
 # Ordered Queries and Sort-Order Attestation
@@ -80,15 +81,20 @@ ORDER BY timestamp ASC LIMIT 20;
 
 Compacting the partitions in question converges the first case.
 
-A recent-first query (`ORDER BY timestamp DESC`) looks different, and the
-difference is not a fault either. DataFusion cannot yet serve the reverse of
-a declared order without a sort, so the plan keeps a `SortExec: TopK` above
-the scan whether or not the files carry the record. What it does instead is
-read the files newest-first and let the TopK's dynamic filter skip the rest on
-their statistics — the scan shows `reverse_row_groups=true` and, under
-`EXPLAIN ANALYZE`, `files_ranges_pruned_statistics` counting nearly every file
-as pruned. That pruning does not depend on the record; it works on any file
-with statistics. The measured numbers for both shapes are in
+For `ORDER BY timestamp DESC LIMIT 20`, look for `ReverseLimitExec` above
+the ascending scan. In each ordered partition the querier uses exact file
+row counts to select enough trailing files to supply 20 rows. It reads those
+files in their original order, reverses the last 20 rows, and merges the
+partitions newest first. Under `EXPLAIN ANALYZE`, older files omitted from
+the plan never register a footer read or a pruning event.
+
+This path requires a direct unfiltered Parquet scan with a verified ascending
+timestamp order. The limit must fit in the configured batch size, which bounds
+the rows buffered per partition. When reversing the order would place nulls
+at the wrong end, the querier also needs proof that no timestamps are null.
+Expect DataFusion's `SortExec: TopK` for filtered scans, additional sort keys,
+or missing ordering or row-count evidence. Its dynamic filter can still prune
+files using statistics. See the measured plans in
 [Benchmarking](../contributing/benchmarking.md#declared-sort-orders-what-the-benchmark-shows).
 
 ## Turning it off
@@ -98,14 +104,9 @@ with statistics. The measured numbers for both shapes are in
 split_file_groups_by_statistics = false
 ```
 
-This is the whole rollback. The sort orders in table metadata and the records
-in Parquet footers are inert without the querier acting on them — they cost
-nothing to leave in place, and queries return to sorting their input as before.
-No data is rewritten and nothing needs to be undone.
-
-Note that this option also affects file grouping generally, not only ordering,
-so leave it on unless you are specifically backing out of ordered-scan
-behavior.
+This disables the recent-first optimization and changes how the engine
+groups files. An ascending query can still skip sorting if the original
+groups already satisfy its order. No data is rewritten.
 
 ## Related
 

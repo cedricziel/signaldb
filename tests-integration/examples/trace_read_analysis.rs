@@ -193,9 +193,8 @@ fn main() {
 
         // Declared ordering over sequential ingest files. Oldest-first
         // matches the declared order: attested files elide the sort and
-        // the scan stops at the first files. Recent-first is the reverse:
-        // DataFusion keeps a TopK sort but reads files newest-first and
-        // prunes the rest on statistics, attested or not.
+        // the scan stops at the first files. Recent-first reverses the tail
+        // of each attested partition. Unattested files keep TopK.
         let attested = SequentialTraces::seed("order-attested", &SequentialLayout::two_hours_of_ingest())
             .await
             .expect("seed attested population");

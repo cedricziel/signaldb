@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod flight;
 mod query;
+mod recent_first;
 mod services;
 
 pub use flight::{QuerierFlightService, session_config_from};

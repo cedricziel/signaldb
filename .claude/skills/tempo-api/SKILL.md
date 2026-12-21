@@ -33,8 +33,8 @@ reference. Both endpoints accept `rate()`, `count_over_time()` and
 
 Admin API and tenant self-service API endpoints are the `multi-tenancy`
 skill's domain. Flight ticket grammar (`find_trace:...`, `search_traces:...`,
-`query_ir:...`) and the querier's DataFusion session options
-(`querier::session_config_from`) are documented in
+`query_ir:...`) and the querier's DataFusion session options and optimizer rules
+(`querier::flight::session_context_with_limits`) are documented in
 `docs/architecture/flight-communication.md`.
 
 Use `common::flight::trace_tag_values::TraceTagValuesTicket` on both sides
