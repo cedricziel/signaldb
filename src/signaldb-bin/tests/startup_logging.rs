@@ -52,3 +52,19 @@ fn sqlite_path_diagnostics_omit_query_values_but_the_driver_receives_options() {
     assert!(logs.contains("unknown_option"));
     assert!(!logs.contains("sqlite_marker"));
 }
+
+#[test]
+fn malformed_passwords_do_not_leak_prefixes_on_startup_failure() {
+    for delimiter in ['?', '#'] {
+        let logs = startup_failure(&format!(
+            "postgres://synthetic_user:prefix_marker{delimiter}suffix_marker@127.0.0.1:99999/app"
+        ));
+        assert!(logs.contains("Failed to connect to PostgreSQL database"));
+        for marker in ["synthetic_user", "prefix_marker", "suffix_marker"] {
+            assert!(
+                !logs.contains(marker),
+                "startup exposed synthetic marker {marker}"
+            );
+        }
+    }
+}
