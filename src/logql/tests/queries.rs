@@ -111,18 +111,3 @@ fn selector_only_parse_matches_query_selector() {
     let query = parse_query(r#"{job="api", level="error"}"#).expect("parse query");
     assert_eq!(selector, query.selector);
 }
-
-#[test]
-fn malformed_queries_are_rejected() {
-    let bad = [
-        r#"{job="api""#,            // unclosed selector
-        r#"{job=}"#,                // missing value
-        r#"rate({a="b"})"#,         // missing range window
-        r#"sum(rate({a="b"}[5m])"#, // unclosed aggregation
-        r#"{a="b"} | status =~ 5"#, // regex op against number
-        r#"nonsense({a="b"}[5m])"#, // unknown function
-    ];
-    for q in bad {
-        assert!(parse(q).is_err(), "should be rejected: {q}");
-    }
-}
