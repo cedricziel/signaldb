@@ -5,8 +5,8 @@
 
 ## 2. Router
 
-- [ ] 2.1 Failing test (`cargo test -p router`): the OIDC callback stores the ID token's `sid` (when present) and subject on the session
-- [ ] 2.2 Read `sid` from the verified ID token and pass `sid` and subject to `create_user_session`
+- [x] 2.1 Failing test (`cargo test -p router`): the OIDC callback stores the ID token's `sid` (when present) and subject on the session
+- [x] 2.2 Read `sid` from the verified ID token and pass `sid` and subject to `create_user_session`
 - [ ] 2.3 Failing tests (`cargo test -p router`, wiremock JWKS, `jsonwebtoken`-signed tokens): valid `sid`-only and `sub`-only tokens revoke the right sessions; unknown `sid` answers `200`; bad signature, HS256, wrong `iss`, wrong `aud`, stale `iat`, missing `jti`, missing event, `nonce` present, neither `sid` nor `sub`, and a replayed `jti` answer `400`; a token posted to another provider's path answers `400`; unknown provider answers `404`; every response carries `Cache-Control: no-store`
 - [ ] 2.4 Implement logout-token verification on the discovered provider (cached JWKS, ID-token algorithm policy, one refetch on unknown `kid`), the bounded `jti` replay cache, and the endpoint
 
