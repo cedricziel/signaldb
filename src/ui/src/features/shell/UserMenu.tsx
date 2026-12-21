@@ -92,6 +92,9 @@ function UserMenuPopover({ who, role, onClose }: PopoverProps) {
   const navigate = useNavigate();
   const backdropRef = useRef<HTMLSpanElement>(null);
   const [signOutError, setSignOutError] = useState<string | null>(null);
+  // A second click would get a 204 for the already-revoked session and
+  // navigate to /login over the first click's provider logout.
+  const [signingOut, setSigningOut] = useState(false);
   const [isDark, setIsDark] = useState(isDarkTheme());
 
   // Close on backdrop click or Escape
@@ -103,6 +106,7 @@ function UserMenuPopover({ who, role, onClose }: PopoverProps) {
 
   const handleSignOut = async () => {
     setSignOutError(null);
+    setSigningOut(true);
     try {
       const endSessionUrl = await deleteSession();
       clearPersistedTenantContext();
@@ -119,6 +123,7 @@ function UserMenuPopover({ who, role, onClose }: PopoverProps) {
       // the menu open rather than reloading into a page that still thinks
       // it's signed in.
       setSignOutError(toErrorMessage(err));
+      setSigningOut(false);
     }
   };
 
@@ -180,6 +185,7 @@ function UserMenuPopover({ who, role, onClose }: PopoverProps) {
           </Link>
           <button
             className="user-menu-item user-menu-signout"
+            disabled={signingOut}
             onClick={() => void handleSignOut()}
           >
             <span>Sign out</span>

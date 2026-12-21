@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
 import type { WhoamiIdentityResponse } from "../../api/session";
+import { client as generatedClient } from "../../api/gen/client.gen";
 import { renderWithClient, stubFetchRoutes } from "../../test/render";
 import { UserMenu } from "./UserMenu";
 
@@ -200,6 +201,41 @@ describe("UserMenu", () => {
       await userEvent.click(screen.getByText("Sign out"));
       await waitFor(() => expect(assignSpy).toHaveBeenCalledWith(url));
       expect(reloadSpy).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
+
+  it("ignores a second Sign out click while the first is in flight", async () => {
+    let deleteCalls = 0;
+    let resolveDelete = () => {};
+    const fn = vi.fn().mockImplementation(async () => {
+      deleteCalls += 1;
+      return new Promise<Response>((res) => {
+        resolveDelete = () => res(new Response(null, { status: 204 }));
+      });
+    });
+    vi.stubGlobal("fetch", fn);
+    generatedClient.setConfig({ baseUrl: "http://localhost", fetch: fn });
+    const originalLocation = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...originalLocation, reload: vi.fn() },
+    });
+    try {
+      renderUserMenu(ADMIN_PROPS);
+      await userEvent.click(
+        await screen.findByRole("button", { name: /jane doe/i }),
+      );
+      const signOut = screen.getByRole("button", { name: "Sign out" });
+      await userEvent.click(signOut);
+      expect(signOut).toBeDisabled();
+      await userEvent.click(signOut);
+      expect(deleteCalls).toBe(1);
+      resolveDelete();
     } finally {
       Object.defineProperty(window, "location", {
         configurable: true,
