@@ -18,6 +18,7 @@ export interface IrTail<T> {
   rows: T[];
   warnings: QueryWarning[];
   error: unknown;
+  serverNowMs: number;
   /** Whether the first call has answered. */
   started: boolean;
 }
@@ -26,19 +27,27 @@ export function useIrTail<T>(
   doc: QueryIrRequest | null,
   decode: (res: QueryIrResponse) => T[],
   cap: number,
-  intervalMs = 2_000,
+  {
+    intervalMs = 2_000,
+    scope = "",
+  }: { intervalMs?: number; scope?: string } = {},
 ): IrTail<T> {
-  const [state, setState] = useState<IrTail<T>>({
+  // Tenant and dataset travel in SDK headers, outside the document.
+  const key = JSON.stringify([scope, doc]);
+  const empty = {
     rows: [],
     warnings: [],
     error: null,
     started: false,
+    serverNowMs: 0,
+  };
+  const [state, setState] = useState<IrTail<T> & { key: string }>({
+    ...empty,
+    key,
   });
-  // A changed document starts a new tail.
-  const docKey = doc ? JSON.stringify(doc) : null;
 
   useEffect(() => {
-    setState({ rows: [], warnings: [], error: null, started: false });
+    setState({ ...empty, key });
     if (!doc) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -52,11 +61,17 @@ export function useIrTail<T>(
         });
         if (cancelled) return;
         if (!res.tail) throw new Error("the server returned no tail cursor");
+        const snapshot = cursor === undefined;
+        const fresh = decode(res).reverse();
+        const serverNowMs =
+          (res.tail.settled_through_ns + res.tail.settle_ns) / 1e6;
         cursor = res.tail.cursor;
         failures = 0;
-        const fresh = decode(res).reverse();
         setState((prev) => ({
-          rows: [...fresh, ...prev.rows].slice(0, cap),
+          key,
+          serverNowMs,
+          // A cursorless poll replays the newest page, including any overlap.
+          rows: (snapshot ? fresh : [...fresh, ...prev.rows]).slice(0, cap),
           warnings: [
             ...prev.warnings
               .filter((w) => w.code === "tail_lagged")
@@ -83,8 +98,8 @@ export function useIrTail<T>(
       cancelled = true;
       clearTimeout(timer);
     };
-    // `doc` is captured through `docKey`; `decode` is a stable function.
-  }, [docKey, cap, intervalMs]);
+    // `doc` is captured through `key`; `decode` is a stable function.
+  }, [key, cap, intervalMs]);
 
-  return state;
+  return state.key === key ? state : empty;
 }

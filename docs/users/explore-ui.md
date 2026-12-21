@@ -217,7 +217,9 @@ connector **consent screen** at `/oauth/consent` (see [MCP](mcp.md)).
   while a backlog drains), prepending them; a line arriving later than the
   tail's settle delay is not added, and a `tail_lagged` note (kept on screen)
   says when a backgrounded tab skipped ahead. A failed poll backs off, and an
-  expired cursor restarts the tail. Everything else Live refreshes (charts,
+  expired cursor replaces the list with a fresh snapshot. Lines age out of
+  the selected window even when no new logs arrive. **Refresh** starts a
+  new snapshot immediately. Everything else Live refreshes (charts,
   group tables, profiles) is an aggregate, so it re-runs its window every
   15s.
 - **Refresh** — the button beside the time picker re-runs the current view's

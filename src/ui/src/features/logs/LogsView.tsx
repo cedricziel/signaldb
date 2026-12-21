@@ -15,6 +15,7 @@ import { QueryError } from "../../components/QueryError";
 import { useIrTail } from "../../hooks/useIrTail";
 import { useMobileSidebar } from "../../hooks/useMobileSidebar";
 import { upsertFilter, type LabelFilter } from "../../lib/filters";
+import { pluralCount } from "../../lib/vizFormat";
 import { liveRefetchInterval } from "../../lib/live";
 import {
   durationToSeconds,
@@ -37,9 +38,10 @@ import "../explore/explore.css";
 interface Props {
   state: ExploreState;
   update: UpdateFn;
+  refreshRevision?: number;
 }
 
-export function LogsView({ state, update }: Props) {
+export function LogsView({ state, update, refreshRevision = 0 }: Props) {
   const [searchDraft, setSearchDraft] = useState(state.search);
   const mobileSidebar = useMobileSidebar();
 
@@ -76,7 +78,9 @@ export function LogsView({ state, update }: Props) {
           ),
     [tailSeconds, state.filters, state.search, state.limit],
   );
-  const tail = useIrTail(tailDoc, toLogRows, state.limit);
+  const tail = useIrTail(tailDoc, toLogRows, state.limit, {
+    scope: JSON.stringify([rangeKey, refreshRevision]),
+  });
   const tailing = tailDoc !== null;
 
   const logs = useQuery({
@@ -85,7 +89,21 @@ export function LogsView({ state, update }: Props) {
       runLogRows(state.filters, state.search, range(), state.limit),
     enabled: !tailing,
   });
-  const rows = tailing ? (tail.started ? tail.rows : undefined) : logs.data;
+  const rows = useMemo(() => {
+    if (tailSeconds === null) return logs.data;
+    if (!tail.started) return undefined;
+    // Cursor polls scan only the delta. Age out older lines even on idle polls.
+    const cutoff = tail.serverNowMs - tailSeconds * 1_000;
+    const visible = tail.rows.filter((row) => row.tsMs >= cutoff);
+    return tail.error && !visible.length ? undefined : visible;
+  }, [
+    tailSeconds,
+    logs.data,
+    tail.started,
+    tail.serverNowMs,
+    tail.rows,
+    tail.error,
+  ]);
   const rowsError = tailing ? tail.error : logs.isError ? logs.error : null;
 
   const resolvedForStep = resolveRange(state.range, Date.now());
@@ -168,7 +186,7 @@ export function LogsView({ state, update }: Props) {
               in one box made a flat chart read as "truncated by the limit". */}
           <div className="logs-rowcount">
             <span className="logs-rowcount-n">
-              {rows ? `${rows.length} rows` : "…"}
+              {rows ? pluralCount(rows.length, "row") : "…"}
               {rows && rows.length === state.limit
                 ? ` (latest ${state.limit}; narrow the time range or add filters to find older logs)`
                 : ""}
@@ -190,8 +208,8 @@ export function LogsView({ state, update }: Props) {
             </div>
           )}
           {tailing &&
-            tail.warnings.map((w) => (
-              <div key={w.code} className="view-note" role="status">
+            tail.warnings.map((w, index) => (
+              <div key={`${w.code}-${index}`} className="view-note" role="status">
                 {w.message}
               </div>
             ))}
