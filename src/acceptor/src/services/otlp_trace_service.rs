@@ -8,13 +8,10 @@ use tonic::{Request, Response, Status};
 
 use crate::handler::IngestError;
 use crate::handler::otlp_grpc::TraceHandler;
-use crate::middleware::get_tenant_context;
-use crate::type_warning::WithOffTypeWarning;
 use common::auth::TenantContext;
 use common::ratelimit::TenantRateLimiter;
 use common::schema::type_authority::TypeSnapshots;
 use common::storage_usage::StorageUsageTracker;
-use prost::Message;
 use std::sync::Arc;
 
 #[async_trait::async_trait]
@@ -39,37 +36,52 @@ impl TraceHandlerTrait for TraceHandler {
 
 pub struct TraceAcceptorService<H: TraceHandlerTrait> {
     handler: H,
-    rate_limiter: Option<Arc<TenantRateLimiter>>,
-    storage_quota: Option<Arc<StorageUsageTracker>>,
-    type_snapshots: Option<Arc<TypeSnapshots>>,
+    policy: super::ExportPolicy,
 }
 
 impl<H: TraceHandlerTrait> TraceAcceptorService<H> {
     pub fn new(handler: H) -> Self {
         Self {
             handler,
-            rate_limiter: None,
-            storage_quota: None,
-            type_snapshots: None,
+            policy: Default::default(),
         }
     }
 
     /// Enforce per-tenant ingest rate limits on this service.
     pub fn with_rate_limiter(mut self, rate_limiter: Arc<TenantRateLimiter>) -> Self {
-        self.rate_limiter = Some(rate_limiter);
+        self.policy.rate_limiter = Some(rate_limiter);
         self
     }
 
     /// Enforce per-tenant storage quotas on this service.
     pub fn with_storage_quota(mut self, storage_quota: Arc<StorageUsageTracker>) -> Self {
-        self.storage_quota = Some(storage_quota);
+        self.policy.storage_quota = Some(storage_quota);
         self
     }
 
     /// Warn senders of off-type attribute values via `partial_success`.
     pub fn with_type_snapshots(mut self, type_snapshots: Arc<TypeSnapshots>) -> Self {
-        self.type_snapshots = Some(type_snapshots);
+        self.policy.type_snapshots = Some(type_snapshots);
         self
+    }
+}
+
+impl super::ExportRequest for ExportTraceServiceRequest {
+    const SIGNAL: &'static str = "traces";
+    const SERVICE: &'static str = "opentelemetry.proto.collector.trace.v1.TraceService";
+    const ERROR_LABEL: &'static str = "trace";
+    fn item_count(&self) -> u64 {
+        self.resource_spans
+            .iter()
+            .flat_map(|rs| rs.scope_spans.iter())
+            .map(|ss| ss.spans.len() as u64)
+            .sum()
+    }
+
+    fn counter(
+        metrics: &common::self_monitoring::AppMetrics,
+    ) -> &opentelemetry::metrics::Counter<u64> {
+        &metrics.ingest_spans_received
     }
 }
 
@@ -79,111 +91,11 @@ impl<H: TraceHandlerTrait + Send + Sync + 'static> TraceService for TraceAccepto
         &self,
         request: Request<ExportTraceServiceRequest>,
     ) -> Result<Response<ExportTraceServiceResponse>, Status> {
-        // Extract tenant context from request extensions (added by auth middleware)
-        let tenant_context = get_tenant_context(&request)?;
-        if !tenant_context.can_ingest("traces") {
-            return Err(Status::permission_denied(
-                "API key requires scope 'traces:write'",
-            ));
-        }
-
-        let request_inner = request.into_inner();
-
-        // Per-tenant ingest rate limiting: RESOURCE_EXHAUSTED is the gRPC
-        // analog of HTTP 429 and OTLP clients treat it as retryable.
-        if let Some(limiter) = &self.rate_limiter {
-            limiter
-                .check_ingest(&tenant_context.tenant_id, request_inner.encoded_len())
-                .map_err(|e| {
-                    common::self_monitoring::record_rate_limit_rejection(
-                        "otlp_grpc",
-                        e.kind.as_str(),
-                    );
-                    Status::resource_exhausted(e.to_string())
-                })?;
-        }
-
-        // Per-tenant storage quota: a tenant at or over max_storage_bytes
-        // must free space (or get a raised quota) before ingesting more.
-        if let Some(quota) = &self.storage_quota {
-            quota
-                .check_ingest(&tenant_context.tenant_id)
-                .map_err(|e| Status::resource_exhausted(e.to_string()))?;
-        }
-
-        let span_count: u64 = request_inner
-            .resource_spans
-            .iter()
-            .flat_map(|rs| rs.scope_spans.iter())
-            .map(|ss| ss.spans.len() as u64)
-            .sum();
-        let rpc_start = std::time::Instant::now();
-
-        // Computed before the handler takes ownership of the request.
-        let off_type_warning = crate::type_warning::off_type_warning(
-            self.type_snapshots.as_ref(),
-            &tenant_context,
-            "traces",
-            &request_inner,
-        );
-
-        // Anti-loop guard: processing the _system tenant's own telemetry must
-        // not generate more self-monitoring telemetry.
-        let handle = self
-            .handler
-            .handle_grpc_otlp_traces(&tenant_context, request_inner);
-        let result =
-            if common::self_monitoring::is_self_monitoring_tenant(&tenant_context.tenant_id) {
-                common::self_monitoring::suppress_self_telemetry(handle).await
-            } else {
-                handle.await
-            };
-
-        // Classify the failure (finding M3): a deterministic conversion
-        // failure is INVALID_ARGUMENT (retrying the same bytes will fail
-        // again), while a WAL/durability failure stays UNAVAILABLE so the
-        // client retries instead of dropping its copy.
-        if let Err(e) = result {
-            return Err(match e {
-                IngestError::Invalid(err) => {
-                    tracing::warn!(error = %err, "Rejecting trace export: invalid payload");
-                    Status::invalid_argument(format!("invalid trace payload: {err:#}"))
-                }
-                IngestError::Unavailable(err) => {
-                    tracing::error!(error = %err, "Failed to durably accept trace export");
-                    Status::unavailable(format!("failed to durably accept trace export: {err:#}"))
-                }
-            });
-        }
-
-        // Anti-loop guard: _system traffic is SignalDB's own telemetry and
-        // must not be measured (would feed back into the export pipeline).
-        if !common::self_monitoring::should_count_tenant(&tenant_context.tenant_id) {
-            return Ok(Response::new(Default::default()));
-        }
-        let app_metrics = common::self_monitoring::app_metrics();
-        app_metrics.rpc_server_duration.record(
-            rpc_start.elapsed().as_secs_f64() * 1000.0,
-            &[
-                opentelemetry::KeyValue::new("rpc.system", "grpc"),
-                opentelemetry::KeyValue::new(
-                    "rpc.service",
-                    "opentelemetry.proto.collector.trace.v1.TraceService",
-                ),
-                opentelemetry::KeyValue::new("rpc.method", "Export"),
-            ],
-        );
-        app_metrics.ingest_spans_received.add(
-            span_count,
-            &[opentelemetry::KeyValue::new(
-                "tenant_id",
-                tenant_context.tenant_id.clone(),
-            )],
-        );
-
-        Ok(Response::new(
-            ExportTraceServiceResponse::with_off_type_warning(off_type_warning),
-        ))
+        self.policy
+            .export(request, async |tenant, request| {
+                self.handler.handle_grpc_otlp_traces(tenant, request).await
+            })
+            .await
     }
 }
 
@@ -258,6 +170,24 @@ mod tests {
             session_id: None,
             source: common::auth::TenantSource::Config,
         }
+    }
+
+    #[tokio::test]
+    async fn export_checks_context_and_signal_scope_before_dispatch() {
+        let service = TraceAcceptorService::new(FailingTraceHandler);
+        let status = service
+            .export(Request::new(ExportTraceServiceRequest::default()))
+            .await
+            .unwrap_err();
+        assert_eq!(status.code(), tonic::Code::Internal);
+
+        let mut request = Request::new(ExportTraceServiceRequest::default());
+        let mut tenant = test_tenant_context();
+        tenant.api_key_scopes = Some(vec!["logs:write".into()]);
+        request.extensions_mut().insert(tenant);
+        let status = service.export(request).await.unwrap_err();
+        assert_eq!(status.code(), tonic::Code::PermissionDenied);
+        assert_eq!(status.message(), "API key requires scope 'traces:write'");
     }
 
     #[tokio::test]

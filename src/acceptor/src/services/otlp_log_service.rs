@@ -8,13 +8,10 @@ use tonic::{Request, Response, Status};
 
 use crate::handler::IngestError;
 use crate::handler::otlp_log_handler::LogHandler;
-use crate::middleware::get_tenant_context;
-use crate::type_warning::WithOffTypeWarning;
 use common::auth::TenantContext;
 use common::ratelimit::TenantRateLimiter;
 use common::schema::type_authority::TypeSnapshots;
 use common::storage_usage::StorageUsageTracker;
-use prost::Message;
 use std::sync::Arc;
 
 #[async_trait::async_trait]
@@ -54,37 +51,52 @@ impl LogHandlerTrait for Arc<LogHandler> {
 
 pub struct LogAcceptorService<H: LogHandlerTrait> {
     handler: H,
-    rate_limiter: Option<Arc<TenantRateLimiter>>,
-    storage_quota: Option<Arc<StorageUsageTracker>>,
-    type_snapshots: Option<Arc<TypeSnapshots>>,
+    policy: super::ExportPolicy,
 }
 
 impl<H: LogHandlerTrait> LogAcceptorService<H> {
     pub fn new(handler: H) -> Self {
         Self {
             handler,
-            rate_limiter: None,
-            storage_quota: None,
-            type_snapshots: None,
+            policy: Default::default(),
         }
     }
 
     /// Enforce per-tenant ingest rate limits on this service.
     pub fn with_rate_limiter(mut self, rate_limiter: Arc<TenantRateLimiter>) -> Self {
-        self.rate_limiter = Some(rate_limiter);
+        self.policy.rate_limiter = Some(rate_limiter);
         self
     }
 
     /// Enforce per-tenant storage quotas on this service.
     pub fn with_storage_quota(mut self, storage_quota: Arc<StorageUsageTracker>) -> Self {
-        self.storage_quota = Some(storage_quota);
+        self.policy.storage_quota = Some(storage_quota);
         self
     }
 
     /// Warn senders of off-type attribute values via `partial_success`.
     pub fn with_type_snapshots(mut self, type_snapshots: Arc<TypeSnapshots>) -> Self {
-        self.type_snapshots = Some(type_snapshots);
+        self.policy.type_snapshots = Some(type_snapshots);
         self
+    }
+}
+
+impl super::ExportRequest for ExportLogsServiceRequest {
+    const SIGNAL: &'static str = "logs";
+    const SERVICE: &'static str = "opentelemetry.proto.collector.logs.v1.LogsService";
+
+    fn item_count(&self) -> u64 {
+        self.resource_logs
+            .iter()
+            .flat_map(|rl| rl.scope_logs.iter())
+            .map(|sl| sl.log_records.len() as u64)
+            .sum()
+    }
+
+    fn counter(
+        metrics: &common::self_monitoring::AppMetrics,
+    ) -> &opentelemetry::metrics::Counter<u64> {
+        &metrics.ingest_logs_received
     }
 }
 
@@ -94,111 +106,11 @@ impl<H: LogHandlerTrait + Send + Sync + 'static> LogsService for LogAcceptorServ
         &self,
         request: Request<ExportLogsServiceRequest>,
     ) -> Result<Response<ExportLogsServiceResponse>, Status> {
-        // Extract tenant context from request extensions (added by auth middleware)
-        let tenant_context = get_tenant_context(&request)?;
-        if !tenant_context.can_ingest("logs") {
-            return Err(Status::permission_denied(
-                "API key requires scope 'logs:write'",
-            ));
-        }
-
-        let request_inner = request.into_inner();
-
-        // Per-tenant ingest rate limiting: RESOURCE_EXHAUSTED is the gRPC
-        // analog of HTTP 429 and OTLP clients treat it as retryable.
-        if let Some(limiter) = &self.rate_limiter {
-            limiter
-                .check_ingest(&tenant_context.tenant_id, request_inner.encoded_len())
-                .map_err(|e| {
-                    common::self_monitoring::record_rate_limit_rejection(
-                        "otlp_grpc",
-                        e.kind.as_str(),
-                    );
-                    Status::resource_exhausted(e.to_string())
-                })?;
-        }
-
-        // Per-tenant storage quota: a tenant at or over max_storage_bytes
-        // must free space (or get a raised quota) before ingesting more.
-        if let Some(quota) = &self.storage_quota {
-            quota
-                .check_ingest(&tenant_context.tenant_id)
-                .map_err(|e| Status::resource_exhausted(e.to_string()))?;
-        }
-
-        let log_count: u64 = request_inner
-            .resource_logs
-            .iter()
-            .flat_map(|rl| rl.scope_logs.iter())
-            .map(|sl| sl.log_records.len() as u64)
-            .sum();
-        let rpc_start = std::time::Instant::now();
-
-        // Computed before the handler takes ownership of the request.
-        let off_type_warning = crate::type_warning::off_type_warning(
-            self.type_snapshots.as_ref(),
-            &tenant_context,
-            "logs",
-            &request_inner,
-        );
-
-        // Anti-loop guard: processing the _system tenant's own telemetry must
-        // not generate more self-monitoring telemetry.
-        let handle = self
-            .handler
-            .handle_grpc_otlp_logs(&tenant_context, request_inner);
-        let result =
-            if common::self_monitoring::is_self_monitoring_tenant(&tenant_context.tenant_id) {
-                common::self_monitoring::suppress_self_telemetry(handle).await
-            } else {
-                handle.await
-            };
-
-        // Classify the failure (finding M3): a deterministic conversion
-        // failure is INVALID_ARGUMENT (retrying the same bytes will fail
-        // again), while a WAL/durability failure stays UNAVAILABLE so the
-        // client retries instead of dropping its copy.
-        if let Err(e) = result {
-            return Err(match e {
-                IngestError::Invalid(err) => {
-                    tracing::warn!(error = %err, "Rejecting logs export: invalid payload");
-                    Status::invalid_argument(format!("invalid logs payload: {err:#}"))
-                }
-                IngestError::Unavailable(err) => {
-                    tracing::error!(error = %err, "Failed to durably accept logs export");
-                    Status::unavailable(format!("failed to durably accept logs export: {err:#}"))
-                }
-            });
-        }
-
-        // Anti-loop guard: _system traffic is SignalDB's own telemetry and
-        // must not be measured (would feed back into the export pipeline).
-        if !common::self_monitoring::should_count_tenant(&tenant_context.tenant_id) {
-            return Ok(Response::new(Default::default()));
-        }
-        let app_metrics = common::self_monitoring::app_metrics();
-        app_metrics.rpc_server_duration.record(
-            rpc_start.elapsed().as_secs_f64() * 1000.0,
-            &[
-                opentelemetry::KeyValue::new("rpc.system", "grpc"),
-                opentelemetry::KeyValue::new(
-                    "rpc.service",
-                    "opentelemetry.proto.collector.logs.v1.LogsService",
-                ),
-                opentelemetry::KeyValue::new("rpc.method", "Export"),
-            ],
-        );
-        app_metrics.ingest_logs_received.add(
-            log_count,
-            &[opentelemetry::KeyValue::new(
-                "tenant_id",
-                tenant_context.tenant_id.clone(),
-            )],
-        );
-
-        Ok(Response::new(
-            ExportLogsServiceResponse::with_off_type_warning(off_type_warning),
-        ))
+        self.policy
+            .export(request, async |tenant, request| {
+                self.handler.handle_grpc_otlp_logs(tenant, request).await
+            })
+            .await
     }
 }
 

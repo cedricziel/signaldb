@@ -8,10 +8,13 @@
 
 use std::sync::Arc;
 
+use super::retry_dedup::{RetryDedup, stamp_batch_fingerprint};
+use anyhow::Context;
 use bytes::Bytes;
+use common::auth::TenantContext;
 pub use common::flight::forward::forward_batch_to_writer;
 use common::flight::transport::InMemoryFlightTransport;
-use common::wal::{Wal, WalOperation};
+use common::wal::{Wal, WalOperation, record_batch_to_bytes};
 use datafusion::arrow::record_batch::RecordBatch;
 use tracing::Instrument;
 use uuid::Uuid;
@@ -55,6 +58,157 @@ pub fn classify_forward_failure(error: &anyhow::Error) -> ForwardFailureKind {
     }
 }
 
+/// Keep the serialized bytes paired with the batch. Remote write prepares
+/// every partition before committing any of them.
+pub(super) struct PreparedBatch {
+    batch: RecordBatch,
+    bytes: Bytes,
+}
+
+pub(super) enum Route<'a> {
+    Traces,
+    Logs,
+    Profiles,
+    Metrics {
+        metric_type: &'a str,
+        target_table: &'a str,
+        source: MetricSource,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum MetricSource {
+    Otlp,
+    Prometheus,
+}
+
+impl PreparedBatch {
+    pub(super) fn new(batch: RecordBatch) -> anyhow::Result<Self> {
+        let bytes = record_batch_to_bytes(&batch)?;
+        Ok(Self { batch, bytes })
+    }
+
+    /// Only append and flush failures reach the caller. The retry consumer
+    /// owns any unprocessed entry after that durability boundary.
+    pub(super) async fn durable_forward(
+        self,
+        tenant: &TenantContext,
+        wal: &Arc<Wal>,
+        transport: &Arc<InMemoryFlightTransport>,
+        dedup: &RetryDedup,
+        route: Route<'_>,
+    ) -> anyhow::Result<()> {
+        let operation = match route {
+            Route::Traces => WalOperation::WriteTraces,
+            Route::Logs => WalOperation::WriteLogs,
+            Route::Profiles => WalOperation::WriteProfiles,
+            Route::Metrics { .. } => WalOperation::WriteMetrics,
+        };
+        let signal = operation.signal();
+        let mut metadata = serde_json::json!({
+            "schema_version": "v1",
+            "signal_type": signal,
+            "tenant_id": tenant.tenant_id,
+            "dataset_id": tenant.dataset_id,
+        });
+        let mut prometheus = false;
+        if let Route::Metrics {
+            metric_type,
+            target_table,
+            source,
+        } = route
+        {
+            metadata["metric_type"] = metric_type.into();
+            metadata["target_table"] = target_table.into();
+            prometheus = source == MetricSource::Prometheus;
+        }
+        if let Some((parent, state)) = common::flight::trace_context::current_trace_context_fields()
+        {
+            metadata["traceparent"] = parent.into();
+            if let Some(state) = state {
+                metadata["tracestate"] = state.into();
+            }
+        }
+        let ingest_id = stamp_batch_fingerprint(
+            &mut metadata,
+            &tenant.tenant_id,
+            &tenant.dataset_id,
+            &operation,
+            &self.bytes,
+        );
+        let json = metadata.to_string();
+        let entry_id = wal
+            .append(operation.clone(), self.bytes.clone(), Some(json.clone()))
+            .await
+            .with_context(|| format!("Failed to write {signal} to WAL"))?;
+        wal.flush().await.context("Failed to flush WAL")?;
+
+        // No await between flush, recording the fingerprint and spawning
+        // the OTLP task. A disconnected client can drop this future (#1734).
+        let task = if dedup.is_resend(ingest_id) {
+            spawn_retire_resend(wal.clone(), entry_id, &tenant.tenant_id, &operation)
+        } else if prometheus {
+            // Remote write forwards inline and tags only the Flight copy.
+            metadata["source"] = "prometheus_remote_write".into();
+            self.forward_and_mark(
+                transport.clone(),
+                wal.clone(),
+                entry_id,
+                ingest_id,
+                Some(metadata.to_string()),
+                signal,
+            )
+            .await;
+            return Ok(());
+        } else {
+            spawn_forward_and_mark(
+                transport.clone(),
+                wal.clone(),
+                entry_id,
+                ingest_id,
+                self.batch,
+                self.bytes,
+                Some(json),
+                signal,
+            )
+        };
+        if let Err(error) = task.await {
+            tracing::error!(%entry_id, signal, %error, "Forward-and-mark task did not complete");
+        }
+        Ok(())
+    }
+
+    async fn forward_and_mark(
+        self,
+        transport: Arc<InMemoryFlightTransport>,
+        wal: Arc<Wal>,
+        entry_id: Uuid,
+        ingest_id: Uuid,
+        metadata: Option<String>,
+        signal: &'static str,
+    ) {
+        match forward_batch_to_writer(
+            &transport,
+            self.batch,
+            Some(self.bytes),
+            metadata.as_deref(),
+            ingest_id,
+        )
+        .await
+        {
+            Ok(()) => {
+                tracing::debug!(signal, "Successfully forwarded batch via Flight protocol");
+                if let Err(error) = wal.mark_processed(entry_id).await {
+                    tracing::warn!(%entry_id, signal, %error, "Failed to mark WAL entry as processed");
+                }
+            }
+            Err(error) => {
+                tracing::error!(%entry_id, signal, %error, "Failed to forward batch - data remains in WAL for retry");
+            }
+        }
+    }
+}
+
 /// Forward a WAL-durable batch to the writer and mark its WAL entry
 /// processed on success, detached from the caller's future.
 ///
@@ -84,29 +238,21 @@ pub fn spawn_forward_and_mark(
     metadata_json: Option<String>,
     signal: &'static str,
 ) -> tokio::task::JoinHandle<()> {
+    let batch = PreparedBatch {
+        batch: record_batch,
+        bytes: ipc_stream,
+    };
     tokio::spawn(
-        async move {
-            match forward_batch_to_writer(
-                &flight_transport,
-                record_batch,
-                Some(ipc_stream),
-                metadata_json.as_deref(),
+        batch
+            .forward_and_mark(
+                flight_transport,
+                wal,
+                wal_entry_id,
                 ingest_id,
+                metadata_json,
+                signal,
             )
-            .await
-            {
-                Ok(()) => {
-                    tracing::debug!(signal, "Successfully forwarded batch via Flight protocol");
-                    if let Err(e) = wal.mark_processed(wal_entry_id).await {
-                        tracing::warn!(entry_id = %wal_entry_id, signal, error = %e, "Failed to mark WAL entry as processed");
-                    }
-                }
-                Err(e) => {
-                    tracing::error!(entry_id = %wal_entry_id, signal, error = %e, "Failed to forward batch - data remains in WAL for retry");
-                }
-            }
-        }
-        .instrument(tracing::Span::current()),
+            .instrument(tracing::Span::current()),
     )
 }
 
