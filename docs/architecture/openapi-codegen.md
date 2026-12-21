@@ -333,4 +333,7 @@ null`, in `to_schema.rs`) — the panic was in client generation, so
   `tempo_api::ProfileSummary`) — `pyroscope-api`'s types derive `ToSchema`
   alongside their existing `Serialize`/`Deserialize`, and router fixture
   tests pin the wire JSON so the schema addition can't silently change the
-  serialized shape.
+  serialized shape. Single renders accept `max_nodes` as a timeline point
+  target. The generated clients reuse the discovery `ProfileType` schema
+  for the optional `metadata.profileType` field, including `periodType`
+  and `periodUnit` when available.

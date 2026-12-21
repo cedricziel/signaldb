@@ -172,8 +172,15 @@ Any other `do_get` ticket (including `find_trace:...`, `search_traces:...`, and 
 | `query_metric_labels:{tenant_slug}:{dataset_slug}:{params_json}` | Prometheus label names for matching series. |
 | `query_metric_label_values:{tenant_slug}:{dataset_slug}:{label}:{params_json}` | Distinct values of one Prometheus label for matching series. |
 | `query_metric_series:{tenant_slug}:{dataset_slug}:{params_json}` | Distinct Prometheus series matching at least one selector. |
+| `profile_flamegraph:{tenant_slug}:{dataset_slug}:{params_json}` | Single JSON document with the flamegraph fields at the top level. `totals` contains one Unix-second and tick-count pair per selected profile. The router buckets these pairs for the timeline. |
+| `profile_types:{tenant_slug}:{dataset_slug}[:{params_json}]` | Distinct `profile_type` strings (`sample_type:sample_unit`) with `period_type` and `period_unit` columns. An unknown or conflicting period yields empty strings. |
 | `query_ir:{tenant_slug}:{dataset_slug}:{params_json}`                        | Native Query IR (`IrQueryParams` as JSON: a versioned IR `document` plus the server-stamped `now_ns` for deterministic relative-time resolution). The querier validates and lowers the single-signal IR to a DataFusion plan; returns the declared `rows`/`series`/`table` envelope, or a one-row `flamegraph_json`/`graph_json` batch for the `flamegraph`/`graph` envelopes |
 | anything else                                                                | Treated as a raw SQL query executed via DataFusion                                                                                                                                                                                                                                                                                                                            |
+
+The Pyroscope router accepts older queriers that return only the graph or
+the first discovery column. It omits unavailable metadata and the timeline
+when the graph has no per-profile totals. The native `query_ir` flamegraph
+envelope is unchanged.
 
 The three Prometheus metadata tickets share `MetricMetadataParams`. The JSON
 contains inclusive `start` and `end` timestamps in Unix nanoseconds and a
