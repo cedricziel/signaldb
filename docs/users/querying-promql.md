@@ -140,6 +140,12 @@ satisfies any selector. For example, `match[]=reqs{code="500"}` on
 `/series` requires at least one selector. Omitting selectors on either label
 endpoint searches all series in the window.
 
+Within a selector, all matchers must hold, including any constraints on
+`__name__`. You can omit the metric name when at least one matcher rejects the
+empty string, as in `{job="api"}`. Regexes match the entire label value, so
+`{job=~"ap"}` excludes `api`. A missing label matches like an empty string.
+For example, `reqs{env=""}` includes series without an `env` label.
+
 First-party discovery does not use these endpoints: `signaldb-cli discover
 attributes --signal metrics [--tag NAME]` / `discover metrics`, and the MCP
 `discover_attributes`(`signal: "metrics"`) / `discover_metrics` tools go
