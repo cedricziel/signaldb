@@ -146,14 +146,27 @@ allowed_email_domains = ["example.com", "example.org"]
 A verified email whose domain is not on the list is refused and **no user is
 created** (the refusal does not disclose whether the address was known).
 
-> **The allowlist gates JIT creation only — not linking.** If a user already
-> exists in SignalDB (for example a password user, or one provisioned earlier)
-> and the IdP asserts their **verified** email, that user can still link their
-> OIDC identity and sign in, even when their email domain is outside
-> `allowed_email_domains`. The allowlist governs who may create a *new* account
-> by SSO; it does not retroactively restrict already-known accounts from
-> linking. To keep an existing user out, disable that user rather than relying
-> on the allowlist.
+By default the allowlist gates JIT creation only, not linking. If a user already
+exists in SignalDB (for example a password user, or one provisioned earlier)
+and the IdP asserts their **verified** email, that user can still link their
+OIDC identity and sign in, even when their email domain is outside
+`allowed_email_domains`.
+
+To make the allowlist a hard boundary for linking too, opt in:
+
+```toml
+[auth.oidc]
+# ...
+allowed_email_domains = ["example.com"]
+allowlist_applies_to_linking = true
+```
+
+With this set, a verified email outside the list is refused at linking the
+same way as at creation: the login fails with the generic SSO error, and no
+session or link is created. Users who already carry the IdP identity (from an
+earlier SSO login) are not affected; to keep one of them out, disable the
+user. Setting `allowlist_applies_to_linking = true` without
+`allowed_email_domains` fails startup.
 
 ## Map IdP groups to tenant roles
 

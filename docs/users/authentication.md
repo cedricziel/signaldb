@@ -152,7 +152,9 @@ SSO login links the two: afterward either door (password or SSO) reaches the
 same account and the same memberships. SignalDB only links on a
 provider-asserted `email_verified: true`, read from the ID token or, when the
 ID token omits it, from the provider's userinfo endpoint. An unverified email
-is treated as no match, so it can never take over an existing account.
+is treated as no match, so it can never take over an existing account. Your
+operator can also restrict linking to their allowed email domains; outside
+them, the SSO login is refused and you keep signing in with your password.
 
 **SSO-only accounts and the password form.** An account created via SSO has no
 password, so the email/password form will not log it in — submitting any
