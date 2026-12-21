@@ -23,7 +23,7 @@ sidebar and the add-filter chip's key/value boxes come from the IR's
 `describe` stage ([Discovery](querying-ir.md#discovery--what-can-i-query)),
 not the Loki-compatible API, so a bookmarked URL from before this only
 resolves its two Loki-spelled chips (`level`, `service_name`) to their IR
-equivalents (`severity_text`, `service.name`) on load. The traces tab's facet
+equivalents (`severity_text`, `service.name`) on load. The traces tab's custom grouping
 key picker is likewise `describe: fields` on `traces`, replacing the Tempo
 tag-name endpoint, and trace search itself (the list, the group table, the
 volume chart) is a Query IR read on `traces` — root spans, filtered by the
@@ -40,6 +40,15 @@ attribute keys/values are `describe: fields`/`values`. Any `describe:
 values` answer that isn't a free, exact, declared set (a statistics sketch
 or a sampled scan) is marked "partial list" in the picker. It also hosts the OAuth
 connector **consent screen** at `/oauth/consent` (see [MCP](mcp.md)).
+
+Expand a log field or type a key in **+ filter** or the trace **Group by
+attribute** box to see its type and origin. Where statistics exist, coverage
+shows the fraction of records carrying the field. The distinct value count
+is an estimate (≈) or a lower bound (≥). Missing figures are unknown.
+The discovery summary shows how the list was obtained, the scope and date
+of the statistics, and whether coverage is partial or the list was truncated.
+Tenant-wide statistics can include keys outside the selected time range.
+The log filter picker excludes known retrieval-only fields.
 
 ![Explore UI logs view: virtualized log list with level colors, a volume histogram with bucket-width and log-scale controls, and the fields sidebar](../assets/screenshots/explore-logs.png)
 

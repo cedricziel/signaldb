@@ -677,7 +677,8 @@ describe("TracesView group list", () => {
       "http.retries",
     ]);
     expect(options[0]).toHaveTextContent("The matched route.");
-    expect(options[0]).toHaveTextContent("seen");
+    expect(options[0]).toHaveTextContent("string · observed");
+    expect(list).toHaveTextContent("Metadata · tenant-wide · no statistics yet");
 
     await userEvent.click(options[1]!);
     expect(update).toHaveBeenCalledWith({

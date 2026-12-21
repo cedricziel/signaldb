@@ -8,6 +8,7 @@
 import type {
   DiscoveredField,
   IrDescribe,
+  MetadataResult,
   QueryIrRequest,
   QueryIrResponse,
 } from "../gen";
@@ -45,10 +46,15 @@ export async function fields(
   source: string,
   range: ResolvedRange,
 ): Promise<DiscoveredField[]> {
-  const res = await runIrQuery(
-    describeDoc(source, range, { target: "fields" }),
-  );
-  return res.metadata?.fields ?? [];
+  return (await fieldMetadata(source, range))?.fields ?? [];
+}
+
+export async function fieldMetadata(
+  source: string,
+  range: ResolvedRange,
+): Promise<MetadataResult | null> {
+  const res = await runIrQuery(describeDoc(source, range, { target: "fields" }));
+  return res.metadata ?? null;
 }
 
 async function topValuesFromData(

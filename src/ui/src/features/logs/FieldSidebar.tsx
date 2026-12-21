@@ -1,3 +1,5 @@
+import type { MetadataResult } from "../../api/gen";
+import { discoveryHint, fieldHint } from "../../lib/fieldDiscovery";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { values as describeValues } from "../../api/ir/discovery";
@@ -18,6 +20,7 @@ import { groupFields, type FieldGroup } from "./fieldGroups";
 
 interface Props {
   labels: string[];
+  discovery?: MetadataResult | null;
   loading?: boolean;
   error?: unknown;
   range: ResolvedRange;
@@ -25,14 +28,9 @@ interface Props {
   onAddFilter: (filter: LabelFilter) => void;
 }
 
-/**
- * Fields panel: label names from the Loki labels endpoint, grouped by
- * semantic title once the schema registry resolves them (flat and
- * alphabetical until then), values on expand. Presence/cardinality stats
- * arrive with the native fields API.
- */
 export function FieldSidebar({
   labels,
+  discovery,
   loading,
   error,
   range,
@@ -45,6 +43,7 @@ export function FieldSidebar({
     () => new Set(),
   );
 
+  const selected = discovery?.fields?.find((f) => f.name === open);
   const semantics = useSemantics(labels);
   const groups = useMemo(
     () => groupFields(labels, semantics),
@@ -82,13 +81,18 @@ export function FieldSidebar({
         onChange={(e) => setFilterText(e.target.value)}
       />
       <div className="fieldlist">
+        {discovery && (
+          <div className="fieldvals-note">{discoveryHint(discovery)}</div>
+        )}
         {loading && <div role="status">Loading fields…</div>}
         {error != null && <QueryError what="fields" error={error} />}
-        {!loading && error == null && (labels.length === 0 || !visibleGroups.length) && (
-          <div className="fieldlist-empty" role="status">
-            {filtering ? "No matching fields" : "No fields in this range"}
-          </div>
-        )}
+        {!loading &&
+          error == null &&
+          (labels.length === 0 || !visibleGroups.length) && (
+            <div className="fieldlist-empty" role="status">
+              {filtering ? "No matching fields" : "No fields in this range"}
+            </div>
+          )}
         {visibleGroups.map((group) => (
           <FieldGroupSection
             key={group.id}
@@ -97,6 +101,7 @@ export function FieldSidebar({
             collapsed={!filtering && collapsed.has(group.id)}
             onToggle={() => toggleGroup(group.id)}
             semantics={semantics}
+            hint={selected && fieldHint(selected)}
             open={open}
             setOpen={setOpen}
             range={range}
@@ -115,6 +120,7 @@ function FieldGroupSection({
   collapsed,
   onToggle,
   semantics,
+  hint,
   open,
   setOpen,
   range,
@@ -126,6 +132,7 @@ function FieldGroupSection({
   collapsed: boolean;
   onToggle: () => void;
   semantics: SemanticsMap;
+  hint?: string;
   open: string | null;
   setOpen: (label: string | null) => void;
   range: ResolvedRange;
@@ -151,6 +158,7 @@ function FieldGroupSection({
             key={label}
             label={label}
             semantics={semantics.get(label)}
+            hint={hint}
             open={open === label}
             onToggle={() => setOpen(open === label ? null : label)}
             range={range}
@@ -165,6 +173,7 @@ function FieldGroupSection({
 function FieldRow({
   label,
   semantics,
+  hint,
   open,
   onToggle,
   range,
@@ -173,6 +182,7 @@ function FieldRow({
 }: {
   label: string;
   semantics: AttributeSemantics | undefined;
+  hint?: string;
   open: boolean;
   onToggle: () => void;
   range: ResolvedRange;
@@ -200,6 +210,7 @@ function FieldRow({
         </button>
         <SemanticInfo name={label} semantics={semantics} />
       </div>
+      {open && hint && <div className="fieldvals-note">{hint}</div>}
       {open && (
         <FieldValues
           label={label}

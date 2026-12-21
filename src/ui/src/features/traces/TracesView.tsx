@@ -8,7 +8,7 @@ import {
   type SpanEventView,
   type TempoSpan,
 } from "../../api/traceTypes";
-import { fields as describeFields } from "../../api/ir/discovery";
+import { fieldMetadata } from "../../api/ir/discovery";
 import { ApiError } from "../../api/http";
 import { fetchLinkedFrom, fetchTraceDetail } from "../../api/traceDetail";
 import { EmptyState } from "../../components/EmptyState";
@@ -532,14 +532,8 @@ function DimensionPickers({
  * Free-text "group by attribute" input: the group table is a server-side
  * aggregate with no trace sample to derive attribute names from, so this is
  * how a user reaches a field the built-in dimensions don't cover. Suggests
- * the attribute keys actually observed in the window (`/api/search/tags`,
- * #1073) merged with schema-registry hits, the same combobox as the logs
- * tab's filter-key input (`FilterChips`) — see `AttributeKeyInput`.
+ * Query IR fields merged with schema-registry hits.
  */
-// Stable empty list so a pending tag query does not hand the combobox a
-// fresh array (and a fresh suggestion memo) on every render.
-const NO_TAGS: string[] = [];
-
 function CustomDimensionInput({
   range,
   rangeKey,
@@ -550,12 +544,16 @@ function CustomDimensionInput({
   onSubmit: (dim: string) => void;
 }) {
   const [value, setValue] = useState("");
-  const tags = useQuery({
+  const fields = useQuery({
     queryKey: ["ir-trace-fields", rangeKey],
-    queryFn: () =>
-      describeFields("traces", range).then((fs) => fs.map((f) => f.name)),
+    queryFn: () => fieldMetadata("traces", range),
     staleTime: 60_000,
   });
+
+  const names = useMemo(
+    () => fields.data?.fields?.map((f) => f.name) ?? [],
+    [fields.data],
+  );
 
   const submit = (dim: string) => {
     const trimmed = dim.trim();
@@ -576,7 +574,8 @@ function CustomDimensionInput({
         value={value}
         onChange={setValue}
         onPick={submit}
-        observed={tags.data ?? NO_TAGS}
+        observed={names}
+        discovery={fields.data}
         ariaLabel="Custom dimension"
         placeholder="Group by attribute…"
       />
