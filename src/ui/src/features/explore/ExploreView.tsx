@@ -1,3 +1,4 @@
+import { useReducer } from "react";
 import { RefreshButton } from "../../components/RefreshButton";
 import { TimeRangePicker } from "../../components/TimeRangePicker";
 import { CatalogView } from "../catalog/CatalogView";
@@ -18,6 +19,7 @@ interface Props {
 }
 
 export function ExploreView({ state, update }: Props) {
+  const [refreshRevision, refreshTail] = useReducer((n: number) => n + 1, 0);
   // Checked against a relative placeholder range so this isolates the
   // signal-only half of supportsLive's check, kept distinct from the range
   // check below so the button's title can name the actual reason.
@@ -48,7 +50,7 @@ export function ExploreView({ state, update }: Props) {
             range={state.range}
             onChange={(range) => update({ range })}
           />
-          <RefreshButton />
+          <RefreshButton onRefresh={refreshTail} />
           <button
             className="livebtn btn"
             aria-pressed={liveDisabled ? false : state.live}
@@ -66,7 +68,11 @@ export function ExploreView({ state, update }: Props) {
         <CatalogView state={viewState} update={update} />
       )}
       {state.signal === "logs" && (
-        <LogsView state={viewState} update={update} />
+        <LogsView
+          state={viewState}
+          update={update}
+          refreshRevision={refreshRevision}
+        />
       )}
       {state.signal === "traces" && (
         <TracesView state={viewState} update={update} />

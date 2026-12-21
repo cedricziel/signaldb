@@ -17,6 +17,8 @@ import {
   renderWithClient,
   stubFetchRoutes,
 } from "../../test/render";
+import { MemoryRouter } from "react-router";
+import { ExploreView } from "../explore/ExploreView";
 import { LogsView } from "./LogsView";
 
 afterEach(() => {
@@ -102,7 +104,14 @@ describe("LogsView", () => {
         body: describeFieldsResponse([]),
       },
     ]);
-    renderView({ live: true });
+    renderWithClient(
+      <MemoryRouter>
+        <ExploreView
+          state={{ ...DEFAULT_STATE, live: true }}
+          update={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
     expect(await screen.findByText("tailed line")).toBeInTheDocument();
     const tailDoc = bodies.find(isRowsQuery) as {
       irVersion: number;
@@ -114,6 +123,75 @@ describe("LogsView", () => {
     expect(tailDoc.tail).toEqual({});
     expect(tailDoc.range.to).toBe("now");
     expect(JSON.stringify(tailDoc.pipeline)).not.toContain("order");
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(bodies.filter(isRowsQuery)).toHaveLength(2));
+    expect(bodies.filter(isRowsQuery)[1]).toEqual(tailDoc);
+  });
+
+  it("expires rows outside the rolling range on an empty cursor poll", async () => {
+    const tail = {
+      cursor: "c1",
+      settled_through_ns: 300_000_000_000,
+      settle_ns: 10_000_000_000,
+      caught_up: false,
+    };
+    stubFetchRoutes([
+      {
+        match: "/api/v1/query",
+        bodyMatch: isRowsQuery,
+        body: {
+          ...irLogRowsResponse([
+            { tsNs: "10000000000", body: "expired" },
+            { tsNs: "11000000000", body: "boundary" },
+          ]),
+          tail,
+        },
+      },
+      {
+        match: "/api/v1/query",
+        bodyMatch: (b) =>
+          (b as { tail?: { cursor?: string } }).tail?.cursor === "c1",
+        body: {
+          ...irLogRowsResponse([]),
+          tail: {
+            ...tail,
+            settled_through_ns: 301_000_000_000,
+            caught_up: true,
+          },
+        },
+      },
+      { match: "/api/v1/query", bodyMatch: isSeriesQuery, body: emptyIrSeries },
+      {
+        match: "/api/v1/query",
+        bodyMatch: isFieldsQuery,
+        body: emptyDescribeFields,
+      },
+    ]);
+    renderView({ live: true, range: { type: "relative", seconds: 300 } });
+    expect(await screen.findByText("1 row")).toBeInTheDocument();
+    expect(screen.getByText("boundary")).toBeInTheDocument();
+    expect(screen.queryByText("expired")).toBeNull();
+  });
+
+  it("shows a failed first poll without claiming there are no logs", async () => {
+    stubFetchRoutes([
+      { match: "/api/v1/query", status: 400, body: { error: "bad filter" } },
+      { match: "/api/v1/query", bodyMatch: isSeriesQuery, body: emptyIrSeries },
+      {
+        match: "/api/v1/query",
+        bodyMatch: isFieldsQuery,
+        body: emptyDescribeFields,
+      },
+    ]);
+    renderWithClient(
+      <MemoryRouter>
+        <LogsView state={{ ...DEFAULT_STATE, live: true }} update={vi.fn()} />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("bad filter");
+    expect(screen.queryByText("No log lines in this range")).toBeNull();
+    expect(screen.queryByText("0 rows")).toBeNull();
   });
 
   it("renders fetched log rows and the row count", async () => {

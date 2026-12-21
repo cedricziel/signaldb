@@ -68,7 +68,7 @@ describe("useIrTail", () => {
         : response(call === 1 ? ["c"] : [], "c2", true),
     );
     const { result, unmount } = renderHook(() =>
-      useIrTail(doc, bodies, 10, 60_000),
+      useIrTail(doc, bodies, 10, { intervalMs: 60_000 }),
     );
 
     await waitFor(() => expect(result.current.rows).toEqual(["c", "b", "a"]));
@@ -82,27 +82,51 @@ describe("useIrTail", () => {
 
   it("keeps at most `cap` rows and does nothing without a document", async () => {
     stubApiFetch(response(["a", "b", "c"], "c1", true));
-    const { result } = renderHook(() => useIrTail(doc, bodies, 2, 60_000));
+    const { result } = renderHook(() =>
+      useIrTail(doc, bodies, 2, { intervalMs: 60_000 }),
+    );
     await waitFor(() => expect(result.current.rows).toEqual(["c", "b"]));
 
     const idle = renderHook(() => useIrTail(null, bodies, 2));
     expect(idle.result.current.started).toBe(false);
   });
 
-  it("restarts without a cursor after a 410 and keeps a lag warning", async () => {
-    const tails = stubCalls((call) =>
-      call === 0
-        ? [200, response(["a"], "c2", false)]
-        : call === 1
-          ? [410, failure]
-          : [200, response(["b"], "c3", call < 3 ? false : true)],
+  it.each([400, 410])(
+    "replaces replayed rows after a %i and keeps lag warnings",
+    async (status) => {
+      const tails = stubCalls((call) =>
+        call === 0
+          ? [200, response(["a"], "c2", false)]
+          : call === 1
+            ? [status, failure]
+            : [200, response(call === 2 ? ["a", "a", "b"] : [], "c3", true)],
+      );
+      const { result, unmount } = renderHook(() =>
+        useIrTail(doc, bodies, 10, { intervalMs: 1 }),
+      );
+      await waitFor(() => expect(tails.length).toBeGreaterThanOrEqual(3));
+      expect(tails.slice(0, 3)).toEqual([{}, { cursor: "c2" }, {}]);
+      await waitFor(() => expect(result.current.rows).toEqual(["b", "a", "a"]));
+      expect(result.current.warnings.map((w) => w.code)).toContain(
+        "tail_lagged",
+      );
+      unmount();
+    },
+  );
+
+  it("starts a new snapshot when only the tenant changes", async () => {
+    const calls = stubApiFetch((i: number) =>
+      response([i === 0 ? "old" : "new"], "c1", true),
     );
-    const { result, unmount } = renderHook(() => useIrTail(doc, bodies, 10, 1));
-    await waitFor(() => expect(tails.length).toBeGreaterThanOrEqual(3));
-    expect(tails.slice(0, 3)).toEqual([{}, { cursor: "c2" }, {}]);
-    await waitFor(() => expect(result.current.rows[0]).toBe("b"));
-    expect(result.current.warnings.map((w) => w.code)).toContain("tail_lagged");
-    unmount();
+    const { result, rerender } = renderHook(
+      (scope) => useIrTail(doc, bodies, 10, { scope }),
+      { initialProps: "tenant-a" },
+    );
+    await waitFor(() => expect(result.current.rows).toEqual(["old"]));
+    rerender("tenant-b");
+    expect(result.current.rows).toEqual([]);
+    await waitFor(() => expect(result.current.rows).toEqual(["new"]));
+    expect((calls[1]!.body as QueryIrRequest).tail).toEqual({});
   });
 
   it("treats a response without a tail as an error and keeps the cursor", async () => {
@@ -112,7 +136,9 @@ describe("useIrTail", () => {
         ? [200, response(["a"], "c1", false)]
         : [200, call === 1 ? untailed : response([], "c1", true)],
     );
-    const { result, unmount } = renderHook(() => useIrTail(doc, bodies, 10, 1));
+    const { result, unmount } = renderHook(() =>
+      useIrTail(doc, bodies, 10, { intervalMs: 1 }),
+    );
     await waitFor(() => expect(tails.length).toBeGreaterThanOrEqual(3));
     expect(tails[2]).toEqual({ cursor: "c1" });
     expect(result.current.rows).toEqual(["a"]);
