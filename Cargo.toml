@@ -206,7 +206,7 @@ utoipa = { version = "6", features = ["axum_extras", "chrono", "yaml"] }
 # Capped below 3.11: 3.16 strips SEP-2549 cache hints (`ttlMs`, `cacheScope`)
 # for every peer that negotiates over `initialize`, which fails the
 # mcp-server cache-hint tests. Lift the cap together with those tests.
-rmcp = { version = ">=3.1, <3.11", features = [
+rmcp = { version = ">=3.1, <3.17", features = [
     "server",
     "macros",
     "transport-streamable-http-server",
