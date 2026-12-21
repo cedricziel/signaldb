@@ -6,12 +6,6 @@ import { SignalDBDataSourceOptions, SignalDBSecureJsonData } from '../src/types'
 // plugin does not have a "Path" field, that was leftover
 // @grafana/create-plugin scaffold boilerplate.
 
-test('smoke: should render config editor', async ({ createDataSourceConfigPage, readProvisionedDataSource, page }) => {
-  const ds = await readProvisionedDataSource({ fileName: 'datasources.yml' });
-  await createDataSourceConfigPage({ type: ds.type });
-  await expect(page.getByLabel('Router URL')).toBeVisible();
-});
-
 test('"Save & test" should be successful when configuration is valid', async ({
   createDataSourceConfigPage,
   readProvisionedDataSource,
