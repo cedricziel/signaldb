@@ -174,8 +174,9 @@ describe("QueryView", () => {
 
     fireEvent.click(screen.getByText("Run"));
 
-    await screen.findByText(/statusCode' is not a logical field/);
-    await screen.findByText(/Did you mean status\.code\?/);
+    const warning = await screen.findByRole("status");
+    expect(warning).toHaveTextContent("statusCode' is not a logical field");
+    expect(warning).toHaveTextContent("Did you mean status.code?");
   });
 
   it("selects profile summaries and renders their generic rows envelope", async () => {

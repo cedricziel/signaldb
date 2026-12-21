@@ -1,13 +1,17 @@
 import { expect, test } from "./fixtures";
 
-test("metrics view loads without error against seeded data", async ({
+test("metric picker lists names discovered from seeded data", async ({
   page,
   liveEnv,
 }) => {
   await page.goto(
     `/metrics?tenant=${liveEnv.tenant}&dataset=${liveEnv.dataset}`,
   );
-  await expect(page.getByText("Could not load")).toHaveCount(0, {
+  await page.getByRole("combobox", { name: "Metric", exact: true }).click();
+  const suggestions = page.getByRole("listbox", {
+    name: "Metric name suggestions",
+  });
+  await expect(suggestions.getByRole("option").first()).toBeVisible({
     timeout: 15_000,
   });
 });

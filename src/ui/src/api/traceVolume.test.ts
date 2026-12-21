@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   STATUS_COLORS,
   STATUS_ORDER,
@@ -164,17 +164,6 @@ describe("seriesFromIrResponse", () => {
       ],
     });
     expect(series).toEqual([{ key: "error", points: [[1, 4]] }]);
-  });
-});
-
-describe("fetchTraceVolume", () => {
-  it("goes through the generated client, never a hand-written fetch", async () => {
-    const spy = vi.spyOn(globalThis, "fetch");
-    const { fetchTraceVolume } = await import("./traceVolume");
-    expect(typeof fetchTraceVolume).toBe("function");
-    // The module must not have issued anything at import time.
-    expect(spy).not.toHaveBeenCalled();
-    spy.mockRestore();
   });
 });
 

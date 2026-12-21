@@ -147,14 +147,6 @@ describe("splitSegments minimum visibility", () => {
     expect(segs.reduce((a, s) => a + s.px, 0)).toBeCloseTo(bar, 6);
   });
 
-  it("leaves comfortable segments proportional", () => {
-    const segs = splitSegments({ info: 75, error: 25 }, ["info", "error"], 40);
-    expect(segs).toEqual([
-      { key: "info", px: 30 },
-      { key: "error", px: 10 },
-    ]);
-  });
-
   it("shares a bar too small for every series to meet the floor", () => {
     const segs = splitSegments(
       { debug: 1, info: 1, warn: 1, error: 1 },

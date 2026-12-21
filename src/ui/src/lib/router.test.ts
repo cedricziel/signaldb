@@ -23,21 +23,12 @@ describe("goBackOr", () => {
     expect(fallback).not.toHaveBeenCalled();
   });
 
-  it("runs the fallback when this is the first entry in the session", () => {
-    setHistoryIdx(0);
-    const navigate = vi.fn() as unknown as NavigateFunction;
-    const fallback = vi.fn();
-    goBackOr(navigate, fallback);
-    expect(navigate).not.toHaveBeenCalled();
-    expect(fallback).toHaveBeenCalledTimes(1);
-  });
-
   it("runs the fallback when idx is 0 even though a replace navigation gave the entry a fresh key", () => {
     // The bug this guards against: a page reached via a `replace` (e.g. from
     // /login) gets a non-"default" `location.key`, but `replace` overwrites
     // the current entry rather than adding one, so `idx` stays 0 — there is
     // still nothing in-app behind it.
-    setHistoryIdx(0);
+    window.history.replaceState({ idx: 0, key: "after-login" }, "");
     const navigate = vi.fn() as unknown as NavigateFunction;
     const fallback = vi.fn();
     goBackOr(navigate, fallback);
