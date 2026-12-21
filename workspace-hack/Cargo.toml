@@ -144,7 +144,7 @@ sha2-93f6ce9d446188ac = { package = "sha2", version = "0.10", features = ["oid"]
 sha2-a6292c17cd707f01 = { package = "sha2", version = "0.11", features = ["zeroize"] }
 slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
-spin = { version = "0.9" }
+spin = { version = "0.12" }
 sqlparser = { version = "0.63", features = ["visitor"] }
 strum = { version = "0.28", features = ["derive"] }
 subtle = { version = "2", features = ["const-generics"] }
@@ -257,7 +257,7 @@ sha2-93f6ce9d446188ac = { package = "sha2", version = "0.10", features = ["oid"]
 sha2-a6292c17cd707f01 = { package = "sha2", version = "0.11", features = ["zeroize"] }
 slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
-spin = { version = "0.9" }
+spin = { version = "0.12" }
 sqlparser = { version = "0.63", features = ["visitor"] }
 strum = { version = "0.28", features = ["derive"] }
 subtle = { version = "2", features = ["const-generics"] }
