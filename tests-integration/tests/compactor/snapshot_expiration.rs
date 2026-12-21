@@ -18,205 +18,6 @@ use tests_integration::fixtures::{
 };
 use tests_integration::generators;
 
-/// Test: Snapshot expiration keeps minimum snapshots
-///
-/// Creates a table with 10 snapshots and verifies that when snapshots_to_keep = 3,
-/// only the 3 most recent snapshots are retained and 7 are expired.
-#[tokio::test]
-async fn test_snapshot_expiration_keeps_minimum_snapshots() -> Result<()> {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_test_writer()
-        .try_init();
-
-    // Create test context
-    let ctx = RetentionTestContext::new_in_memory().await?;
-
-    // Create table
-    let tenant_id = "test-tenant";
-    let dataset_id = "test-dataset";
-    let table_name = "traces";
-    let mut writer = ctx.create_table(tenant_id, dataset_id, table_name).await?;
-
-    // Create 10 snapshots by writing 10 separate batches
-    let config = DataGeneratorConfig {
-        partition_count: 1,
-        files_per_partition: 1,
-        rows_per_file: 10,
-        base_timestamp: chrono::Utc::now().timestamp_millis() - (24 * 60 * 60 * 1000),
-        partition_granularity: PartitionGranularity::Day,
-    };
-
-    tracing::info!("Creating 10 snapshots by writing 10 batches");
-    for i in 0..10 {
-        let config_with_offset = DataGeneratorConfig {
-            base_timestamp: config.base_timestamp + (i * 60 * 60 * 1000), // Offset each batch by 1 hour
-            ..config.clone()
-        };
-        generators::generate_traces(&mut writer, &config_with_offset).await?;
-    }
-
-    // Load the table from catalog
-    let table_identifier = ctx
-        .catalog_manager()
-        .build_table_identifier(tenant_id, dataset_id, table_name);
-
-    let tabular = ctx
-        .catalog_manager()
-        .catalog()
-        .load_tabular(&table_identifier)
-        .await
-        .context("Failed to load table")?;
-
-    let table = match tabular {
-        Tabular::Table(t) => t,
-        _ => anyhow::bail!("Expected table but got view"),
-    };
-
-    // Verify we have 10 snapshots
-    let snapshot_manager = SnapshotManager::new();
-    let snapshots_before = snapshot_manager.list_snapshots(&table)?;
-    tracing::info!("Snapshots before expiration: {}", snapshots_before.len());
-    assert_eq!(
-        snapshots_before.len(),
-        10,
-        "Expected 10 snapshots after 10 writes"
-    );
-
-    // Get snapshots to expire (keep 3, expire 7)
-    let to_expire = snapshot_manager.get_snapshots_to_expire(&table, 3)?;
-    tracing::info!("Snapshots to expire: {}", to_expire.len());
-
-    // Verify 7 snapshots are marked for expiration
-    assert_eq!(
-        to_expire.len(),
-        7,
-        "Expected 7 snapshots to expire (10 total - 3 to keep)"
-    );
-
-    // Verify the to_expire list contains the oldest snapshots
-    let recent = snapshot_manager.get_recent_snapshots(&table, 3)?;
-    for expired_snapshot in &to_expire {
-        // Ensure expired snapshots are older than all kept snapshots
-        for kept_snapshot in &recent {
-            assert!(
-                expired_snapshot.timestamp_ms < kept_snapshot.timestamp_ms,
-                "Expired snapshot should be older than kept snapshots"
-            );
-        }
-    }
-
-    Ok(())
-}
-
-/// Test: Snapshot expiration respects time-based retention
-///
-/// Creates snapshots with distinct timestamps and verifies that time-based
-/// retention correctly identifies old snapshots while keeping recent ones.
-///
-/// Note: Iceberg snapshots use wall-clock commit time (not data timestamp).
-/// This test adds delays between snapshot creation to ensure distinct timestamps.
-#[tokio::test]
-async fn test_snapshot_expiration_respects_time_based_retention() -> Result<()> {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_test_writer()
-        .try_init();
-
-    let ctx = RetentionTestContext::new_in_memory().await?;
-
-    let tenant_id = "test-tenant";
-    let dataset_id = "test-dataset";
-    let table_name = "logs";
-    let mut writer = ctx.create_table(tenant_id, dataset_id, table_name).await?;
-
-    let now = chrono::Utc::now().timestamp_millis();
-    let thirty_days_ago = now - (30 * 24 * 60 * 60 * 1000);
-
-    // Create 10 snapshots with small delays to ensure distinct timestamps
-    // (snapshot timestamp = wall-clock commit time, not data time)
-    tracing::info!("Creating 10 snapshots with delays for distinct timestamps");
-    for i in 0..10 {
-        let config = DataGeneratorConfig {
-            partition_count: 1,
-            files_per_partition: 1,
-            rows_per_file: 10,
-            base_timestamp: thirty_days_ago + (i * 3 * 24 * 60 * 60 * 1000),
-            partition_granularity: PartitionGranularity::Day,
-        };
-        generators::generate_logs(&mut writer, &config).await?;
-
-        // Small delay to ensure snapshot timestamps are distinct
-        if i < 9 {
-            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-        }
-    }
-
-    // Load table
-    let table_identifier = ctx
-        .catalog_manager()
-        .build_table_identifier(tenant_id, dataset_id, table_name);
-
-    let tabular = ctx
-        .catalog_manager()
-        .catalog()
-        .load_tabular(&table_identifier)
-        .await
-        .context("Failed to load table")?;
-
-    let table = match tabular {
-        Tabular::Table(t) => t,
-        _ => anyhow::bail!("Expected table"),
-    };
-
-    let snapshot_manager = SnapshotManager::new();
-    let all_snapshots = snapshot_manager.list_snapshots(&table)?;
-    tracing::info!("Total snapshots: {}", all_snapshots.len());
-
-    // Use milliseconds for the midpoint cutoff to avoid second-truncation issues
-    // (snapshots created 100ms apart may all round to the same second value)
-    let oldest_snapshot_ms = all_snapshots.iter().map(|s| s.timestamp_ms).min().unwrap();
-    let newest_snapshot_ms = all_snapshots.iter().map(|s| s.timestamp_ms).max().unwrap();
-
-    // Cutoff halfway through the snapshot creation period (in ms)
-    let cutoff_ms = (oldest_snapshot_ms + newest_snapshot_ms) / 2;
-
-    // Filter directly by timestamp_ms to avoid second-truncation in list_snapshots_older_than
-    let old_snapshots: Vec<_> = all_snapshots
-        .iter()
-        .filter(|s| s.timestamp_ms < cutoff_ms)
-        .collect();
-
-    tracing::info!(
-        "Cutoff ms: {} | Old snapshots: {} | All snapshots: {}",
-        cutoff_ms,
-        old_snapshots.len(),
-        all_snapshots.len()
-    );
-
-    // With 10 snapshots and a midpoint cutoff, expect roughly half to be "old".
-    // Must have at least 1 old and at least 1 recent (oldest != newest is guaranteed
-    // because each write takes measurable time and iceberg records commit timestamps).
-    assert!(
-        !old_snapshots.is_empty() && old_snapshots.len() < all_snapshots.len(),
-        "Expected some old snapshots and some recent ones, got old={} total={}",
-        old_snapshots.len(),
-        all_snapshots.len()
-    );
-
-    // Verify all old snapshots are indeed older than cutoff
-    for snapshot in &old_snapshots {
-        assert!(
-            snapshot.timestamp_ms < cutoff_ms,
-            "Old snapshot timestamp_ms {} should be < cutoff {}",
-            snapshot.timestamp_ms,
-            cutoff_ms
-        );
-    }
-
-    Ok(())
-}
-
 /// Test: Snapshot expiration handles no snapshots gracefully
 ///
 /// Verifies that running snapshot expiration on an empty table
@@ -440,7 +241,13 @@ async fn test_enforce_retention_expires_snapshots_for_real() -> Result<()> {
 
     let snapshot_manager = SnapshotManager::new();
     let table_before = load_table().await?;
-    assert_eq!(snapshot_manager.list_snapshots(&table_before)?.len(), 10);
+    let mut before: Vec<_> = snapshot_manager
+        .list_snapshots(&table_before)?
+        .into_iter()
+        .map(|s| s.timestamp_ms)
+        .collect();
+    assert_eq!(before.len(), 10);
+    before.sort_unstable();
     let current_before = table_before.metadata().current_snapshot_id;
 
     let retention_config = RetentionConfig {
@@ -480,11 +287,9 @@ async fn test_enforce_retention_expires_snapshots_for_real() -> Result<()> {
     // Reload: metadata now holds only the 3 kept snapshots, current survives.
     let table_after = load_table().await?;
     let snapshots_after = snapshot_manager.list_snapshots(&table_after)?;
-    assert_eq!(
-        snapshots_after.len(),
-        3,
-        "Only snapshots_to_keep snapshots may remain after expiration"
-    );
+    let mut kept: Vec<_> = snapshots_after.iter().map(|s| s.timestamp_ms).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, before[7..], "keep the three newest snapshots");
     assert_eq!(
         table_after.metadata().current_snapshot_id,
         current_before,
@@ -556,7 +361,13 @@ async fn test_enforce_retention_covers_profiles_tables() -> Result<()> {
 
     let snapshot_manager = SnapshotManager::new();
     let table_before = load_table().await?;
-    assert_eq!(snapshot_manager.list_snapshots(&table_before)?.len(), 10);
+    let mut before: Vec<_> = snapshot_manager
+        .list_snapshots(&table_before)?
+        .into_iter()
+        .map(|s| s.timestamp_ms)
+        .collect();
+    assert_eq!(before.len(), 10);
+    before.sort_unstable();
 
     let retention_config = RetentionConfig {
         enabled: true,

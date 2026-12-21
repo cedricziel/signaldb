@@ -172,13 +172,8 @@ alert examples: [docs/operations/compactor/operations.md](../../docs/operations/
 cargo test -p compactor
 
 # Integration tests (tests-integration/tests/compactor/)
-cargo test -p tests-integration --test basic_compaction
-cargo test -p tests-integration --test retention_cutoff
-cargo test -p tests-integration --test partition_drop
-cargo test -p tests-integration --test snapshot_expiration
-cargo test -p tests-integration --test orphan_cleanup
-cargo test -p tests-integration --test retention_failure_scenarios
-cargo test -p tests-integration --test multi_instance
+cargo test -p tests-integration --test integration compactor::
+cargo test -p tests-integration --test integration compactor::partition_drop::
 ```
 
 ## Documentation

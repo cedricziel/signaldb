@@ -73,9 +73,7 @@ async fn load_table(
 /// 0.13's `LocalFileSystem` is the real filesystem mtime
 /// (`object_store::local::last_modified` reads `Metadata::modified()`). The
 /// in-memory store used by every other test in this suite cannot backdate
-/// that timestamp (see `orphan_cleanup.rs`'s
-/// `test_orphan_detection_finds_unreferenced_files`, which overrides
-/// `grace_period_hours` to 0 for exactly that reason), so this test is
+/// that timestamp, so this test is
 /// unavoidably backed by a real `file://` temp directory: it writes a
 /// genuinely unreferenced file, confirms the default grace period protects
 /// it while fresh, then backdates the physical file's mtime with
