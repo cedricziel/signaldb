@@ -265,11 +265,14 @@
 }
 
 .search-form {
+  display: flex;
+  gap: 6px;
   flex: 1;
   min-width: 160px;
 }
 
 .search-input {
+  min-width: 0;
   width: 100%;
   border: 1px solid var(--border);
   background: var(--surface2);
@@ -797,6 +800,7 @@ span.level-debug {
 
 .logdetail-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 10px;
 }

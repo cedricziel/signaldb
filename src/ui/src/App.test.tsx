@@ -759,7 +759,8 @@ describe("App", () => {
         { match: "/api/v1/query", body: { error: "boom" }, status: 500 },
       ]);
       renderApp("/logs");
-      expect(await screen.findByRole("alert")).toHaveTextContent(/boom/);
+      const error = await screen.findByText(/Could not load logs:.*boom/);
+      expect(error).toHaveAttribute("role", "alert");
       expect(window.location.pathname).toBe("/logs");
     });
   });

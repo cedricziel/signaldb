@@ -27,6 +27,7 @@ import { logScopes } from "./logScopes";
 
 interface Props {
   rows: LogRow[];
+  filtered?: boolean;
   onAddFilter: (filter: LabelFilter) => void;
   onOpenTrace: (traceId: string) => void;
   update: UpdateFn;
@@ -64,7 +65,13 @@ export function rowKey(row: LogRow): string {
   ].join("|");
 }
 
-export function LogList({ rows, onAddFilter, onOpenTrace, update }: Props) {
+export function LogList({
+  rows,
+  filtered,
+  onAddFilter,
+  onOpenTrace,
+  update,
+}: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [showDescriptions, toggleDescriptions] = useAttrDescriptions();
@@ -75,6 +82,20 @@ export function LogList({ rows, onAddFilter, onOpenTrace, update }: Props) {
     estimateSize: () => 26,
     overscan: 20,
   });
+
+  if (rows.length === 0 && filtered) {
+    return (
+      <EmptyState title="No matching logs in this range">
+        Widen the time range or{" "}
+        <button
+          className="btn"
+          onClick={() => update({ search: "", filters: [] })}
+        >
+          Clear search and filters
+        </button>
+      </EmptyState>
+    );
+  }
 
   if (rows.length === 0) {
     return (
@@ -182,27 +203,30 @@ function LogDetail({
           </button>
         )}
         <CopyValueButton value={row.body} label="log message" />
-        <button
+        <CopyValueButton
           className="btn"
-          onClick={() =>
-            navigator.clipboard?.writeText(
-              JSON.stringify(
-                {
-                  ...row.logAttributes,
-                  ...row.scopeAttributes,
-                  ...row.resourceAttributes,
-                  trace_id: row.traceId,
-                  span_id: row.spanId,
-                  body: row.body,
-                },
-                null,
-                2,
-              ),
-            )
-          }
-        >
-          Copy JSON
-        </button>
+          label="JSON"
+          text={["Copy JSON", "Copied JSON"]}
+          value={JSON.stringify(
+            {
+              ...row.logAttributes,
+              ...row.scopeAttributes,
+              ...row.resourceAttributes,
+              timestamp_ns: row.tsNs,
+              severity_text: row.severityText,
+              service_name: row.serviceName,
+              scope_name: row.scopeName,
+              trace_id: row.traceId,
+              span_id: row.spanId,
+              body: row.body,
+              log_attributes: row.logAttributes,
+              scope_attributes: row.scopeAttributes,
+              resource_attributes: row.resourceAttributes,
+            },
+            null,
+            2,
+          )}
+        />
         <DescriptionsToggle
           checked={showDescriptions}
           onToggle={onToggleDescriptions}

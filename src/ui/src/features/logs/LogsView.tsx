@@ -165,6 +165,9 @@ export function LogsView({ state, update, refreshRevision = 0 }: Props) {
               }
             }}
           />
+          {searchDraft !== state.search && (
+            <button type="submit" className="btn btn-primary">Search</button>
+          )}
         </form>
       </div>
 
@@ -175,6 +178,8 @@ export function LogsView({ state, update, refreshRevision = 0 }: Props) {
         >
           <FieldSidebar
             labels={labelNames}
+            loading={fields.isPending}
+            error={fields.error}
             range={resolvedForStep}
             rangeKey={rangeKey}
             onAddFilter={addFilter}
@@ -193,6 +198,9 @@ export function LogsView({ state, update, refreshRevision = 0 }: Props) {
             </span>
             {logs.isFetching && <span className="histo-note">updating…</span>}
           </div>
+          {histogram.isError && !rowsError && (
+            <QueryError what="log volume" error={histogram.error} />
+          )}
           {histogram.data && (
             <div className="histo-wrap">
               <Histogram
@@ -217,8 +225,9 @@ export function LogsView({ state, update, refreshRevision = 0 }: Props) {
           {!rows && rowsError == null && (
             <div className="loglist-empty">Loading…</div>
           )}
-          {rows && (
+          {rows && (rows.length > 0 || !rowsError) && (
             <LogList
+              filtered={state.filters.length > 0 || state.search !== ""}
               rows={rows}
               onAddFilter={addFilter}
               onOpenTrace={openTrace}

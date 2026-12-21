@@ -345,3 +345,40 @@ describe("LogsView", () => {
     expect(update).toHaveBeenCalledWith({ search: "" });
   });
 });
+
+it("offers Search only while a draft differs from the active query", async () => {
+  routes();
+  const { update } = renderView();
+  const box = screen.getByLabelText("Search in log lines");
+  fireEvent.change(box, { target: { value: "timeout" } });
+  expect(update).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Search" }));
+  expect(update).toHaveBeenCalledWith({ search: "timeout" });
+});
+
+it("clears a search and chips together after a filtered miss", async () => {
+  stubFetchRoutes([
+    { match: "/api/v1/query", bodyMatch: isRowsQuery, body: irLogRowsResponse([]) },
+    { match: "/api/v1/query", bodyMatch: isSeriesQuery, body: emptyIrSeries },
+    { match: "/api/v1/query", bodyMatch: isFieldsQuery, body: emptyDescribeFields },
+  ]);
+  const { update } = renderView({
+    search: "timeout",
+    filters: [{ label: "service.name", op: "=", value: "shop" }],
+  });
+  await userEvent.click(await screen.findByRole("button", { name: "Clear search and filters" }));
+  expect(update).toHaveBeenCalledWith({ search: "", filters: [] });
+});
+
+it("shows discovery and volume failures alongside successful log rows", async () => {
+  stubFetchRoutes([
+    { match: "/api/v1/query", status: 400, body: { error: "unavailable" } },
+    { match: "/api/v1/query", bodyMatch: isRowsQuery, body: irLogRowsResponse([
+      { tsNs: "1000000000", body: "found", serviceName: "shop", severityText: "info" },
+    ]) },
+  ]);
+  renderView();
+  expect(await screen.findByText("found")).toBeInTheDocument();
+  expect(await screen.findByText(/Could not load fields/)).toBeInTheDocument();
+  expect(await screen.findByText(/Could not load log volume/)).toBeInTheDocument();
+});
