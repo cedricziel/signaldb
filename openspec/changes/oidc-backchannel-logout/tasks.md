@@ -17,4 +17,4 @@
 
 ## 4. Docs
 
-- [ ] 4.1 Document the URL to register per provider, the matching rules, the replay cache and the pre-migration sessions caveat in `docs/operations/oidc-sso.md`
+- [x] 4.1 Document the URL to register per provider, the matching rules, the replay cache and the pre-migration sessions caveat in `docs/operations/oidc-sso.md`
