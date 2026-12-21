@@ -1466,7 +1466,7 @@ describe("TracesView detail", () => {
     // Enrichment shows on the group heading (title + namespace, once) and a
     // dotted-underline key — no inline brief without the descriptions
     // toggle (see the log-detail equivalent for that behavior).
-    expect(within(detail).getByText("Kubernetes")).toBeInTheDocument();
+    expect(await within(detail).findByText("Kubernetes")).toBeInTheDocument();
     expect(within(detail).getByText("otel")).toBeInTheDocument();
     expect(
       within(detail).queryByText("The UID of the Pod."),
@@ -1554,10 +1554,10 @@ describe("TracesView detail", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Group by payment.provider" }),
     );
-    expect(update).toHaveBeenCalledWith({
-      groupBy: "payment.provider",
-      group: "",
-    });
+    expect(update).toHaveBeenCalledWith(
+      { trace: "", groupBy: "payment.provider", group: "" },
+      { push: true },
+    );
   });
 
   it("filters from a facetable resource attribute's row action, navigating to the list", async () => {
@@ -1772,6 +1772,7 @@ describe("TracesView detail", () => {
     stubFetchRoutes(traceRoutes(TRACE_BODY));
     const update = renderView({
       trace: "t1cafe",
+      range: { type: "absolute", fromMs: 500, toMs: 2000 },
       search: "stale",
       group: "stale-group",
       traceFilters: [{ field: "service.name", value: "gateway" }],
@@ -1789,6 +1790,23 @@ describe("TracesView detail", () => {
         traceFilters: [],
         filters: [{ label: "trace_id", op: "=", value: "t1cafe" }],
       },
+      { push: true },
+    );
+  });
+
+  it("opens logs around the whole trace when it falls outside the current window", async () => {
+    stubFetchRoutes(traceRoutes(TRACE_BODY));
+    const update = renderView({ trace: "t1cafe" });
+    // The error span is selected, but the root extends beyond it on both sides.
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Logs for this trace →" }),
+    );
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        signal: "logs",
+        range: { type: "absolute", fromMs: 0, toMs: 61_412 },
+        filters: [{ label: "trace_id", op: "=", value: "t1cafe" }],
+      }),
       { push: true },
     );
   });
@@ -2051,6 +2069,7 @@ describe("TracesView detail", () => {
       await screen.findByRole("group", { name: "Spans" });
 
       await userEvent.click(screen.getByRole("button", { name: "Map" }));
+      expect(screen.queryByRole("button", { name: "Details" })).toBeNull();
       const paymentsNode = screen.getByRole("button", { name: /payments/ });
       expect(paymentsNode.querySelector(".sg-node-dot")).toHaveClass(
         "sg-node-dot-critical",
@@ -2059,6 +2078,53 @@ describe("TracesView detail", () => {
       expect(gatewayNode.querySelector(".sg-node-dot")).toHaveClass(
         "sg-node-dot-healthy",
       );
+    });
+
+    it("keeps details on a visible span when the service hides the selected error", async () => {
+      stubFetchRoutes(traceRoutes(TRACE_BODY));
+      renderView({ trace: "t1cafe" });
+      await screen.findByText("card declined");
+      await userEvent.click(screen.getByRole("button", { name: "Both" }));
+      const map = screen.getByRole("group", { name: "Services in this trace" });
+      await userEvent.click(within(map).getByRole("button", { name: /gateway/ }));
+
+      const spans = screen.getByRole("group", { name: "Spans" });
+      expect(within(spans).getByRole("button")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      const details = screen.getByLabelText("Span details");
+      expect(
+        within(details).getByRole("heading", { name: "POST /api/checkout" }),
+      ).toBeInTheDocument();
+    });
+
+    it("clears the service filter when navigating to another trace", async () => {
+      stubFetchRoutes(traceRoutes(TRACE_BODY));
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const tree = (trace: string) => (
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <TracesView
+              state={{ ...DEFAULT_STATE, signal: "traces", trace }}
+              update={vi.fn()}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+      const { rerender } = render(tree("t1cafe"));
+      await userEvent.click(await screen.findByRole("button", { name: "Both" }));
+      const map = screen.getByRole("group", { name: "Services in this trace" });
+      await userEvent.click(within(map).getByRole("button", { name: /payments/ }));
+      expect(
+        screen.getByRole("button", { name: /Clear service filter/ }),
+      ).toBeInTheDocument();
+
+      rerender(tree("another"));
+      const spans = await screen.findByRole("group", { name: "Spans" });
+      expect(within(spans).getAllByRole("button")).toHaveLength(2);
     });
 
     it("filters the waterfall to the clicked service until cleared", async () => {
