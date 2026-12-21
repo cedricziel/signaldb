@@ -262,7 +262,7 @@ rustc-hash = "2.1"
 # source-context snippet cache).
 lru = "0.18"
 
-testcontainers-modules = { version = "0.15", features = ["postgres", "kafka", "minio", "http_wait"] }
+testcontainers-modules = { version = "0.16", features = ["postgres", "kafka", "minio", "http_wait"] }
 tempfile = "3.20.0"
 rand = "0.10"
 
@@ -284,7 +284,7 @@ jsonwebtoken = { version = "11", default-features = false, features = ["use_pem"
 # Parses the GitHub App private key at config-validation time so a bad key
 # fails startup rather than the first mint attempt (change:
 # github-app-source-context).
-rsa = "0.9"
+rsa = "0.10"
 criterion = { version = "0.8", features = ["html_reports", "async_tokio"] }
 
 chrono = { version = "0.4", features = ["serde"] }

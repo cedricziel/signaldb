@@ -570,13 +570,16 @@ mod tests {
     use axum::body::Body;
     use axum::http::{Request, header};
     use common::catalog::{Catalog, GrantSource};
-    use common::config::{ApiKeyConfig, AuthConfig, Configuration, DatasetConfig, TenantConfig};
+    use common::config::{
+        ApiKeyConfig, AuthConfig, Configuration, DatasetConfig, OidcPrompt, TenantConfig,
+    };
     use openidconnect::core::{
         CoreIdToken, CoreIdTokenClaims, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey,
     };
     use openidconnect::{
-        Audience, EmptyAdditionalClaims, EndUserEmail, EndUserName, IssuerUrl, JsonWebKeyId,
-        LocalizedClaim, Nonce as OidcNonce, PrivateSigningKey, StandardClaims, SubjectIdentifier,
+        Audience, AuthenticationContextClass, EmptyAdditionalClaims, EndUserEmail, EndUserName,
+        IssuerUrl, JsonWebKeyId, LocalizedClaim, Nonce as OidcNonce, PrivateSigningKey,
+        StandardClaims, SubjectIdentifier,
     };
     use std::time::Duration;
     use tower::ServiceExt;
@@ -922,6 +925,12 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         assert!(!query_param(&url, "state").is_empty());
         assert!(!query_param(&url, "nonce").is_empty());
         assert!(!query_param(&url, "code_challenge").is_empty());
+        for unset in ["prompt", "max_age", "acr_values"] {
+            assert!(
+                !url.query_pairs().any(|(k, _)| k == unset),
+                "{unset} must not be sent when unconfigured: {url}"
+            );
+        }
 
         let set_cookie = response
             .headers()
@@ -936,6 +945,33 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         assert!(!set_cookie.contains("SameSite=Strict"));
         assert!(set_cookie.contains("Path=/ui/session/oidc"));
         assert!(set_cookie.contains("Max-Age=300"));
+    }
+
+    #[tokio::test]
+    async fn start_sends_configured_prompt_max_age_and_acr_values() {
+        let server = MockServer::start().await;
+        mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        let config = OidcConfig {
+            prompt: vec![OidcPrompt::Login, OidcPrompt::Consent],
+            max_age_secs: Some(300),
+            acr_values: vec!["mfa".to_string(), "phr".to_string()],
+            ..oidc_config(server.uri(), Some(REDIRECT_URL.to_string()))
+        };
+        let state = test_state(Some(config)).await;
+        wait_for_ready(&state).await;
+        let app = create_router(state);
+
+        let request = Request::builder()
+            .uri("/ui/session/oidc/start")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+        let location = response.headers().get(header::LOCATION).unwrap();
+        let url = Url::parse(location.to_str().unwrap()).unwrap();
+        assert_eq!(query_param(&url, "prompt"), "login consent");
+        assert_eq!(query_param(&url, "max_age"), "300");
+        assert_eq!(query_param(&url, "acr_values"), "mfa phr");
     }
 
     #[tokio::test]
@@ -1988,6 +2024,147 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
 
         let error = Configuration::load_from_path(&path).unwrap_err();
         assert!(error.to_string().contains("issuer_url"));
+    }
+
+    #[tokio::test]
+    async fn prompt_none_fails_startup_naming_the_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("signaldb.toml");
+        std::fs::write(
+            &path,
+            r#"
+            [auth.oidc]
+            issuer_url = "https://idp.example.com"
+            client_id = "signaldb"
+            client_secret = "s3cret"
+            prompt = ["none"]
+            "#,
+        )
+        .unwrap();
+
+        let error = Configuration::load_from_path(&path).unwrap_err();
+        assert!(error.to_string().contains("auth.oidc.prompt"), "{error}");
+    }
+
+    // --- max_age / acr_values enforcement on the ID token ---
+
+    /// Drives a full SSO login for an existing `acme` member whose ID token
+    /// carries the given `auth_time` and `acr` claims, against a provider
+    /// configured by `configure`.
+    async fn login_with_auth_claims(
+        configure: impl FnOnce(&mut OidcConfig),
+        auth_time: Option<chrono::DateTime<Utc>>,
+        acr: Option<&str>,
+    ) -> axum::response::Response {
+        let server = MockServer::start().await;
+        mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
+        configure(&mut config);
+        let state = test_state(Some(config)).await;
+        wait_for_ready(&state).await;
+        let catalog = state.catalog().clone();
+        let user = catalog
+            .create_user("alice@example.com", Some("Alice"), None, false)
+            .await
+            .unwrap();
+        catalog
+            .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
+            .await
+            .unwrap();
+
+        let app = create_router(state);
+        let login = drive_start(&app, None).await;
+        let claims = CoreIdTokenClaims::new(
+            IssuerUrl::new(server.uri()).unwrap(),
+            vec![Audience::new("test-client".to_string())],
+            Utc::now() + chrono::Duration::minutes(5),
+            Utc::now(),
+            StandardClaims::new(SubjectIdentifier::new("idp-subject-1".to_string()))
+                .set_email(Some(EndUserEmail::new("alice@example.com".to_string())))
+                .set_email_verified(Some(true)),
+            EmptyAdditionalClaims {},
+        )
+        .set_nonce(Some(OidcNonce::new(login.nonce.clone())))
+        .set_auth_time(auth_time)
+        .set_auth_context_ref(acr.map(|v| AuthenticationContextClass::new(v.to_string())));
+        let id_token = CoreIdToken::new(
+            claims,
+            &signing_key(KEY_1_PEM, "kid1"),
+            CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+            None,
+            None,
+        )
+        .unwrap()
+        .to_string();
+        mount_token_response(&server, &id_token).await;
+
+        drive_callback(
+            &app,
+            Some("code"),
+            Some(&login.state),
+            Some(&login.pending_cookie),
+        )
+        .await
+    }
+
+    fn assert_session_issued(response: &axum::response::Response) {
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(response.headers().get(header::LOCATION).unwrap(), "/logs");
+        assert!(
+            response
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .any(|v| v.to_str().unwrap().starts_with("signaldb_session=")),
+            "login should have issued a session"
+        );
+    }
+
+    fn require_max_age(config: &mut OidcConfig) {
+        config.max_age_secs = Some(300);
+    }
+
+    fn require_mfa(config: &mut OidcConfig) {
+        config.acr_values = vec!["mfa".to_string(), "phr".to_string()];
+    }
+
+    #[tokio::test]
+    async fn callback_rejects_auth_time_older_than_max_age() {
+        // Past max_age by more than the clock-skew leeway.
+        let stale = Utc::now() - chrono::Duration::seconds(300 + 120);
+        let response = login_with_auth_claims(require_max_age, Some(stale), None).await;
+        assert_generic_rejection_without_session(&response, Some("/logs"));
+    }
+
+    #[tokio::test]
+    async fn callback_rejects_missing_auth_time_when_max_age_is_set() {
+        let response = login_with_auth_claims(require_max_age, None, None).await;
+        assert_generic_rejection_without_session(&response, Some("/logs"));
+    }
+
+    #[tokio::test]
+    async fn callback_accepts_recent_auth_time_when_max_age_is_set() {
+        let fresh = Utc::now() - chrono::Duration::seconds(60);
+        let response = login_with_auth_claims(require_max_age, Some(fresh), None).await;
+        assert_session_issued(&response);
+    }
+
+    #[tokio::test]
+    async fn callback_rejects_unlisted_acr() {
+        let response = login_with_auth_claims(require_mfa, None, Some("pwd")).await;
+        assert_generic_rejection_without_session(&response, Some("/logs"));
+    }
+
+    #[tokio::test]
+    async fn callback_rejects_missing_acr_when_acr_values_is_set() {
+        let response = login_with_auth_claims(require_mfa, None, None).await;
+        assert_generic_rejection_without_session(&response, Some("/logs"));
+    }
+
+    #[tokio::test]
+    async fn callback_accepts_listed_acr() {
+        let response = login_with_auth_claims(require_mfa, None, Some("phr")).await;
+        assert_session_issued(&response);
     }
 
     // --- Group-claim -> membership mapping (tasks 3.2/3.3) ---
