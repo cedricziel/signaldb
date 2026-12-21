@@ -206,6 +206,7 @@ impl Modify for ClosedIrVariants {
         crate::endpoints::eval_sets::append_eval_cases,
         crate::endpoints::eval_sets::append_eval_cases_from_traces,
         crate::endpoints::evals::upload_eval_results,
+        crate::endpoints::sourcemaps::upload_sourcemap,
     ),
     components(schemas(
         // signaldb-api DTOs shared by the tenant identity resource
@@ -826,6 +827,7 @@ mod tests {
         "/api/v1/schemas/available",
         // endpoints/source_context.rs, mounted at /api/v1
         "/api/v1/tenants/{tenant_id}/source-context",
+        "/api/v1/sourcemaps",
         // endpoints/query.rs, mounted at /api/v1
         "/api/v1/query",
         // endpoints/discovery.rs, mounted alongside it
@@ -947,7 +949,7 @@ mod tests {
         let manifest_dir = env!("CARGO_MANIFEST_DIR");
         // (file, mount prefix, Some(fn name) to scope extraction to one
         // function body when the file assembles more than one router).
-        let files_with_prefix: [(&str, &str, Option<&str>); 15] = [
+        let files_with_prefix: [(&str, &str, Option<&str>); 16] = [
             ("src/endpoints/tempo.rs", "/tempo", None),
             ("src/endpoints/logql.rs", "/loki", None),
             ("src/endpoints/promql.rs", "/prometheus", None),
@@ -955,6 +957,7 @@ mod tests {
             ("src/endpoints/tenant.rs", "/api/v1", None),
             ("src/endpoints/tenants.rs", "/api/v1", None),
             ("src/endpoints/source_context.rs", "/api/v1", None),
+            ("src/endpoints/sourcemaps.rs", "/api/v1", None),
             ("src/endpoints/query.rs", "/api/v1", None),
             ("src/endpoints/management.rs", "/api/v1", None),
             ("src/endpoints/github.rs", "/api/v1", Some("manage_router")),

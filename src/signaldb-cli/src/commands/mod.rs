@@ -157,6 +157,23 @@ pub struct Cli {
 }
 
 #[derive(Subcommand)]
+enum SourcemapsAction {
+    /// Upload or replace one v3 JSON source map
+    Upload {
+        #[command(flatten)]
+        connect: discover::ConnectArgs,
+        /// Value exported as service.version
+        #[arg(long)]
+        release: String,
+        /// Deployed bundle URL or root-relative path
+        #[arg(long)]
+        bundle: String,
+        /// Path to the .js.map file
+        file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
 enum Commands {
     /// Query SignalDB in one language (exactly one of
     /// --sql/--promql/--logql/--traceql/--ir)
@@ -191,6 +208,11 @@ enum Commands {
     EvalSets {
         #[command(subcommand)]
         action: eval_sets::EvalSetsAction,
+    },
+    /// Publish browser source maps for exception stacks
+    Sourcemaps {
+        #[command(subcommand)]
+        action: SourcemapsAction,
     },
     /// Agent eval results: upload a JSONL/CSV results file as a run, with
     /// `--fail-if` gates for CI; list runs and compare two of them
@@ -362,6 +384,36 @@ impl Cli {
             return action.run().await;
         }
 
+        if let Commands::Sourcemaps {
+            action:
+                SourcemapsAction::Upload {
+                    connect,
+                    release,
+                    bundle,
+                    file,
+                },
+        } = self.command
+        {
+            use std::io::Read;
+            let mut map = String::new();
+            const MAX: u64 = 16 * 1024 * 1024;
+            std::fs::File::open(&file)
+                .with_context(|| format!("opening {}", file.display()))?
+                .take(MAX + 1)
+                .read_to_string(&mut map)?;
+            anyhow::ensure!(map.len() <= MAX as usize, "source map exceeds 16 MiB");
+            connect
+                .build_client()?
+                .upload_sourcemap()
+                .release(release)
+                .bundle(bundle)
+                .body(map)
+                .send()
+                .await
+                .context("uploading source map")?;
+            return Ok(());
+        }
+
         if let Commands::Evals { action } = self.command {
             return action.run().await;
         }
@@ -477,6 +529,7 @@ impl Cli {
             Commands::Profiles { .. } => unreachable!(),
             Commands::Processors { .. } => unreachable!(),
             Commands::EvalSets { .. } => unreachable!(),
+            Commands::Sourcemaps { .. } => unreachable!(),
             Commands::Evals { .. } => unreachable!(),
             Commands::Completions { .. } => unreachable!(),
             Commands::Tui { .. } => unreachable!(),
@@ -783,6 +836,47 @@ mod parse_tests {
         assert!(parse(&["signaldb-cli", "tenant", "list"]).is_err());
         assert!(parse(&["signaldb-cli", "api-key", "list", "acme"]).is_err());
         assert!(parse(&["signaldb-cli", "dataset", "list", "acme"]).is_err());
+    }
+
+    #[tokio::test]
+    async fn sourcemaps_upload_sends_the_file_with_dataset_credentials() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v1/sourcemaps")
+            .match_header("authorization", "Bearer sk-test")
+            .match_header("x-tenant-id", "acme")
+            .match_header("x-dataset-id", "prod")
+            .match_query(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::UrlEncoded("release".into(), "r1".into()),
+                mockito::Matcher::UrlEncoded("bundle".into(), "/app.js".into()),
+            ]))
+            .match_body(include_str!("../../tests/fixtures/app.js.map"))
+            .with_status(204)
+            .create_async()
+            .await;
+        parse(&[
+            "signaldb-cli",
+            "sourcemaps",
+            "upload",
+            "--url",
+            &server.url(),
+            "--api-key",
+            "sk-test",
+            "--tenant-id",
+            "acme",
+            "--dataset-id",
+            "prod",
+            "--release",
+            "r1",
+            "--bundle",
+            "/app.js",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/app.js.map"),
+        ])
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+        mock.assert_async().await;
     }
 
     // Regression: the admin client base URL is the router root, so the generated

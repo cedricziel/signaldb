@@ -280,6 +280,16 @@ the bag.
 
 ### Exception attributes
 
+For browser errors, request `"fields": ["exception.stacktrace", "resource.attributes"]`
+in a `rows` query on logs or traces. This works through MCP's `query_ir`
+too. The router uses the resource's `service.version` and the bundle URL
+to [resolve frames](explore-ui.md#publish-browser-source-maps) for display.
+It uses the original function name when the map provides one. Missing,
+invalid or slow maps leave frames unchanged. Each response attempts up
+to eight bundles and 512 frames within two seconds. Omit
+`resource.attributes` to see the stored stack. Filters and grouping
+always use the stored values.
+
 An exception can be recorded two different ways depending on the source, and
 each needs a different addressing rule:
 

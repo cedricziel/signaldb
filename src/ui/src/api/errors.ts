@@ -204,7 +204,7 @@ export function buildErrorOccurrencesDoc(
     from: group.source,
     range: rangeDoc(range),
     result: "rows",
-    fields: [time, "trace_id", "exception.stacktrace"],
+    fields: [time, "trace_id", "exception.stacktrace", "resource.attributes"],
     pipeline: [
       ...pinnedWhere(group),
       { order: [{ of: time, dir: "desc" }] },

@@ -22,6 +22,7 @@ mod query_tail;
 pub mod schema;
 pub mod session;
 pub mod source_context;
+pub mod sourcemaps;
 pub mod tempo;
 pub mod tenant;
 pub mod tenants;

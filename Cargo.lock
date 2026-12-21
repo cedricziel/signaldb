@@ -7029,6 +7029,7 @@ dependencies = [
  "logql-parser",
  "loki-api",
  "lru",
+ "object_store",
  "openidconnect",
  "opentelemetry",
  "opentelemetry-proto",
