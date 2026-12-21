@@ -307,10 +307,9 @@ fn generate_sdk_client(spec: &serde_json::Value) -> Result<String> {
         .with_inner_type(quote::quote!(crate::retry::RetryPolicy))
         .with_replacement(IR_MATCH_SCHEMA, IR_MATCH_REPLACEMENT, std::iter::empty());
 
-    let mut generator = progenitor::Generator::new(&settings);
-    let tokens = generator
-        .generate_tokens(&openapi)
-        .context("progenitor generate_tokens")?;
+    let generator =
+        progenitor::Generator::build(&settings, &openapi).context("building SDK generator")?;
+    let tokens = generator.generate_sdk().into_stream();
     let ast: syn::File = syn::parse2(tokens).context("parsing progenitor output as syn::File")?;
     let code = prettyplease::unparse(&ast);
 

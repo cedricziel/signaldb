@@ -9,6 +9,10 @@
 pub use progenitor_client::{ByteStream, ClientInfo, Error, ResponseValue};
 #[allow(unused_imports)]
 use progenitor_client::{ClientHooks, OperationInfo, QueryParam, RequestBuilderExt, encode_path};
+/// Items consumers will typically use such as the Client.
+pub mod prelude {
+    pub use self::super::Client;
+}
 /// Types used as operation parameters and responses.
 #[allow(clippy::all)]
 pub mod types {
@@ -1134,8 +1138,10 @@ pub mod types {
         ///Captured from a production trace.
         #[serde(rename = "trace")]
         Trace(::std::string::String),
+        ///Imported from an uploaded file.
         #[serde(rename = "upload")]
         Upload,
+        ///Written by hand.
         #[serde(rename = "hand_written")]
         HandWritten,
     }
@@ -1846,10 +1852,7 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
     #[serde(deny_unknown_fields)]
     pub struct IrAbsent {
-        #[serde(
-            default,
-            skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
-        )]
+        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
         pub labels: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
     }
     impl IrAbsent {
@@ -5701,10 +5704,7 @@ pub mod types {
     ///A span event in the Tempo API span shape.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
     pub struct SpanEvent {
-        #[serde(
-            default,
-            skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
-        )]
+        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
         pub attributes: ::std::collections::HashMap<::std::string::String, Attribute>,
         pub name: ::std::string::String,
         #[serde(rename = "timeUnixNano")]
@@ -34148,10 +34148,6 @@ pub mod builder {
             }
         }
     }
-}
-/// Items consumers will typically use such as the Client.
-pub mod prelude {
-    pub use self::super::Client;
 }
 
 /// Every operation id declared in the OpenAPI document, alphabetized.
