@@ -1159,6 +1159,16 @@ in a single pass — at `INFO` that flooded the log at startup. The per-batch
 
 **An `attr_<level>_<key>` column appeared:** attribute promotion added it. With `[compactor.attr_promotion].dry_run = false`, the compactor copies frequently queried attributes into typed columns at rewrite (see the [operations guide](operations.md#attribute-promotion)). The column's `doc` names its origin level and key. New `label_<key>` columns come only from `[schema.materialized_labels]`.
 
+**A promoted column exists but equality filters still scan older data.**
+Check the companion column `__complete_attr_<level>_<key>` in the Parquet
+file. A missing or null flag means the querier must allow a match from the
+typed map. A true flag means the writer or compactor copied the key, so a
+null value means the key was absent from that home. The next active
+promotion pass adds missing flags to the schema. Existing rows gain flags
+as the compactor rewrites their files. See [typed promoted attribute
+columns](../../architecture/storage-layout.md#typed-promoted-attribute-columns)
+for the pruning rules.
+
 **How to tell a promotion happened:** look for `Added typed promoted attribute columns via schema evolution` in the compactor logs (table, schema id, columns). The preceding `Typed attribute promotion decision` line shows what qualified and what is still building its streak.
 
 **A promotion was skipped:** two warnings mean the compactor left an existing column alone:
