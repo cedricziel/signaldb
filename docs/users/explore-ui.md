@@ -1210,9 +1210,12 @@ the sidebar.
 - **Docs** — opens the SignalDB documentation in a new tab.
 - **Switch tenant** — opens the Tenant Selection page (see below).
 - **Sign out** — deletes the session, clears the query cache, and
-  reloads on the [`/login`](#signing-in) page. If the sign-out request
-  fails the menu stays open with an inline error instead of reloading a
-  still-signed-in session.
+  reloads on the [`/login`](#signing-in) page. After an SSO login with
+  provider logout enabled it goes to the identity provider's logout page
+  instead, which returns to `/login` (see
+  [Signing in with SSO](authentication.md#signing-in-with-sso-oidc)). If the
+  sign-out request fails the menu stays open with an inline error instead of
+  reloading a still-signed-in session.
 
 The menu closes on Escape or backdrop click.
 
