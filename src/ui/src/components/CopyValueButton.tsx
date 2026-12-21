@@ -17,6 +17,8 @@ export function CopyValueButton({
 }: Props) {
   const [copied, setCopied] = useState(false);
 
+  const [failed, setFailed] = useState(false);
+
   useEffect(() => {
     if (!copied) return;
     const timeout = window.setTimeout(() => setCopied(false), 1_500);
@@ -24,21 +26,23 @@ export function CopyValueButton({
   }, [copied]);
 
   async function copyValue() {
-    if (!navigator.clipboard) return;
+    setFailed(false);
     try {
       await navigator.clipboard.writeText(value);
       setCopied(true);
     } catch {
       setCopied(false);
+      setFailed(true);
     }
   }
 
-  return (
+  const caption = copied ? text[1] : text[0];
+  const button = (
     <button
       type="button"
       className={className ?? "copy-value-button"}
       data-copied={copied || undefined}
-      aria-label={`${copied ? text[1] : text[0]} ${label}`}
+      aria-label={caption.endsWith(` ${label}`) ? caption : `${caption} ${label}`}
       onClick={() => void copyValue()}
     >
       {copied ? (
@@ -51,7 +55,17 @@ export function CopyValueButton({
           <path d="M11 5V3H3v8h2" />
         </svg>
       )}
-      <span>{copied ? text[1] : text[0]}</span>
+      <span>{caption}</span>
     </button>
+  );
+  return (
+    <>
+      {button}
+      {failed && (
+        <span role="alert" className="error-text">
+          Could not copy {label}. Check clipboard permissions and try again.
+        </span>
+      )}
+    </>
   );
 }

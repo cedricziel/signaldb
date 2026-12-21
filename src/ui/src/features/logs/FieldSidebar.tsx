@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { values as describeValues } from "../../api/ir/discovery";
+import { QueryError } from "../../components/QueryError";
 import { SemanticInfo } from "../../components/SemanticKey";
 import { SidebarResizer } from "../../components/SidebarResizer";
 import { sidebarWidth } from "../../lib/sidebarWidth";
@@ -17,6 +18,8 @@ import { groupFields, type FieldGroup } from "./fieldGroups";
 
 interface Props {
   labels: string[];
+  loading?: boolean;
+  error?: unknown;
   range: ResolvedRange;
   rangeKey: string;
   onAddFilter: (filter: LabelFilter) => void;
@@ -28,7 +31,14 @@ interface Props {
  * alphabetical until then), values on expand. Presence/cardinality stats
  * arrive with the native fields API.
  */
-export function FieldSidebar({ labels, range, rangeKey, onAddFilter }: Props) {
+export function FieldSidebar({
+  labels,
+  loading,
+  error,
+  range,
+  rangeKey,
+  onAddFilter,
+}: Props) {
   const [open, setOpen] = useState<string | null>(null);
   const [filterText, setFilterText] = useState("");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
@@ -72,8 +82,12 @@ export function FieldSidebar({ labels, range, rangeKey, onAddFilter }: Props) {
         onChange={(e) => setFilterText(e.target.value)}
       />
       <div className="fieldlist">
-        {visibleGroups.length === 0 && (
-          <div className="fieldlist-empty">No fields</div>
+        {loading && <div role="status">Loading fields…</div>}
+        {error != null && <QueryError what="fields" error={error} />}
+        {!loading && error == null && (labels.length === 0 || !visibleGroups.length) && (
+          <div className="fieldlist-empty" role="status">
+            {filtering ? "No matching fields" : "No fields in this range"}
+          </div>
         )}
         {visibleGroups.map((group) => (
           <FieldGroupSection

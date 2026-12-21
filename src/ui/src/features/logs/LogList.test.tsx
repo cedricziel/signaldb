@@ -399,13 +399,37 @@ describe("LogList per-record and scope attributes", () => {
     expect(writeText).toHaveBeenNthCalledWith(2, "checkout timed out");
   });
 
+  it("reports clipboard denial and lets the user retry", async () => {
+    const writeText = vi.fn().mockRejectedValueOnce(new Error("denied"));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    render(
+      <LogList
+        rows={[metaRow]}
+        onAddFilter={vi.fn()}
+        onOpenTrace={vi.fn()}
+        update={vi.fn()}
+      />,
+    );
+    await userEvent.click(screen.getByText(metaRow.body));
+    const copy = screen.getByRole("button", { name: "Copy JSON" });
+    await userEvent.click(copy);
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not copy JSON");
+    await userEvent.click(copy);
+    expect(screen.getByText("Copied JSON")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("copies the row as JSON, including resource attributes", async () => {
     const writeText = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     render(
       <LogList
         rows={[
-          row({ ...metaRow, resourceAttributes: { "k8s.pod.name": "web-1" } }),
+          row({
+            ...metaRow,
+            logAttributes: { source: "record" },
+            resourceAttributes: { "k8s.pod.name": "web-1", source: "host" },
+          }),
         ]}
         onAddFilter={() => {}}
         onOpenTrace={() => {}}
@@ -415,7 +439,15 @@ describe("LogList per-record and scope attributes", () => {
     await userEvent.click(screen.getByText("checkout timed out"));
     await userEvent.click(screen.getByRole("button", { name: "Copy JSON" }));
     const copied = JSON.parse(writeText.mock.calls[0]![0] as string);
-    expect(copied.span_id).toBe("def456");
+    expect(copied).toMatchObject({
+      timestamp_ns: "4000000000",
+      severity_text: "error",
+      service_name: "checkout",
+      log_attributes: { source: "record" },
+      resource_attributes: { source: "host" },
+      span_id: "def456",
+    });
+    expect(screen.getByText("Copied JSON")).toBeInTheDocument();
     expect(copied["k8s.pod.name"]).toBe("web-1");
     vi.unstubAllGlobals();
   });

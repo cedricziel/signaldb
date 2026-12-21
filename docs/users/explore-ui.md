@@ -67,7 +67,12 @@ connector **consent screen** at `/oauth/consent` (see [MCP](mcp.md)).
   expanded row stays expanded while live tail prepends newer lines. The
   expanded row shows the log's resource, scope, and log attributes as
   separate groups, matching how the IR keeps those OTel scopes apart — the
-  same key can appear in more than one group.
+  same key can appear in more than one group. **Copy JSON** keeps each
+  group alongside the flattened fields, nanosecond timestamp, service,
+  severity and scope. If copying fails, check clipboard permissions and retry.
+  Select **Search** or press Enter to apply edited text. When nothing matches,
+  **Clear search and filters** removes both the search and filter chips.
+  If fields or log volume fail to load, use **Refresh** to retry.
 - **Traces** — a facet sidebar and a span-volume chart stacked by span status
   sit above a group-first view: recent traces arrive grouped by root
   span name (or by service, any observed root-span/resource attribute, or
