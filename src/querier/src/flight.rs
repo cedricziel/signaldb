@@ -1789,8 +1789,7 @@ impl QuerierFlightService {
             signaldb.query.rows = tracing::field::Empty,
             signaldb.query.batches = tracing::field::Empty,
         );
-        let stream = df
-            .execute_stream()
+        let stream = crate::query::scan::execute_stream(df)
             .instrument(exec_span.clone())
             .await
             .map_err(to_status)?;
@@ -3216,6 +3215,59 @@ mod tests {
             .unwrap();
         let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
         assert_eq!(rows, 10, "raw SQL results must be capped at max_sql_rows");
+    }
+
+    #[tokio::test]
+    async fn raw_sql_records_scan_when_client_stops_after_first_batch() {
+        use opentelemetry::trace::TracerProvider as _;
+        use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+        use tracing::instrument::WithSubscriber;
+        use tracing_subscriber::prelude::*;
+
+        let service = make_service().await;
+        let ctx = SessionContext::new();
+        let path = "memory://test/sql/";
+        ctx.register_object_store(&url::Url::parse(path).unwrap(), Arc::new(InMemory::new()));
+        ctx.sql("SELECT * FROM generate_series(1, 20000)")
+            .await
+            .unwrap()
+            .write_parquet(path, Default::default(), None)
+            .await
+            .unwrap();
+        ctx.register_parquet("items", path, Default::default())
+            .await
+            .unwrap();
+
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
+
+        async {
+            let mut stream = service
+                .execute_query_stream(&ctx, "SELECT * FROM items", "read")
+                .await
+                .unwrap();
+            let batch = stream.try_next().await.unwrap().unwrap();
+            assert!((1..20000).contains(&batch.num_rows()));
+        }
+        .with_subscriber(subscriber)
+        .await;
+
+        provider.force_flush().unwrap();
+        let spans = exporter.get_finished_spans().unwrap();
+        let scan = spans
+            .iter()
+            .find(|s| s.name == "signaldb.query.scan")
+            .expect("scan span on drop");
+        assert!(
+            scan.attributes
+                .iter()
+                .any(|kv| kv.key.as_str() == "signaldb.query.scan.bytes"
+                    && matches!(kv.value, opentelemetry::Value::I64(n) if n > 0))
+        );
     }
 
     /// The result streams: `do_get` answers before the query has produced

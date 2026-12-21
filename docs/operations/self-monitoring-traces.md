@@ -149,6 +149,17 @@ flowchart LR
   under a `signaldb.query.graph` INTERNAL span. It logs a warning with
   `signaldb.graph.dropped_nodes`/`max_nodes` when the node cap drops nodes,
   and with `signaldb.graph.max_rows` when a sub-query reaches the row cap.
+- For **Parquet scans**, IR and raw SQL queries emit a `signaldb.query.scan`
+  child span for each executed Parquet partition, including Iceberg data
+  files. Compare `signaldb.query.scan.elapsed_ns` with the execute span to
+  identify slow reads. It includes scan startup, I/O waits and decoding,
+  excluding time downstream operators spend between batches. The span
+  itself covers the stream lifetime and can include those gaps. Parallel
+  scans overlap, so their times do not add up to query latency.
+  `signaldb.query.scan.bytes` reports DataFusion's `bytes_scanned` and
+  `signaldb.query.scan.files` counts distinct files with positive reads
+  within that partition. A split file can count in several partitions.
+  Early termination reports work observed before the stream closed.
 - **Discovery reads**: `discovery {kind}` INTERNAL span around
   `describe: fields` / `describe: values` and `GET /api/v1/query/sources`,
   with `signaldb.discovery.kind` (`fields`/`values`/`sources`),
@@ -251,7 +262,7 @@ registry (`weaver registry check`), pins code↔registry drift
 advisory **Weaver Live Check** workflow boots the monolithic binary
 against a `weaver registry live-check` listener and reports findings plus
 `registry_coverage` per PR (hardening to a blocking check is tracked in
-#912; further follow-ups: #913, #914, #915, #916).
+#912; further follow-ups: #913, #915, #916).
 
 Spans carry only registry-declared attributes. The tracing→OTel bridge's
 convenience attributes (`busy_ns`, `idle_ns`, `target`, `code.*`) are

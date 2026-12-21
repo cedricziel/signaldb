@@ -316,6 +316,18 @@ groups:
         type: int
         stability: development
         brief: Arrow record batches returned by the execute stage.
+      - id: signaldb.query.scan.files
+        type: int
+        stability: development
+        brief: Distinct Parquet files with data bytes read by this partition.
+      - id: signaldb.query.scan.bytes
+        type: int
+        stability: development
+        brief: Parquet bytes reported by DataFusion bytes_scanned for this partition.
+      - id: signaldb.query.scan.elapsed_ns
+        type: int
+        stability: development
+        brief: Nanoseconds spent starting the scan and fetching batches, including I/O waits.
       - id: signaldb.query.text
         type: string
         stability: development
