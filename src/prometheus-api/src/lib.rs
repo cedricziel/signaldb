@@ -100,7 +100,7 @@ pub struct InstantVector {
 /// A Prometheus sample: `[<unix epoch seconds>, "<value>"]`.
 ///
 /// The timestamp is a JSON number (integral seconds serialize without a
-/// fractional part), the value a decimal string.
+/// fractional part), the value a formatted number or a string literal.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Sample {
     /// Unix timestamp in seconds; may carry sub-second precision.

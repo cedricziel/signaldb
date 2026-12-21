@@ -15,8 +15,8 @@ Prometheus-compatible HTTP API, so a Grafana Prometheus data source (or `curl`)
 can read them back.
 
 The endpoints are nested under `/prometheus` on the router and speak the
-Prometheus `api/v1` response format. `query` and `query_range` lower the PromQL
-expression to a [Query IR](querying-ir.md) document over the `metrics` source
+Prometheus `api/v1` response format. For numeric expressions, `query` and
+`query_range` lower PromQL to a [Query IR](querying-ir.md) document over the `metrics` source
 and execute it exactly as `POST /api/v1/query` would, so a PromQL expression and
 its IR equivalent return the same series, labels and values. The metadata
 endpoints (`labels`, `label/{name}/values`, `series`, `label_stats`) read the
@@ -106,18 +106,27 @@ exponential histograms only: the estimate uses each bucket's geometric
 midpoint (see [the IR stage](querying-ir.md#histogram_avg-histogram_stddev-and-histogram_stdvar-ir-v16)),
 and explicit-bucket histograms produce no sample.
 
-## Instant query (vector)
+## Instant query (vector, scalar, or string)
 
-`query` evaluates once, at `time` (default: now), returning a vector — each
-series' value at that instant, read from its latest point in the 5-minute
+`query` evaluates once, at `time` (default: now). For an instant vector,
+it returns each series’ latest point in the 5-minute
 lookback. A point exactly five minutes old has expired. Each request without
 `time` reads the clock independently. To compare a selector with `abs()`
 at the same instant, pass the same `time` to both requests, as RFC3339 or
 Unix seconds with up to nine fractional digits.
 
-An expression that is a scalar (`time()`, `scalar(x)`, `1 + 2`)
-returns `resultType` `scalar`; over `query_range` the same expression is a
-matrix of one label-less series.
+Scalar expressions and string literals return a single `[timestamp, value]`
+pair. At `time=1700000000`, the `data` object contains these fields.
+
+| Expression | `resultType` | `result` |
+| --- | --- | --- |
+| `1 + 1` | `scalar` | `[1700000000, "2"]` |
+| `time()` | `scalar` | `[1700000000, "1700000000"]` |
+| `scalar(vector(42))` | `scalar` | `[1700000000, "42"]` |
+| `"hello"` | `string` | `[1700000000, "hello"]` |
+
+The router evaluates string literals directly. `query_range` rejects strings
+with `400 bad_data` and returns a matrix with one unlabeled series for scalars.
 
 ```bash
 curl -sG http://localhost:3000/prometheus/api/v1/query \

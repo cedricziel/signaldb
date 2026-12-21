@@ -96,6 +96,23 @@ impl PromqlParams {
     }
 }
 
+/// A string literal is already an instant result. Numeric expressions need
+/// the querier to evaluate their IR document.
+pub enum PromqlInstant {
+    String(String),
+    Query(Box<Document>),
+}
+
+/// Plan an instant query for the Prometheus HTTP API.
+pub fn plan_promql_instant(query: &str, at_ns: i64) -> Result<PromqlInstant, LowerError> {
+    let expr = parse_promql(query)?;
+    if let Expr::StringLiteral(literal) = unparen(&expr) {
+        return Ok(PromqlInstant::String(literal.val.clone()));
+    }
+    let document = lower_promql(&expr, &PromqlParams::instant(at_ns))?;
+    Ok(PromqlInstant::Query(Box::new(document)))
+}
+
 /// Lower a PromQL expression into an IR document over `metrics`.
 ///
 /// # Errors
@@ -107,8 +124,12 @@ impl PromqlParams {
 /// The document is not validated here: the caller validates it against its
 /// source registry and field resolver (`query_ir::validate`).
 pub fn promql_to_ir(query: &str, params: &PromqlParams) -> Result<Document, LowerError> {
+    lower_promql(&parse_promql(query)?, params)
+}
+
+fn parse_promql(query: &str) -> Result<Expr, LowerError> {
     let rewritten = quote_dotted_metric_names(query);
-    let expr = parser::parse(&rewritten).map_err(|e| {
+    parser::parse(&rewritten).map_err(|e| {
         let mut msg = e.to_string();
         if has_bare_dotted_name(&rewritten) {
             msg.push_str(
@@ -116,7 +137,10 @@ pub fn promql_to_ir(query: &str, params: &PromqlParams) -> Result<Document, Lowe
             );
         }
         LowerError::InvalidPromql(msg)
-    })?;
+    })
+}
+
+fn lower_promql(expr: &Expr, params: &PromqlParams) -> Result<Document, LowerError> {
     let (start, end) = params.window();
     if start > end {
         return Err(LowerError::InvalidPromql(
@@ -135,7 +159,7 @@ pub fn promql_to_ir(query: &str, params: &PromqlParams) -> Result<Document, Lowe
     // An instant query evaluates once, so its step is free: it is raised to
     // the coarsest subquery resolution, which an `over_time` may not undercut.
     let step_ns = if params.instant {
-        step_ns.max(max_subquery_step(&expr))
+        step_ns.max(max_subquery_step(expr))
     } else {
         step_ns
     };
@@ -144,7 +168,7 @@ pub fn promql_to_ir(query: &str, params: &PromqlParams) -> Result<Document, Lowe
         doc_step_ns: step_ns,
         step_ns,
     };
-    let operand = lowerer.lower(&expr)?;
+    let operand = lowerer.lower(expr)?;
     let pipe = operand.into_pipe()?;
     let mut document = Document {
         ir_version: IR_VERSION,

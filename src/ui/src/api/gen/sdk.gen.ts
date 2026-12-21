@@ -1016,9 +1016,8 @@ export const promqlLabels = <ThrowOnError extends boolean = false>(options?: Opt
 /**
  * GET|POST /prometheus/api/v1/query — instant query.
  *
- * Evaluated once, at `time` (default: now): each series' value at that
- * instant, its latest point in the 5-minute lookback, as a vector, or a
- * scalar for a scalar expression.
+ * Evaluates once at `time` (default now) and returns a vector, scalar, or
+ * string. Each vector entry uses the latest point in the 5-minute lookback.
  */
 export const promqlQuery = <ThrowOnError extends boolean = false>(options: Options<PromqlQueryData, ThrowOnError>): RequestResult<PromqlQueryResponses, PromqlQueryErrors, ThrowOnError> => (options.client ?? client).get<PromqlQueryResponses, PromqlQueryErrors, ThrowOnError>({
     security: [{

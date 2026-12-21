@@ -7747,7 +7747,7 @@ export type PromqlQueryError = PromqlQueryErrors[keyof PromqlQueryErrors];
 
 export type PromqlQueryResponses = {
     /**
-     * Prometheus instant-query response (vector)
+     * Prometheus instant-query response (vector, scalar, or string)
      */
     200: unknown;
 };
