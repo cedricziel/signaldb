@@ -1059,6 +1059,35 @@ async fn promql_label_values_endpoint_lists_metric_names() {
 }
 
 #[tokio::test]
+async fn promql_metadata_applies_repeated_selectors_across_endpoints() {
+    let (_services, app) = setup_with_ingested_metrics().await;
+    let w = window();
+    let api = urlenc(r#"requests{job="api"}"#);
+    let errors = urlenc(r#"requests{code="500"}"#);
+    let base = "/prometheus/api/v1";
+
+    let (status, body) = get(
+        &app,
+        &format!("{base}/series?match%5B%5D={api}&match%5B%5D={errors}&{w}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"].as_array().unwrap().len(), 2, "{body}");
+
+    let (status, body) = get(
+        &app,
+        &format!("{base}/label/job/values?match%5B%5D={errors}&{w}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"], serde_json::json!(["web"]));
+
+    let (status, body) = get(&app, &format!("{base}/labels?match%5B%5D=absent&{w}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"], serde_json::json!([]));
+}
+
+#[tokio::test]
 async fn promql_series_endpoint_returns_matching_series() {
     let (_services, app) = setup_with_ingested_metrics().await;
     let w = window();

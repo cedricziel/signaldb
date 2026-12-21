@@ -71,15 +71,30 @@ pub struct MetricQueryParams {
     pub step: i64,
 }
 
-/// Parameters carried in the `query_metric_series` Flight ticket.
+/// Parameters shared by the Prometheus metadata Flight tickets.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct MetricSeriesParams {
-    /// The PromQL selector, e.g. `http_requests_total{job="api"}`.
-    pub selector: String,
+pub struct MetricMetadataParams {
+    /// Match any selector. Only label discovery permits an empty list.
+    #[serde(alias = "selector", deserialize_with = "deserialize_selectors")]
+    pub selectors: Vec<String>,
     /// Inclusive range start, unix epoch nanoseconds.
     pub start: i64,
     /// Inclusive range end, unix epoch nanoseconds.
     pub end: i64,
+}
+
+// Older routers sent a single string in series tickets.
+fn deserialize_selectors<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Selectors {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match <Selectors as serde::Deserialize>::deserialize(d)? {
+        Selectors::One(selector) => vec![selector],
+        Selectors::Many(selectors) => selectors,
+    })
 }
 
 /// Parameters carried in the `query_logs_series` Flight ticket.

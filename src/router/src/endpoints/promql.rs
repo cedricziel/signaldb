@@ -66,11 +66,32 @@ pub struct RangeParams {
 
 /// Parameters for the metadata endpoints.
 #[derive(Debug, Default, Deserialize)]
+#[serde(try_from = "Vec<(String, String)>")]
 pub struct MetadataParams {
     pub start: Option<String>,
     pub end: Option<String>,
-    #[serde(rename = "match[]")]
-    pub matcher: Option<String>,
+    pub selectors: Vec<String>,
+}
+
+// Axum's form decoder rejects repeated struct fields. Decode pairs so only
+// match[] can repeat, while retaining the scalar time parameter checks.
+impl TryFrom<Vec<(String, String)>> for MetadataParams {
+    type Error = &'static str;
+
+    fn try_from(pairs: Vec<(String, String)>) -> Result<Self, Self::Error> {
+        let mut params = Self::default();
+        for (key, value) in pairs {
+            match key.as_str() {
+                "start" if params.start.is_none() => params.start = Some(value),
+                "end" if params.end.is_none() => params.end = Some(value),
+                "start" | "end" => return Err("duplicate time parameter"),
+                "match[]" if value.trim().is_empty() => return Err("empty 'match[]' selector"),
+                "match[]" => params.selectors.push(value),
+                _ => {}
+            }
+        }
+        Ok(params)
+    }
 }
 
 /// GET|POST /prometheus/api/v1/query_range.
@@ -179,6 +200,11 @@ pub async fn query(
     Ok(axum::Json(QueryResponse::success(result)))
 }
 
+fn metadata_payload(params: &MetadataParams) -> serde_json::Value {
+    let (start, end) = metadata_window(params);
+    serde_json::json!({ "selectors": params.selectors, "start": start, "end": end })
+}
+
 /// GET /prometheus/api/v1/labels — metric label names.
 #[utoipa::path(
     get,
@@ -187,6 +213,7 @@ pub async fn query(
     tag = "metrics",
     security(("bearerAuth" = [])),
     params(
+        ("match[]" = Option<Vec<String>>, Query, description = "Match any of these series selectors"),
         ("start" = Option<String>, Query, description = "Range start (unix seconds or RFC3339)"),
         ("end" = Option<String>, Query, description = "Range end (unix seconds or RFC3339)"),
     ),
@@ -200,9 +227,9 @@ pub async fn labels(
     tenant_ctx: TenantContextExtractor,
     Query(params): Query<MetadataParams>,
 ) -> Result<axum::Json<LabelsResponse>, ApiError> {
-    let (start, end) = metadata_window(&params);
+    let payload = metadata_payload(&params);
     let ticket = format!(
-        "query_metric_labels:{}:{}:{start}:{end}",
+        "query_metric_labels:{}:{}:{payload}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
     );
     let batches = execute_metadata_ticket(&state, ticket).await?;
@@ -220,6 +247,7 @@ pub async fn labels(
     security(("bearerAuth" = [])),
     params(
         ("name" = String, Path, description = "Label name to list values for"),
+        ("match[]" = Option<Vec<String>>, Query, description = "Match any of these series selectors"),
         ("start" = Option<String>, Query, description = "Range start (unix seconds or RFC3339)"),
         ("end" = Option<String>, Query, description = "Range end (unix seconds or RFC3339)"),
     ),
@@ -238,9 +266,9 @@ pub async fn label_values(
     if name.is_empty() {
         return Err(ApiError::bad_request("label name must not be empty"));
     }
-    let (start, end) = metadata_window(&params);
+    let payload = metadata_payload(&params);
     let ticket = format!(
-        "query_metric_label_values:{}:{}:{name}:{start}:{end}",
+        "query_metric_label_values:{}:{}:{name}:{payload}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
     );
     let batches = execute_metadata_ticket(&state, ticket).await?;
@@ -255,14 +283,10 @@ pub async fn series(
     tenant_ctx: TenantContextExtractor,
     Query(params): Query<MetadataParams>,
 ) -> Result<axum::Json<SeriesResponse>, ApiError> {
-    let selector = params
-        .matcher
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiError::bad_request("missing or empty 'match[]' selector"))?;
-    let (start, end) = metadata_window(&params);
-    let payload = serde_json::json!({ "selector": selector, "start": start, "end": end });
+    if params.selectors.is_empty() {
+        return Err(ApiError::bad_request("missing 'match[]' selector"));
+    }
+    let payload = metadata_payload(&params);
     let ticket = format!(
         "query_metric_series:{}:{}:{payload}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
@@ -526,10 +550,31 @@ fn default_step_ns(start: i64, end: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use datafusion::arrow::array::TimestampNanosecondArray;
     use datafusion::arrow::datatypes::{DataType, Field, Schema, TimeUnit};
     use futures::StreamExt;
     use std::sync::Arc;
+
+    #[test]
+    fn metadata_accepts_repeated_selectors() {
+        let uri = "/series?match%5B%5D=reqs%7Bjob%3D%22api%22%7D&match[]=reqs%7Bjob%3D%22web%22%7D"
+            .parse()
+            .unwrap();
+        let Query(params) = Query::<MetadataParams>::try_from_uri(&uri).unwrap();
+        assert_eq!(
+            params.selectors,
+            [r#"reqs{job="api"}"#, r#"reqs{job="web"}"#]
+        );
+    }
+
+    #[test]
+    fn metadata_rejects_empty_selectors_and_duplicate_times() {
+        for query in ["match[]=up&match[]=%20", "start=1&start=2", "end=1&end=2"] {
+            let uri = format!("/labels?{query}").parse().unwrap();
+            assert!(Query::<MetadataParams>::try_from_uri(&uri).is_err());
+        }
+    }
 
     /// An IR metric Series frame: `bucket`, `__labels`, `value`.
     fn series_batch(rows: Vec<(i64, &str, f64)>) -> RecordBatch {
