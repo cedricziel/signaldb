@@ -314,6 +314,56 @@ fn auto_select_tenant(memberships: &[SessionMembership]) -> Option<String> {
     }
 }
 
+pub(super) enum MembershipView {
+    // Session views count a tenant once even with both local and OIDC rows.
+    Effective,
+    // Consent presents the individual catalog memberships.
+    Consent,
+}
+
+pub(super) struct TenantRole {
+    pub tenant_id: String,
+    pub role: MembershipRole,
+    name: Option<String>,
+}
+
+/// Instance admins can enter every catalog tenant. Other users only see
+/// their memberships, with the caller selecting how to handle multiple sources.
+pub(super) async fn tenant_roles(
+    state: &RouterAppState,
+    user: &common::catalog::UserRecord,
+    view: MembershipView,
+) -> anyhow::Result<Vec<TenantRole>> {
+    let catalog = state.catalog();
+    if user.is_instance_admin {
+        return Ok(catalog
+            .list_tenants()
+            .await
+            .map_err(|e| anyhow::anyhow!("tenant lookup failed: {e}"))?
+            .into_iter()
+            .map(|tenant| TenantRole {
+                tenant_id: tenant.id,
+                name: Some(tenant.name),
+                role: MembershipRole::Admin,
+            })
+            .collect());
+    }
+
+    let rows = match view {
+        MembershipView::Effective => catalog.list_effective_memberships_for_user(&user.id).await,
+        MembershipView::Consent => catalog.list_memberships_for_user(&user.id).await,
+    }
+    .map_err(|e| anyhow::anyhow!("membership lookup failed: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .map(|row| TenantRole {
+            tenant_id: row.tenant_id,
+            name: None,
+            role: row.role,
+        })
+        .collect())
+}
+
 /// The tenants a user may act in: instance admins may select any tenant
 /// (as admin); other users get their stored memberships, with display
 /// names resolved config-first to mirror the Authenticator's precedence.
@@ -327,32 +377,10 @@ async fn list_session_memberships(
     state: &RouterAppState,
     user: &common::catalog::UserRecord,
 ) -> Result<Vec<SessionMembership>, Response> {
-    if user.is_instance_admin {
-        let tenants = state.catalog().list_tenants().await.map_err(|error| {
-            tracing::error!(user_id = %user.id, error = %error, "Session tenant listing failed");
-            error_response(500, "Unable to create session".to_string())
-        })?;
-        return Ok(tenants
-            .into_iter()
-            .map(|tenant| SessionMembership {
-                tenant_id: tenant.id,
-                name: tenant.name,
-                role: MembershipRole::Admin,
-            })
-            .collect());
-    }
-
-    // Collapsed to one effective membership per tenant (change: oidc-login,
-    // "session views count a tenant once"): a user with both a `local` and
-    // an `oidc_mapping` row in the same tenant is a sole membership here,
-    // not two. `Catalog::list_members_for_tenant` (the admin management
-    // list) deliberately keeps showing both rows.
-    let rows = state
-        .catalog()
-        .list_effective_memberships_for_user(&user.id)
+    let rows = tenant_roles(state, user, MembershipView::Effective)
         .await
         .map_err(|error| {
-            tracing::error!(user_id = %user.id, error = %error, "Membership lookup failed");
+            tracing::error!(user_id = %user.id, error = %error, "Session membership lookup failed");
             error_response(500, "Unable to create session".to_string())
         })?;
 
@@ -368,7 +396,9 @@ async fn list_session_memberships(
             .find(|t| t.id == tenant_id)
             .map(|t| t.name.clone())
     };
-    let needs_catalog_names = rows.iter().any(|row| config_name(&row.tenant_id).is_none());
+    let needs_catalog_names = rows
+        .iter()
+        .any(|row| row.name.is_none() && config_name(&row.tenant_id).is_none());
     let catalog_names: HashMap<String, String> = if needs_catalog_names {
         state
             .catalog()
@@ -388,7 +418,9 @@ async fn list_session_memberships(
     Ok(rows
         .into_iter()
         .map(|row| {
-            let name = config_name(&row.tenant_id)
+            let name = row
+                .name
+                .or_else(|| config_name(&row.tenant_id))
                 .or_else(|| catalog_names.get(&row.tenant_id).cloned())
                 .unwrap_or_else(|| row.tenant_id.clone());
             SessionMembership {
@@ -933,40 +965,22 @@ pub async fn whoami(
                     return error_response(500, "Failed to resolve user".to_string());
                 }
             };
-            let memberships = if user.is_instance_admin {
-                match state.catalog().list_tenants().await {
-                    Ok(tenants) => tenants
-                        .into_iter()
-                        .map(|tenant| WhoamiMembership {
-                            tenant_id: tenant.id,
-                            role: MembershipRole::Admin,
-                        })
-                        .collect(),
-                    Err(error) => {
-                        tracing::error!(user_id = %user_id, error = %error, "whoami: tenant lookup failed");
-                        return error_response(500, "Failed to resolve tenants".to_string());
-                    }
-                }
-            } else {
-                // Collapsed to one effective membership per tenant (change:
-                // oidc-login, "session views count a tenant once") — see
-                // `list_session_memberships`.
-                match state
-                    .catalog()
-                    .list_effective_memberships_for_user(user_id)
-                    .await
-                {
-                    Ok(memberships) => memberships
-                        .into_iter()
-                        .map(|membership| WhoamiMembership {
-                            tenant_id: membership.tenant_id,
-                            role: membership.role,
-                        })
-                        .collect(),
-                    Err(error) => {
-                        tracing::error!(user_id = %user_id, error = %error, "whoami: membership lookup failed");
-                        return error_response(500, "Failed to resolve memberships".to_string());
-                    }
+            let memberships = match tenant_roles(&state, &user, MembershipView::Effective).await {
+                Ok(rows) => rows
+                    .into_iter()
+                    .map(|row| WhoamiMembership {
+                        tenant_id: row.tenant_id,
+                        role: row.role,
+                    })
+                    .collect(),
+                Err(error) => {
+                    tracing::error!(user_id = %user_id, error = %error, "whoami: membership lookup failed");
+                    let message = if user.is_instance_admin {
+                        "Failed to resolve tenants"
+                    } else {
+                        "Failed to resolve memberships"
+                    };
+                    return error_response(500, message.to_string());
                 }
             };
             (

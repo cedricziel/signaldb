@@ -485,37 +485,7 @@ pub(crate) async fn authorize_decision(
     Json(d): Json<ConsentDecision>,
 ) -> Result<Response, OAuthError> {
     // Authenticate the consenting user from their browser session.
-    let token = session_token_from_headers(&headers).ok_or_else(|| {
-        OAuthError::new(
-            StatusCode::UNAUTHORIZED,
-            "login_required",
-            "no active session",
-        )
-    })?;
-    let session = state
-        .catalog()
-        .get_valid_session(&hash_session_token(&token))
-        .await
-        .map_err(|e| OAuthError::server_error(format!("session lookup failed: {e}")))?
-        .ok_or_else(|| {
-            OAuthError::new(
-                StatusCode::UNAUTHORIZED,
-                "login_required",
-                "session is invalid or expired",
-            )
-        })?;
-    let user = state
-        .catalog()
-        .get_user(&session.user_id)
-        .await
-        .map_err(|e| OAuthError::server_error(format!("user lookup failed: {e}")))?
-        .ok_or_else(|| {
-            OAuthError::new(
-                StatusCode::UNAUTHORIZED,
-                "login_required",
-                "session user not found",
-            )
-        })?;
+    let user = authenticated_session_user(&state, &headers).await?;
 
     // Re-validate the client and redirect URI (nothing from the SPA is trusted).
     let client = state
@@ -754,7 +724,52 @@ pub(crate) async fn consent_context(
     headers: HeaderMap,
     Query(q): Query<ConsentContextQuery>,
 ) -> Result<Response, OAuthError> {
-    let token = session_token_from_headers(&headers).ok_or_else(|| {
+    let user = authenticated_session_user(&state, &headers).await?;
+
+    let client = state
+        .catalog()
+        .get_oauth_client(&q.client_id)
+        .await
+        .map_err(|e| OAuthError::server_error(format!("client lookup failed: {e}")))?
+        .ok_or_else(|| OAuthError::bad_request("invalid_client", "unknown client_id"))?;
+
+    let tenant_roles =
+        super::session::tenant_roles(&state, &user, super::session::MembershipView::Consent)
+            .await
+            .map_err(|e| OAuthError::server_error(e.to_string()))?;
+
+    let tenants = futures::future::try_join_all(tenant_roles.into_iter().map(|membership| {
+        let id = membership.tenant_id;
+        let role = membership.role;
+        let catalog = state.catalog();
+        async move {
+            let datasets = catalog
+                .get_datasets(&id)
+                .await
+                .map_err(|e| OAuthError::server_error(format!("dataset lookup failed: {e}")))?
+                .into_iter()
+                .map(|d| ConsentDataset {
+                    id: d.id,
+                    name: d.name,
+                })
+                .collect();
+            Ok::<_, OAuthError>(ConsentTenant { id, role, datasets })
+        }
+    }))
+    .await?;
+
+    Ok(Json(ConsentContextResponse {
+        client_name: client.client_name,
+        tenants,
+    })
+    .into_response())
+}
+
+async fn authenticated_session_user(
+    state: &RouterAppState,
+    headers: &HeaderMap,
+) -> Result<common::catalog::UserRecord, OAuthError> {
+    let token = session_token_from_headers(headers).ok_or_else(|| {
         OAuthError::new(
             StatusCode::UNAUTHORIZED,
             "login_required",
@@ -785,57 +800,7 @@ pub(crate) async fn consent_context(
                 "session user not found",
             )
         })?;
-
-    let client = state
-        .catalog()
-        .get_oauth_client(&q.client_id)
-        .await
-        .map_err(|e| OAuthError::server_error(format!("client lookup failed: {e}")))?
-        .ok_or_else(|| OAuthError::bad_request("invalid_client", "unknown client_id"))?;
-
-    let tenant_roles: Vec<(String, common::catalog::MembershipRole)> = if user.is_instance_admin {
-        state
-            .catalog()
-            .list_tenants()
-            .await
-            .map_err(|e| OAuthError::server_error(format!("tenant lookup failed: {e}")))?
-            .into_iter()
-            .map(|t| (t.id, common::catalog::MembershipRole::Admin))
-            .collect()
-    } else {
-        state
-            .catalog()
-            .list_memberships_for_user(&user.id)
-            .await
-            .map_err(|e| OAuthError::server_error(format!("membership lookup failed: {e}")))?
-            .into_iter()
-            .map(|m| (m.tenant_id, m.role))
-            .collect()
-    };
-
-    let tenants = futures::future::try_join_all(tenant_roles.into_iter().map(|(id, role)| {
-        let catalog = state.catalog();
-        async move {
-            let datasets = catalog
-                .get_datasets(&id)
-                .await
-                .map_err(|e| OAuthError::server_error(format!("dataset lookup failed: {e}")))?
-                .into_iter()
-                .map(|d| ConsentDataset {
-                    id: d.id,
-                    name: d.name,
-                })
-                .collect();
-            Ok::<_, OAuthError>(ConsentTenant { id, role, datasets })
-        }
-    }))
-    .await?;
-
-    Ok(Json(ConsentContextResponse {
-        client_name: client.client_name,
-        tenants,
-    })
-    .into_response())
+    Ok(user)
 }
 
 /// OAuth token endpoint request (form-encoded, RFC 6749). Fields not relevant
@@ -2403,6 +2368,40 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn consent_keeps_local_and_oidc_roles_separate() {
+        let (app, catalog) = app_and_catalog().await;
+        seed_client(&catalog).await;
+        let cookie = seed_user_session_multi_tenant(&catalog, &[("acme", &["production"])]).await;
+        let user = catalog
+            .get_user_by_email("multi@example.com")
+            .await
+            .unwrap()
+            .unwrap();
+        catalog
+            .sync_oidc_memberships(
+                &user.id,
+                &[("acme".to_string(), common::catalog::MembershipRole::Admin)],
+            )
+            .await
+            .unwrap();
+
+        let res = get_consent_context(&app, &cookie, "client-1").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let doc = body_json(res).await;
+        let mut roles = doc["tenants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tenant| {
+                assert_eq!(tenant["id"], "acme");
+                tenant["role"].as_str().unwrap()
+            })
+            .collect::<Vec<_>>();
+        roles.sort_unstable();
+        assert_eq!(roles, ["admin", "member"]);
     }
 
     #[tokio::test]
