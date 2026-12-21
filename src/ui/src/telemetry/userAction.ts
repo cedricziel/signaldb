@@ -1,8 +1,6 @@
-// Click events via the SDK's `UserActionInstrumentation`, retargeting clicks
-// on SVG icons to their closest HTMLElement ancestor. SDK 0.7's `onClick`
-// drops any target that isn't an `HTMLElement`, and it is `private` with no
-// config hook, so this subclass installs its own listener and calls it with a
-// retargeted event. Pinned to 0.7 internals; `userAction.test.ts` guards it.
+// Attribute SVG clicks to the surrounding HTML control. The SDK records
+// the raw target and exposes no retargeting hook, so userAction.test.ts
+// guards this dependency on its private onClick method.
 
 import { UserActionInstrumentation } from "@opentelemetry/browser-instrumentation/experimental/user-action";
 
@@ -33,7 +31,7 @@ function retargetEvent(
 export class SvgAwareUserActionInstrumentation extends UserActionInstrumentation {
   private clickListener: ((event: MouseEvent) => void) | undefined;
 
-  enable(): void {
+  protected override _onEnable(): void {
     if (this.clickListener) return;
     this.clickListener = (event: MouseEvent) => {
       const element = closestHtmlElement(event.target);
@@ -43,7 +41,7 @@ export class SvgAwareUserActionInstrumentation extends UserActionInstrumentation
     document.addEventListener("click", this.clickListener, true);
   }
 
-  disable(): void {
+  protected override _onDisable(): void {
     if (!this.clickListener) return;
     document.removeEventListener("click", this.clickListener, true);
     this.clickListener = undefined;

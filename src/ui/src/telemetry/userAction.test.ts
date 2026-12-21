@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { registerInstrumentations } from "@opentelemetry/instrumentation";
 import {
   InMemoryLogRecordExporter,
   LoggerProvider,
@@ -15,11 +14,8 @@ function setup() {
     processors: [new SimpleLogRecordProcessor({ exporter })],
   });
   const instrumentation = new SvgAwareUserActionInstrumentation();
-  const unregister = registerInstrumentations({
-    loggerProvider: provider,
-    instrumentations: [instrumentation],
-  });
-  return { exporter, unregister };
+  instrumentation.enable({ loggerProvider: provider });
+  return { exporter, unregister: () => instrumentation.disable() };
 }
 
 function clickRecords(exporter: InMemoryLogRecordExporter) {
