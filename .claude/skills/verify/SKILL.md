@@ -91,6 +91,10 @@ SIGNALDB__MCP__ROUTER_URL=http://localhost:3000 \
   nohup $REPO/target/ci-test/signaldb mcp --config $V/signaldb.toml > $V/mcp.log 2>&1 &
 ```
 
+Wait for `All services started successfully` before sending traffic. After
+Ctrl+C, check for both OTLP shutdown messages followed by
+`Flushed acceptor and writer WALs` and a successful exit.
+
 ## Drive it
 
 ### Default discovery and first boot

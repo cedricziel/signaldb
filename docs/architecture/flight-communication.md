@@ -19,6 +19,8 @@ This document outlines the design for Apache Arrow Flight as the primary communi
 
 **Current Implementation Status**: ✅ **Complete** - Full Flight communication with WAL integration is implemented and production-ready. All integration tests passing.
 
+In monolithic mode, Flight servers use the sockets reserved before discovery registration. The writer and querier keep serving while OTLP and router requests drain. An unexpected Flight listener exit triggers shutdown and a nonzero process exit.
+
 ## 2. Background
 
 ### 2.1 Current Architecture

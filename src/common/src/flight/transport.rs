@@ -654,6 +654,11 @@ impl InMemoryFlightTransport {
         }
     }
 
+    /// Stop discovery for the local service even if background tasks hold clones.
+    pub async fn stop_registration(&self) -> anyhow::Result<()> {
+        self.bootstrap.stop_registration().await
+    }
+
     /// Remove a service registration from catalog
     pub async fn unregister_service(
         &self,

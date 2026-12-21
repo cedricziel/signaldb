@@ -262,6 +262,20 @@ pub async fn serve_otlp_grpc(
     shutdown_rx: oneshot::Receiver<()>,
     stopped_tx: oneshot::Sender<()>,
 ) -> Result<(), anyhow::Error> {
+    let listener = tokio::net::TcpListener::bind(config.addr)
+        .await
+        .with_context(|| format!("Failed to bind OTLP/gRPC listener on {}", config.addr))?;
+    serve_otlp_grpc_on(listener, config, init_tx, shutdown_rx, stopped_tx).await
+}
+
+/// Serve on a socket reserved before the monolith registered with discovery.
+pub async fn serve_otlp_grpc_on(
+    listener: TcpListener,
+    config: GrpcAcceptorConfig,
+    init_tx: oneshot::Sender<()>,
+    shutdown_rx: oneshot::Receiver<()>,
+    stopped_tx: oneshot::Sender<()>,
+) -> Result<(), anyhow::Error> {
     tracing::info!(signaldb.service.address = %config.addr, "Starting OTLP/gRPC acceptor");
 
     let max_decoding_message_size = config.max_decoding_message_size;
@@ -348,13 +362,6 @@ pub async fn serve_otlp_grpc(
         .accept_compressed(CompressionEncoding::Zstd)
         .max_decoding_message_size(max_decoding_message_size);
 
-    // Bind before signaling init: sending init_tx first would let the CLI
-    // log "listening" for a port that turned out to be unbindable (e.g.
-    // already in use), and a bind failure surfaced only as a panic in the
-    // spawned task instead of a startup error the CLI could fail fast on.
-    let listener = tokio::net::TcpListener::bind(config.addr)
-        .await
-        .with_context(|| format!("Failed to bind OTLP/gRPC listener on {}", config.addr))?;
     let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
 
     // A dropped receiver means the CLI already gave up waiting on us — most
@@ -1039,6 +1046,18 @@ pub async fn serve_otlp_http(
     shutdown_rx: oneshot::Receiver<()>,
     stopped_tx: oneshot::Sender<()>,
 ) -> Result<(), anyhow::Error> {
+    let listener = TcpListener::bind(config.addr).await?;
+    serve_otlp_http_on(listener, config, init_tx, shutdown_rx, stopped_tx).await
+}
+
+/// Serve on a socket reserved before the monolith registered with discovery.
+pub async fn serve_otlp_http_on(
+    listener: TcpListener,
+    config: HttpAcceptorConfig,
+    init_tx: oneshot::Sender<()>,
+    shutdown_rx: oneshot::Receiver<()>,
+    stopped_tx: oneshot::Sender<()>,
+) -> Result<(), anyhow::Error> {
     tracing::info!(signaldb.service.address = %config.addr, "Starting OTLP/HTTP acceptor");
 
     // Create Prometheus handler with shared resources
@@ -1143,11 +1162,6 @@ pub async fn serve_otlp_http(
     tracing::info!("OTLP metrics endpoint enabled at POST /v1/metrics");
     tracing::info!("Prometheus remote_write endpoint enabled at POST /api/v1/write");
     tracing::info!("OTLP profiles endpoint enabled at POST /v1development/profiles");
-
-    // Bind before signaling init: sending init_tx first would let the CLI
-    // log "listening" for a port that turned out to be unbindable (e.g.
-    // already in use).
-    let listener = TcpListener::bind(config.addr).await?;
 
     // A dropped receiver means the CLI already gave up waiting on us — see
     // the matching comment in serve_otlp_grpc. Propagate, don't panic.
