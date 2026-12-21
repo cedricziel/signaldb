@@ -8703,3 +8703,63 @@ export type SessionOidcStartErrors = {
      */
     503: unknown;
 };
+
+export type SessionOidcProviderCallbackData = {
+    body?: never;
+    path: {
+        /**
+         * Id of the configured OIDC provider
+         */
+        provider: string;
+    };
+    query?: {
+        /**
+         * Authorization code returned by the IdP
+         */
+        code?: string;
+        /**
+         * Opaque state value echoed back by the IdP
+         */
+        state?: string;
+        /**
+         * Present when the IdP failed the request before ever issuing a code
+         */
+        error?: string;
+    };
+    url: '/ui/session/oidc/{provider}/callback';
+};
+
+export type SessionOidcProviderCallbackErrors = {
+    /**
+     * OIDC is not configured, or no provider has this id
+     */
+    404: unknown;
+};
+
+export type SessionOidcProviderStartData = {
+    body?: never;
+    path: {
+        /**
+         * Id of the configured OIDC provider
+         */
+        provider: string;
+    };
+    query?: {
+        /**
+         * Same-origin path to return to after a successful login; anything else (or absent) falls back to `/logs`
+         */
+        redirect?: string;
+    };
+    url: '/ui/session/oidc/{provider}/start';
+};
+
+export type SessionOidcProviderStartErrors = {
+    /**
+     * OIDC is not configured, or no provider has this id
+     */
+    404: unknown;
+    /**
+     * OIDC provider is currently unavailable
+     */
+    503: unknown;
+};

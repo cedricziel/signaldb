@@ -26513,6 +26513,50 @@ impl Client {
     pub fn session_oidc_start(&self) -> builder::SessionOidcStart<'_> {
         builder::SessionOidcStart::new(self)
     }
+    /**GET /ui/session/oidc/{provider}/callback
+
+    [`callback`] for the provider with the given id; 404 for an unknown id.
+    A pending-login cookie minted for another provider fails the generic
+    `sso_failed` redirect before any code exchange.
+
+    Sends a `GET` request to `/ui/session/oidc/{provider}/callback`
+
+    Arguments:
+    - `provider`: Id of the configured OIDC provider
+    - `code`: Authorization code returned by the IdP
+    - `error`: Present when the IdP failed the request before ever issuing a code
+    - `state`: Opaque state value echoed back by the IdP
+    ```ignore
+    let response = client.session_oidc_provider_callback()
+        .provider(provider)
+        .code(code)
+        .error(error)
+        .state(state)
+        .send()
+        .await;
+    ```*/
+    pub fn session_oidc_provider_callback(&self) -> builder::SessionOidcProviderCallback<'_> {
+        builder::SessionOidcProviderCallback::new(self)
+    }
+    /**GET /ui/session/oidc/{provider}/start
+
+    [`start`] for the provider with the given id; 404 for an unknown id.
+
+    Sends a `GET` request to `/ui/session/oidc/{provider}/start`
+
+    Arguments:
+    - `provider`: Id of the configured OIDC provider
+    - `redirect`: Same-origin path to return to after a successful login; anything else (or absent) falls back to `/logs`
+    ```ignore
+    let response = client.session_oidc_provider_start()
+        .provider(provider)
+        .redirect(redirect)
+        .send()
+        .await;
+    ```*/
+    pub fn session_oidc_provider_start(&self) -> builder::SessionOidcProviderStart<'_> {
+        builder::SessionOidcProviderStart::new(self)
+    }
 }
 /// Types for composing operation parameters.
 #[allow(clippy::all)]
@@ -34301,6 +34345,185 @@ pub mod builder {
             }
         }
     }
+    /**Builder for [`Client::session_oidc_provider_callback`]
+
+    [`Client::session_oidc_provider_callback`]: super::Client::session_oidc_provider_callback*/
+    #[derive(Debug, Clone)]
+    pub struct SessionOidcProviderCallback<'a> {
+        client: &'a super::Client,
+        provider: Result<::std::string::String, String>,
+        code: Result<Option<::std::string::String>, String>,
+        error: Result<Option<::std::string::String>, String>,
+        state: Result<Option<::std::string::String>, String>,
+    }
+    impl<'a> SessionOidcProviderCallback<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                provider: Err("provider was not initialized".to_string()),
+                code: Ok(None),
+                error: Ok(None),
+                state: Ok(None),
+            }
+        }
+        pub fn provider<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<::std::string::String>,
+        {
+            self.provider = value.try_into().map_err(|_| {
+                "conversion to `:: std :: string :: String` for provider failed".to_string()
+            });
+            self
+        }
+        pub fn code<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<::std::string::String>,
+        {
+            self.code = value.try_into().map(Some).map_err(|_| {
+                "conversion to `:: std :: string :: String` for code failed".to_string()
+            });
+            self
+        }
+        pub fn error<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<::std::string::String>,
+        {
+            self.error = value.try_into().map(Some).map_err(|_| {
+                "conversion to `:: std :: string :: String` for error failed".to_string()
+            });
+            self
+        }
+        pub fn state<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<::std::string::String>,
+        {
+            self.state = value.try_into().map(Some).map_err(|_| {
+                "conversion to `:: std :: string :: String` for state failed".to_string()
+            });
+            self
+        }
+        ///Sends a `GET` request to `/ui/session/oidc/{provider}/callback`
+        pub async fn send(self) -> Result<ResponseValue<ByteStream>, Error<()>> {
+            let Self {
+                client,
+                provider,
+                code,
+                error,
+                state,
+            } = self;
+            let provider = provider.map_err(Error::InvalidRequest)?;
+            let code = code.map_err(Error::InvalidRequest)?;
+            let error = error.map_err(Error::InvalidRequest)?;
+            let state = state.map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/ui/session/oidc/{}/callback",
+                client.baseurl,
+                encode_path(&provider.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .get(url)
+                .query(&QueryParam::new("code", &code))
+                .query(&QueryParam::new("error", &error))
+                .query(&QueryParam::new("state", &state))
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "session_oidc_provider_callback",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200..=299 => Ok(ResponseValue::stream(response)),
+                404u16 => Err(Error::ErrorResponse(ResponseValue::empty(response))),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    /**Builder for [`Client::session_oidc_provider_start`]
+
+    [`Client::session_oidc_provider_start`]: super::Client::session_oidc_provider_start*/
+    #[derive(Debug, Clone)]
+    pub struct SessionOidcProviderStart<'a> {
+        client: &'a super::Client,
+        provider: Result<::std::string::String, String>,
+        redirect: Result<Option<::std::string::String>, String>,
+    }
+    impl<'a> SessionOidcProviderStart<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                provider: Err("provider was not initialized".to_string()),
+                redirect: Ok(None),
+            }
+        }
+        pub fn provider<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<::std::string::String>,
+        {
+            self.provider = value.try_into().map_err(|_| {
+                "conversion to `:: std :: string :: String` for provider failed".to_string()
+            });
+            self
+        }
+        pub fn redirect<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<::std::string::String>,
+        {
+            self.redirect = value.try_into().map(Some).map_err(|_| {
+                "conversion to `:: std :: string :: String` for redirect failed".to_string()
+            });
+            self
+        }
+        ///Sends a `GET` request to `/ui/session/oidc/{provider}/start`
+        pub async fn send(self) -> Result<ResponseValue<ByteStream>, Error<()>> {
+            let Self {
+                client,
+                provider,
+                redirect,
+            } = self;
+            let provider = provider.map_err(Error::InvalidRequest)?;
+            let redirect = redirect.map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/ui/session/oidc/{}/start",
+                client.baseurl,
+                encode_path(&provider.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .get(url)
+                .query(&QueryParam::new("redirect", &redirect))
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "session_oidc_provider_start",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200..=299 => Ok(ResponseValue::stream(response)),
+                404u16 => Err(Error::ErrorResponse(ResponseValue::empty(response))),
+                503u16 => Err(Error::ErrorResponse(ResponseValue::empty(response))),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
 }
 
 /// Every operation id declared in the OpenAPI document, alphabetized.
@@ -34388,6 +34611,8 @@ pub const OPERATIONS: &[&str] = &[
     "search_tags",
     "search_tags_v2",
     "session_oidc_callback",
+    "session_oidc_provider_callback",
+    "session_oidc_provider_start",
     "session_oidc_start",
     "source_context",
     "source_context_availability",
