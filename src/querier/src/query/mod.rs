@@ -183,14 +183,7 @@ pub struct TraceTagsParams {
     pub scope: Option<tempo_api::TagScope>,
 }
 
-/// Parameters carried in the `trace_tag_values` Flight ticket (JSON-encoded).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct TraceTagValuesParams {
-    /// Inclusive range start, unix epoch nanoseconds.
-    pub start: i64,
-    /// Inclusive range end, unix epoch nanoseconds.
-    pub end: i64,
-}
+pub use common::flight::trace_tag_values::TraceTagValuesParams;
 
 /// Trace attribute tag names discovered in a window, grouped the way the
 /// Tempo v2 tag-search endpoint scopes them. The v1 (unscoped) endpoint

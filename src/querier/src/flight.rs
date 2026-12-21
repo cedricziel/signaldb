@@ -1574,23 +1574,16 @@ impl QuerierFlightService {
             ));
         }
 
-        // Trace tag values: trace_tag_values:{tenant}:{dataset}:{tag}:{json TraceTagValuesParams}
-        if let Some(remainder) = ticket_content.strip_prefix("trace_tag_values:") {
-            let parts: Vec<&str> = remainder.splitn(4, ':').collect();
-            if parts.len() == 4 {
-                let params: TraceTagValuesParams = serde_json::from_str(parts[3]).map_err(|e| {
-                    Status::invalid_argument(format!("Invalid trace_tag_values parameters: {e}"))
-                })?;
-                return Ok(TicketRequest::TraceTagValues {
-                    tenant_slug: parts[0].to_string(),
-                    dataset_slug: parts[1].to_string(),
-                    tag: parts[2].to_string(),
-                    params,
-                });
-            }
-            return Err(Status::invalid_argument(
-                "Invalid trace_tag_values ticket format. Expected: trace_tag_values:tenant:dataset:tag:{json}",
-            ));
+        if let Some(ticket) =
+            common::flight::trace_tag_values::TraceTagValuesTicket::decode(ticket_content)
+                .map_err(Status::invalid_argument)?
+        {
+            return Ok(TicketRequest::TraceTagValues {
+                tenant_slug: ticket.tenant.to_owned(),
+                dataset_slug: ticket.dataset.to_owned(),
+                tag: ticket.tag.to_owned(),
+                params: ticket.params,
+            });
         }
 
         // Fall back to raw SQL query

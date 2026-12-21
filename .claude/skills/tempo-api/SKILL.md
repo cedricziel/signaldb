@@ -37,6 +37,10 @@ skill's domain. Flight ticket grammar (`find_trace:...`, `search_traces:...`,
 (`querier::session_config_from`) are documented in
 `docs/architecture/flight-communication.md`.
 
+Use `common::flight::trace_tag_values::TraceTagValuesTicket` on both sides
+of Tempo tag-value lookups. Preserve literal colons in keys such as
+`http:route` after stripping the optional scope.
+
 SignalDB's native, non-dialect query surface is the Query IR
 (`POST /api/v1/query`, `docs/users/querying-ir.md`; the supported `irVersion`
 range is `MAX_IR_VERSION` in `src/query-ir/src/version.rs`) — Tempo/LogQL/
