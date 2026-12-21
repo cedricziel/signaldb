@@ -4763,6 +4763,18 @@
             }
           },
           {
+            "name": "match[]",
+            "in": "query",
+            "description": "Match any of these series selectors",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
             "name": "start",
             "in": "query",
             "description": "Range start (unix seconds or RFC3339)",
@@ -4809,6 +4821,18 @@
         "summary": "GET /prometheus/api/v1/labels — metric label names.",
         "operationId": "promql_labels",
         "parameters": [
+          {
+            "name": "match[]",
+            "in": "query",
+            "description": "Match any of these series selectors",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
           {
             "name": "start",
             "in": "query",

@@ -26031,11 +26031,13 @@ impl Client {
     Arguments:
     - `name`: Label name to list values for
     - `end`: Range end (unix seconds or RFC3339)
+    - `match_`: Match any of these series selectors
     - `start`: Range start (unix seconds or RFC3339)
     ```ignore
     let response = client.promql_label_values()
         .name(name)
         .end(end)
+        .match_(match_)
         .start(start)
         .send()
         .await;
@@ -26049,10 +26051,12 @@ impl Client {
 
     Arguments:
     - `end`: Range end (unix seconds or RFC3339)
+    - `match_`: Match any of these series selectors
     - `start`: Range start (unix seconds or RFC3339)
     ```ignore
     let response = client.promql_labels()
         .end(end)
+        .match_(match_)
         .start(start)
         .send()
         .await;
@@ -32136,6 +32140,7 @@ pub mod builder {
         client: &'a super::Client,
         name: Result<::std::string::String, String>,
         end: Result<Option<::std::string::String>, String>,
+        match_: Result<Option<::std::vec::Vec<::std::string::String>>, String>,
         start: Result<Option<::std::string::String>, String>,
     }
     impl<'a> PromqlLabelValues<'a> {
@@ -32144,6 +32149,7 @@ pub mod builder {
                 client: client,
                 name: Err("name was not initialized".to_string()),
                 end: Ok(None),
+                match_: Ok(None),
                 start: Ok(None),
             }
         }
@@ -32165,6 +32171,19 @@ pub mod builder {
             });
             self
         }
+        pub fn match_<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<::std::vec::Vec<::std::string::String>>,
+        {
+            self.match_ = value
+                .try_into()
+                .map(Some)
+                .map_err(|_| {
+                    "conversion to `:: std :: vec :: Vec < :: std :: string :: String >` for match_ failed"
+                        .to_string()
+                });
+            self
+        }
         pub fn start<V>(mut self, value: V) -> Self
         where
             V: std::convert::TryInto<::std::string::String>,
@@ -32180,10 +32199,12 @@ pub mod builder {
                 client,
                 name,
                 end,
+                match_,
                 start,
             } = self;
             let name = name.map_err(Error::InvalidRequest)?;
             let end = end.map_err(Error::InvalidRequest)?;
+            let match_ = match_.map_err(Error::InvalidRequest)?;
             let start = start.map_err(Error::InvalidRequest)?;
             let url = format!(
                 "{}/prometheus/api/v1/label/{}/values",
@@ -32204,6 +32225,7 @@ pub mod builder {
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
                 .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("match[]", &match_))
                 .query(&QueryParam::new("start", &start))
                 .headers(header_map)
                 .build()?;
@@ -32228,6 +32250,7 @@ pub mod builder {
     pub struct PromqlLabels<'a> {
         client: &'a super::Client,
         end: Result<Option<::std::string::String>, String>,
+        match_: Result<Option<::std::vec::Vec<::std::string::String>>, String>,
         start: Result<Option<::std::string::String>, String>,
     }
     impl<'a> PromqlLabels<'a> {
@@ -32235,6 +32258,7 @@ pub mod builder {
             Self {
                 client: client,
                 end: Ok(None),
+                match_: Ok(None),
                 start: Ok(None),
             }
         }
@@ -32245,6 +32269,19 @@ pub mod builder {
             self.end = value.try_into().map(Some).map_err(|_| {
                 "conversion to `:: std :: string :: String` for end failed".to_string()
             });
+            self
+        }
+        pub fn match_<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<::std::vec::Vec<::std::string::String>>,
+        {
+            self.match_ = value
+                .try_into()
+                .map(Some)
+                .map_err(|_| {
+                    "conversion to `:: std :: vec :: Vec < :: std :: string :: String >` for match_ failed"
+                        .to_string()
+                });
             self
         }
         pub fn start<V>(mut self, value: V) -> Self
@@ -32258,8 +32295,14 @@ pub mod builder {
         }
         ///Sends a `GET` request to `/prometheus/api/v1/labels`
         pub async fn send(self) -> Result<ResponseValue<::serde_json::Value>, Error<()>> {
-            let Self { client, end, start } = self;
+            let Self {
+                client,
+                end,
+                match_,
+                start,
+            } = self;
             let end = end.map_err(Error::InvalidRequest)?;
+            let match_ = match_.map_err(Error::InvalidRequest)?;
             let start = start.map_err(Error::InvalidRequest)?;
             let url = format!("{}/prometheus/api/v1/labels", client.baseurl,);
             let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
@@ -32276,6 +32319,7 @@ pub mod builder {
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
                 .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("match[]", &match_))
                 .query(&QueryParam::new("start", &start))
                 .headers(header_map)
                 .build()?;

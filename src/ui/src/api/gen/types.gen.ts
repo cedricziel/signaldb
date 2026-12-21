@@ -7572,6 +7572,10 @@ export type PromqlLabelValuesData = {
     };
     query?: {
         /**
+         * Match any of these series selectors
+         */
+        'match[]'?: Array<string>;
+        /**
          * Range start (unix seconds or RFC3339)
          */
         start?: string;
@@ -7626,6 +7630,10 @@ export type PromqlLabelsData = {
     body?: never;
     path?: never;
     query?: {
+        /**
+         * Match any of these series selectors
+         */
+        'match[]'?: Array<string>;
         /**
          * Range start (unix seconds or RFC3339)
          */

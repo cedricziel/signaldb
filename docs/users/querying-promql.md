@@ -134,6 +134,12 @@ curl -sG http://localhost:3000/prometheus/api/v1/series \
   --data-urlencode 'match[]=http_requests_total' ...
 ```
 
+All three endpoints accept repeated `match[]` parameters. A series matches if it
+satisfies any selector. For example, `match[]=reqs{code="500"}` on
+`/label/job/values` lists only jobs with matching samples in the window.
+`/series` requires at least one selector. Omitting selectors on either label
+endpoint searches all series in the window.
+
 First-party discovery does not use these endpoints: `signaldb-cli discover
 attributes --signal metrics [--tag NAME]` / `discover metrics`, and the MCP
 `discover_attributes`(`signal: "metrics"`) / `discover_metrics` tools go

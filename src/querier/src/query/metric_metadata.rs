@@ -13,7 +13,6 @@ use datafusion::functions::regex::expr_fn::regexp_like;
 use datafusion::functions::string::expr_fn::contains;
 use datafusion::logical_expr::{Expr, col, lit, not};
 use datafusion::prelude::{DataFrame, SessionContext};
-use datafusion::scalar::ScalarValue;
 use promql_parser::parser::{self, Expr as PromExpr};
 
 use super::error::QuerierError;
@@ -127,23 +126,30 @@ impl MetricMetadataService {
         }
     }
 
-    /// Scans the wide `metrics` table (D10) filtered to `metric_type IN
-    /// (metric_types)`. `None` when the dataset has no `metrics` table.
+    /// Scan gauges and sums matching the window and any supplied selector.
+    /// Returns `None` when the dataset has no metrics table.
     async fn scan_metrics(
         &self,
         tenant_slug: &str,
         dataset_slug: &str,
-        metric_types: &[&str],
+        selectors: &[String],
+        start: i64,
+        end: i64,
     ) -> Result<Option<DataFrame>, QuerierError> {
+        let plans = selectors
+            .iter()
+            .map(|s| parse_selector(s.trim()))
+            .collect::<Result<Vec<_>, _>>()?;
         let Some(df) =
             optional_table(&self.session_context, tenant_slug, dataset_slug, "metrics").await?
         else {
             return Ok(None);
         };
-        Ok(Some(
-            df.filter(metric_type_filter(metric_types))
-                .map_err(QuerierError::QueryFailed)?,
-        ))
+        let df = df
+            .filter(metric_type_filter(GAUGE_SUM_TYPES))
+            .map_err(QuerierError::QueryFailed)?;
+        let df = time_window(df, start, end)?;
+        Ok(Some(apply_filters(df, &plans)?))
     }
 
     /// List the Prometheus label names present in the window: the
@@ -151,6 +157,7 @@ impl MetricMetadataService {
     /// in the `attributes`/`resource_attributes` documents.
     pub async fn get_labels(
         &self,
+        selectors: &[String],
         start: i64,
         end: i64,
         tenant_slug: &str,
@@ -159,12 +166,11 @@ impl MetricMetadataService {
         let mut labels: BTreeSet<String> =
             ["__name__", "job"].iter().map(|s| s.to_string()).collect();
         let Some(df) = self
-            .scan_metrics(tenant_slug, dataset_slug, GAUGE_SUM_TYPES)
+            .scan_metrics(tenant_slug, dataset_slug, selectors, start, end)
             .await?
         else {
             return Ok(Vec::new());
         };
-        let df = time_window(df, start, end)?;
         let df =
             common::attrs::expr::select_attr_columns(df, &[LOG_ATTRIBUTES, RESOURCE_ATTRIBUTES])
                 .map_err(QuerierError::QueryFailed)?;
@@ -186,6 +192,9 @@ impl MetricMetadataService {
             .collect()
             .await
             .map_err(QuerierError::QueryFailed)?;
+        if !selectors.is_empty() && batches.iter().all(|batch| batch.num_rows() == 0) {
+            return Ok(Vec::new());
+        }
         for batch in &batches {
             for column in [LOG_ATTRIBUTES, RESOURCE_ATTRIBUTES] {
                 collect_attribute_keys(batch, column, &mut labels)?;
@@ -198,6 +207,7 @@ impl MetricMetadataService {
     pub async fn get_label_values(
         &self,
         label: &str,
+        selectors: &[String],
         start: i64,
         end: i64,
         tenant_slug: &str,
@@ -209,12 +219,11 @@ impl MetricMetadataService {
             ));
         }
         let Some(df) = self
-            .scan_metrics(tenant_slug, dataset_slug, GAUGE_SUM_TYPES)
+            .scan_metrics(tenant_slug, dataset_slug, selectors, start, end)
             .await?
         else {
             return Ok(Vec::new());
         };
-        let df = time_window(df, start, end)?;
 
         // `__name__` → metric_name; other known labels → their column.
         let column = match label {
@@ -264,24 +273,25 @@ impl MetricMetadataService {
         Ok(values.into_iter().collect())
     }
 
-    /// List the distinct series (label sets) matching a PromQL selector.
+    /// List the distinct series (label sets) matching any supplied PromQL selector.
     /// Series identity is `__name__` (metric_name) and `job` (service_name).
     pub async fn get_series(
         &self,
-        selector: &str,
+        selectors: &[String],
         start: i64,
         end: i64,
         tenant_slug: &str,
         dataset_slug: &str,
     ) -> Result<Vec<BTreeMap<String, String>>, QuerierError> {
-        let plan = parse_selector(selector.trim())?;
+        if selectors.is_empty() {
+            return Err(QuerierError::InvalidInput("missing series selector".into()));
+        }
         let Some(df) = self
-            .scan_metrics(tenant_slug, dataset_slug, GAUGE_SUM_TYPES)
+            .scan_metrics(tenant_slug, dataset_slug, selectors, start, end)
             .await?
         else {
             return Ok(Vec::new());
         };
-        let df = apply_filters(df, &plan, start, end)?;
 
         let batches = df
             .select_columns(&["metric_name", "service_name"])
@@ -350,13 +360,11 @@ fn collect_attribute_values(
     Ok(())
 }
 
-/// Apply the metric-name filter, label matchers, and time window.
-fn apply_filters(
-    df: DataFrame,
-    plan: &Selector,
-    start: i64,
-    end: i64,
-) -> Result<DataFrame, QuerierError> {
+/// Each selector is a conjunction. Repeated selectors form a union.
+fn apply_filters(df: DataFrame, plans: &[Selector]) -> Result<DataFrame, QuerierError> {
+    if plans.is_empty() {
+        return Ok(df);
+    }
     // Materialized `label_<key>` columns present in this metrics table, so
     // label matchers on them are exact instead of JSON substring.
     let attr_ctx = super::logql::AttrContext {
@@ -364,17 +372,15 @@ fn apply_filters(
         map_attrs: common::attrs::expr::is_typed_layout(df.schema().as_arrow(), LOG_ATTRIBUTES),
         schema: Some(df.schema().inner().clone()),
     };
-    let mut predicate = metric_name_expr(plan);
-    for m in &plan.matchers {
-        predicate = predicate.and(matcher_expr(m, &attr_ctx)?);
+    let mut union = lit(false);
+    for plan in plans {
+        let mut predicate = metric_name_expr(plan);
+        for m in &plan.matchers {
+            predicate = predicate.and(matcher_expr(m, &attr_ctx)?);
+        }
+        union = union.or(predicate);
     }
-    df.filter(
-        col("timestamp")
-            .gt_eq(lit(ScalarValue::TimestampNanosecond(Some(start), None)))
-            .and(col("timestamp").lt_eq(lit(ScalarValue::TimestampNanosecond(Some(end), None))))
-            .and(predicate),
-    )
-    .map_err(QuerierError::QueryFailed)
+    df.filter(union).map_err(QuerierError::QueryFailed)
 }
 
 /// Build an exact/negated/regex predicate against a non-nullable column.
@@ -639,7 +645,7 @@ mod tests {
     #[tokio::test]
     async fn label_names_include_known_and_attribute_keys() {
         let labels = service_with_data()
-            .get_labels(0, 1000, "t", "d")
+            .get_labels(&[], 0, 1000, "t", "d")
             .await
             .unwrap();
         assert!(labels.contains(&"__name__".to_string()));
@@ -657,7 +663,7 @@ mod tests {
         ] {
             assert_eq!(
                 service
-                    .get_label_values(label, 0, 1000, "t", "d")
+                    .get_label_values(label, &[], 0, 1000, "t", "d")
                     .await
                     .unwrap(),
                 want,
@@ -669,7 +675,7 @@ mod tests {
     #[tokio::test]
     async fn series_returns_name_and_job_sets() {
         let series = service_with_data()
-            .get_series("reqs", 0, 1000, "t", "d")
+            .get_series(&["reqs".into()], 0, 1000, "t", "d")
             .await
             .unwrap();
         assert_eq!(series.len(), 2);
@@ -688,7 +694,7 @@ mod tests {
     #[tokio::test]
     async fn series_honours_label_matchers() {
         let series = service_with_data()
-            .get_series(r#"reqs{job="web"}"#, 0, 1000, "t", "d")
+            .get_series(&[r#"reqs{job="web"}"#.into()], 0, 1000, "t", "d")
             .await
             .unwrap();
         assert_eq!(series.len(), 1);
@@ -705,9 +711,66 @@ mod tests {
             (r#"{__name__!~"re", job="web"}"#, 1),
             (r#"reqs{job!="web"}"#, 1),
         ] {
-            let series = service.get_series(query, 0, 1000, "t", "d").await.unwrap();
+            let series = service
+                .get_series(&[query.into()], 0, 1000, "t", "d")
+                .await
+                .unwrap();
             assert_eq!(series.len(), want, "{query}");
         }
+    }
+
+    #[tokio::test]
+    async fn metadata_filters_before_union_and_deduplication() {
+        let service = service_with_data();
+        let selectors = [
+            r#"reqs{code="500"}"#.to_string(),
+            r#"reqs{job="web"}"#.to_string(),
+            r#"reqs{job="api"}"#.to_string(),
+        ];
+        assert_eq!(
+            service
+                .get_label_values("job", &selectors[..1], 0, 1000, "t", "d")
+                .await
+                .unwrap(),
+            ["api"]
+        );
+        assert_eq!(
+            service
+                .get_label_values("job", &selectors[..2], 0, 1000, "t", "d")
+                .await
+                .unwrap(),
+            ["api", "web"]
+        );
+        assert_eq!(
+            service
+                .get_series(&selectors, 0, 1000, "t", "d")
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            service
+                .get_series(&selectors, 150, 250, "t", "d")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            service
+                .get_labels(&["absent".into()], 0, 1000, "t", "d")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            service
+                .get_labels(&selectors[..1], 0, 1000, "t", "d")
+                .await
+                .unwrap()
+                .contains(&"code".to_string())
+        );
     }
 
     #[tokio::test]
@@ -715,21 +778,21 @@ mod tests {
         let service = service_without_metrics_tables();
         assert!(
             service
-                .get_labels(0, i64::MAX, "t", "d")
+                .get_labels(&[], 0, i64::MAX, "t", "d")
                 .await
                 .unwrap()
                 .is_empty()
         );
         assert!(
             service
-                .get_label_values("__name__", 0, i64::MAX, "t", "d")
+                .get_label_values("__name__", &[], 0, i64::MAX, "t", "d")
                 .await
                 .unwrap()
                 .is_empty()
         );
         assert!(
             service
-                .get_series("up", 0, i64::MAX, "t", "d")
+                .get_series(&["up".into()], 0, i64::MAX, "t", "d")
                 .await
                 .unwrap()
                 .is_empty()
@@ -741,19 +804,19 @@ mod tests {
         let service = service_without_metrics_tables();
         assert!(
             service
-                .get_labels(0, i64::MAX, "nosuchtenant", "d")
+                .get_labels(&[], 0, i64::MAX, "nosuchtenant", "d")
                 .await
                 .is_err(),
             "unknown tenant must not read as empty"
         );
         assert!(matches!(
             service
-                .get_series("this is ((not promql", 0, 10, "t", "d")
+                .get_series(&["this is ((not promql".into()], 0, 10, "t", "d")
                 .await,
             Err(QuerierError::InvalidInput(_))
         ));
         assert!(matches!(
-            service.get_label_values("", 0, 10, "t", "d").await,
+            service.get_label_values("", &[], 0, 10, "t", "d").await,
             Err(QuerierError::InvalidInput(_))
         ));
     }

@@ -169,8 +169,21 @@ Any other `do_get` ticket (including `find_trace:...`, `search_traces:...`, and 
 | `query_logs_series:{tenant_slug}:{dataset_slug}:{params_json}`               | Series (label sets) matching a stream selector (`LogSeriesParams` as JSON)                                                                                                                                                                                                                                                                                                    |
 | `query_logs_detected_fields:{tenant_slug}:{dataset_slug}:{params_json}`      | Attribute-field discovery: sampled keys with inferred type and approximate cardinality (`DetectedFieldsParams` as JSON)                                                                                                                                                                                                                                                       |
 | `query_metric:{tenant_slug}:{dataset_slug}:{params_json}`                    | LogQL metric query (`MetricQueryParams` as JSON: LogQL string, nanosecond start/end, step). Returns a matrix bucketed by `date_bin(step)`                                                                                                                                                                                                                                     |
+| `query_metric_labels:{tenant_slug}:{dataset_slug}:{params_json}` | Prometheus label names for matching series. |
+| `query_metric_label_values:{tenant_slug}:{dataset_slug}:{label}:{params_json}` | Distinct values of one Prometheus label for matching series. |
+| `query_metric_series:{tenant_slug}:{dataset_slug}:{params_json}` | Distinct Prometheus series matching at least one selector. |
 | `query_ir:{tenant_slug}:{dataset_slug}:{params_json}`                        | Native Query IR (`IrQueryParams` as JSON: a versioned IR `document` plus the server-stamped `now_ns` for deterministic relative-time resolution). The querier validates and lowers the single-signal IR to a DataFusion plan; returns the declared `rows`/`series`/`table` envelope, or a one-row `flamegraph_json`/`graph_json` batch for the `flamegraph`/`graph` envelopes |
 | anything else                                                                | Treated as a raw SQL query executed via DataFusion                                                                                                                                                                                                                                                                                                                            |
+
+The three Prometheus metadata tickets share `MetricMetadataParams`. The JSON
+contains inclusive `start` and `end` timestamps in Unix nanoseconds and a
+`selectors` array with one entry per `match[]` parameter. The querier matches
+any selector within the window. An empty array selects all series for label
+discovery. Series requests require at least one selector.
+
+For rolling upgrades, deploy queriers first. They also accept the legacy
+`start:end` suffix on label tickets and the single `selector` field on series
+tickets.
 
 Whichever ticket a query arrives on, it executes in a session built by
 `querier::session_config_from` from `[querier.datafusion]`. Those options are

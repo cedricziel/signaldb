@@ -38,7 +38,7 @@ use crate::query::profile::{
 use crate::query::trace::TraceService;
 use crate::query::{
     DetectedFieldsParams, FindTraceByIdParams, IrQueryParams, LogQueryParams, LogSeriesParams,
-    MetricQueryParams, MetricSeriesParams, SearchQueryParams, TraceTagValuesParams,
+    MetricMetadataParams, MetricQueryParams, SearchQueryParams, TraceTagValuesParams,
     TraceTagsParams,
 };
 
@@ -563,20 +563,18 @@ enum TicketRequest {
     QueryMetricLabels {
         tenant_slug: String,
         dataset_slug: String,
-        start: i64,
-        end: i64,
+        params: MetricMetadataParams,
     },
     QueryMetricLabelValues {
         tenant_slug: String,
         dataset_slug: String,
         label: String,
-        start: i64,
-        end: i64,
+        params: MetricMetadataParams,
     },
     QueryMetricSeries {
         tenant_slug: String,
         dataset_slug: String,
-        params: MetricSeriesParams,
+        params: MetricMetadataParams,
     },
     /// Trace tag-name discovery: `trace_tags:{tenant}:{dataset}:{json TraceTagsParams}`.
     TraceTags {
@@ -1452,46 +1450,44 @@ impl QuerierFlightService {
             ));
         }
 
-        // Metric label names: query_metric_labels:{tenant}:{dataset}:{start}:{end}
+        // Metric label names: query_metric_labels:{tenant}:{dataset}:{json}
         if let Some(remainder) = ticket_content.strip_prefix("query_metric_labels:") {
-            let parts: Vec<&str> = remainder.splitn(4, ':').collect();
-            if parts.len() == 4 {
-                let (start, end) = parse_ns_window(parts[2], parts[3])?;
+            let parts: Vec<&str> = remainder.splitn(3, ':').collect();
+            if parts.len() == 3 {
+                let params = parse_metric_label_params(parts[2])?;
                 return Ok(TicketRequest::QueryMetricLabels {
                     tenant_slug: parts[0].to_string(),
                     dataset_slug: parts[1].to_string(),
-                    start,
-                    end,
+                    params,
                 });
             }
             return Err(Status::invalid_argument(
-                "Invalid query_metric_labels ticket format. Expected: query_metric_labels:tenant:dataset:start:end",
+                "Invalid query_metric_labels ticket format. Expected: query_metric_labels:tenant:dataset:{json}",
             ));
         }
 
-        // Metric label values: query_metric_label_values:{tenant}:{dataset}:{label}:{start}:{end}
+        // Metric label values: query_metric_label_values:{tenant}:{dataset}:{label}:{json}
         if let Some(remainder) = ticket_content.strip_prefix("query_metric_label_values:") {
-            let parts: Vec<&str> = remainder.splitn(5, ':').collect();
-            if parts.len() == 5 {
-                let (start, end) = parse_ns_window(parts[3], parts[4])?;
+            let parts: Vec<&str> = remainder.splitn(4, ':').collect();
+            if parts.len() == 4 {
+                let params = parse_metric_label_params(parts[3])?;
                 return Ok(TicketRequest::QueryMetricLabelValues {
                     tenant_slug: parts[0].to_string(),
                     dataset_slug: parts[1].to_string(),
                     label: parts[2].to_string(),
-                    start,
-                    end,
+                    params,
                 });
             }
             return Err(Status::invalid_argument(
-                "Invalid query_metric_label_values ticket format. Expected: query_metric_label_values:tenant:dataset:label:start:end",
+                "Invalid query_metric_label_values ticket format. Expected: query_metric_label_values:tenant:dataset:label:{json}",
             ));
         }
 
-        // Metric series: query_metric_series:{tenant}:{dataset}:{json MetricSeriesParams}
+        // Metric series: query_metric_series:{tenant}:{dataset}:{json MetricMetadataParams}
         if let Some(remainder) = ticket_content.strip_prefix("query_metric_series:") {
             let parts: Vec<&str> = remainder.splitn(3, ':').collect();
             if parts.len() == 3 {
-                let params: MetricSeriesParams = serde_json::from_str(parts[2]).map_err(|e| {
+                let params: MetricMetadataParams = serde_json::from_str(parts[2]).map_err(|e| {
                     Status::invalid_argument(format!("Invalid query_metric_series parameters: {e}"))
                 })?;
                 return Ok(TicketRequest::QueryMetricSeries {
@@ -2093,12 +2089,17 @@ impl QuerierFlightService {
             TicketRequest::QueryMetricLabels {
                 tenant_slug,
                 dataset_slug,
-                start,
-                end,
+                params,
             } => {
                 let labels = self
                     .metric_metadata
-                    .get_labels(start, end, &tenant_slug, &dataset_slug)
+                    .get_labels(
+                        &params.selectors,
+                        params.start,
+                        params.end,
+                        &tenant_slug,
+                        &dataset_slug,
+                    )
                     .await
                     .map_err(querier_error_to_status(SIGNAL_METRICS))?;
                 vec![strings_to_batch("label", labels)?]
@@ -2107,12 +2108,18 @@ impl QuerierFlightService {
                 tenant_slug,
                 dataset_slug,
                 label,
-                start,
-                end,
+                params,
             } => {
                 let values = self
                     .metric_metadata
-                    .get_label_values(&label, start, end, &tenant_slug, &dataset_slug)
+                    .get_label_values(
+                        &label,
+                        &params.selectors,
+                        params.start,
+                        params.end,
+                        &tenant_slug,
+                        &dataset_slug,
+                    )
                     .await
                     .map_err(querier_error_to_status(SIGNAL_METRICS))?;
                 vec![strings_to_batch("value", values)?]
@@ -2125,7 +2132,7 @@ impl QuerierFlightService {
                 let series = self
                     .metric_metadata
                     .get_series(
-                        &params.selector,
+                        &params.selectors,
                         params.start,
                         params.end,
                         &tenant_slug,
@@ -2552,6 +2559,25 @@ impl FlightService for QuerierFlightService {
         let out = stream::empty().boxed();
         Ok(Response::new(out))
     }
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_metric_label_params(payload: &str) -> Result<MetricMetadataParams, Status> {
+    if payload.starts_with('{') {
+        return serde_json::from_str(payload).map_err(|e| {
+            Status::invalid_argument(format!("Invalid metric label parameters: {e}"))
+        });
+    }
+    // Older routers sent just start:end.
+    let (start, end) = payload
+        .split_once(':')
+        .ok_or_else(|| Status::invalid_argument("missing metric label window"))?;
+    let (start, end) = parse_ns_window(start, end)?;
+    Ok(MetricMetadataParams {
+        selectors: Vec::new(),
+        start,
+        end,
+    })
 }
 
 /// Parse a `start:end` nanosecond window from ticket segments.
@@ -3690,6 +3716,33 @@ mod tests {
             .parse_ticket("query_ir:acme:prod:{not json}")
             .unwrap_err();
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    }
+
+    #[tokio::test]
+    async fn parse_metric_metadata_tickets() {
+        let service = make_service().await;
+        for prefix in [
+            "query_metric_series:t:d",
+            "query_metric_labels:t:d",
+            "query_metric_label_values:t:d:job",
+        ] {
+            let ticket =
+                format!(r#"{prefix}:{{"selectors":["up","http:total"],"start":10,"end":20}}"#);
+            let params = match service.parse_ticket(&ticket).unwrap() {
+                TicketRequest::QueryMetricLabels { params, .. }
+                | TicketRequest::QueryMetricLabelValues { params, .. }
+                | TicketRequest::QueryMetricSeries { params, .. } => params,
+                _ => panic!("unexpected ticket"),
+            };
+            assert_eq!(params.selectors, ["up", "http:total"]);
+            assert_eq!((params.start, params.end), (10, 20));
+        }
+        assert!(
+            matches!(service.parse_ticket(r#"query_metric_series:t:d:{"selector":"up","start":10,"end":20}"#).unwrap(), TicketRequest::QueryMetricSeries { params, .. } if params.selectors == ["up"])
+        );
+        assert!(
+            matches!(service.parse_ticket("query_metric_labels:t:d:10:20").unwrap(), TicketRequest::QueryMetricLabels { params, .. } if params.selectors.is_empty())
+        );
     }
 
     #[tokio::test]
