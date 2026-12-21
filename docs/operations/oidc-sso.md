@@ -194,6 +194,38 @@ How mapped memberships behave:
 `group_mappings` requires `group_claim` to be set — configuring mappings
 without it is a startup error.
 
+## Require re-authentication or MFA (optional)
+
+By default SignalDB sends a plain authorization request and accepts whatever
+login the IdP performed. Three optional settings tighten that:
+
+| Setting | Sent as | What SignalDB enforces |
+|---|---|---|
+| `prompt` | `prompt` | Nothing. The IdP applies it. Allowed values: `login`, `consent`, `select_account`. |
+| `max_age_secs` | `max_age` | The ID token must carry an `auth_time` no older than `max_age_secs` plus 30 seconds of clock skew. |
+| `acr_values` | `acr_values` | The ID token's `acr` must be one of the listed values. |
+
+For example, to require MFA and a login within the last 15 minutes:
+
+```toml
+[auth.oidc]
+# ...
+acr_values = ["mfa"]     # use the ACR names your IdP issues
+max_age_secs = 900
+```
+
+`max_age` and `acr_values` are only requests: an IdP may ignore them. SignalDB
+therefore checks the returned ID token itself. A token with a missing or stale
+`auth_time`, or a missing or unlisted `acr`, is refused with the same generic
+SSO failure as any other validation error. The server log records which check
+failed. Before you enable `acr_values`, confirm that your IdP puts an `acr`
+claim in the ID token and find out which values it uses. For example, Keycloak
+maps ACR names to step-up authentication levels per client.
+
+`prompt = ["login"]` forces the user to re-enter credentials at the IdP on
+every SSO login, even when the IdP still holds a session. `none` is rejected at
+startup: the SSO button always starts an interactive login.
+
 ## Turn off password login (optional)
 
 Once SSO is configured you can make it the only door:
