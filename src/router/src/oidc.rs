@@ -611,13 +611,15 @@ fn claims_error(e: ClaimsVerificationError) -> ExchangeError {
 }
 
 /// The ID-token algorithms the verifier accepts: whatever discovery
-/// advertises, minus `none`. `openidconnect` otherwise allows RS256 only, which
-/// rejects every login from an IdP that signs with ES256, PS256 or EdDSA. HS*
-/// is safe to allow because the verifier is built with the client secret.
+/// advertises, minus `none` and HS*. `openidconnect` otherwise allows RS256
+/// only, which rejects every login from an IdP that signs with ES256, PS256 or
+/// EdDSA. HS* stays out because `openidconnect` 4.1.0 panics on an HMAC
+/// signature of the wrong length instead of returning an error.
 fn allowed_id_token_algs(advertised: &[CoreJwsSigningAlgorithm]) -> Vec<CoreJwsSigningAlgorithm> {
+    use CoreJwsSigningAlgorithm::{HmacSha256, HmacSha384, HmacSha512, None as NoneAlg};
     let algs: Vec<_> = advertised
         .iter()
-        .filter(|alg| **alg != CoreJwsSigningAlgorithm::None)
+        .filter(|alg| !matches!(alg, NoneAlg | HmacSha256 | HmacSha384 | HmacSha512))
         .cloned()
         .collect();
     if algs.is_empty() {
@@ -926,11 +928,17 @@ DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
     }
 
     #[test]
-    fn allowed_id_token_algs_drops_none_and_falls_back_to_rs256() {
-        use CoreJwsSigningAlgorithm::{EcdsaP256Sha256, None as NoneAlg, RsaSsaPkcs1V15Sha256};
+    fn allowed_id_token_algs_drops_none_and_hmac_and_falls_back_to_rs256() {
+        use CoreJwsSigningAlgorithm::{
+            EcdsaP256Sha256, HmacSha256, None as NoneAlg, RsaSsaPkcs1V15Sha256,
+        };
         assert_eq!(
-            allowed_id_token_algs(&[NoneAlg, EcdsaP256Sha256]),
+            allowed_id_token_algs(&[NoneAlg, HmacSha256, EcdsaP256Sha256]),
             vec![EcdsaP256Sha256]
+        );
+        assert_eq!(
+            allowed_id_token_algs(&[HmacSha256]),
+            vec![RsaSsaPkcs1V15Sha256]
         );
         assert_eq!(
             allowed_id_token_algs(&[NoneAlg]),
