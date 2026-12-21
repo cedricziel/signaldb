@@ -1325,6 +1325,11 @@ pub struct OidcConfig {
     /// is not in this list is refused rather than creating a user. Unset
     /// means every verified identity may be provisioned.
     pub allowed_email_domains: Option<Vec<String>>,
+    /// Also applies `allowed_email_domains` when linking an existing user by
+    /// verified email. Users already linked to the `(issuer, subject)` are
+    /// unaffected. Requires `allowed_email_domains`.
+    #[serde(default)]
+    pub allowlist_applies_to_linking: bool,
     /// Name of the ID-token/userinfo claim carrying the user's IdP groups.
     /// Required for `group_mappings` to have any effect.
     pub group_claim: Option<String>,
@@ -1367,6 +1372,10 @@ impl std::fmt::Debug for OidcConfig {
             .field("redirect_url", &self.redirect_url)
             .field("display_name", &self.display_name)
             .field("allowed_email_domains", &self.allowed_email_domains)
+            .field(
+                "allowlist_applies_to_linking",
+                &self.allowlist_applies_to_linking,
+            )
             .field("group_claim", &self.group_claim)
             .field("group_mappings", &self.group_mappings)
             .field("disable_password_login", &self.disable_password_login)
@@ -1423,6 +1432,13 @@ impl OidcConfig {
         }
         if self.acr_values.iter().any(|v| v.trim().is_empty()) {
             return Err("[auth.oidc].acr_values must not contain an empty value".to_string());
+        }
+        if self.allowlist_applies_to_linking && self.allowed_email_domains.is_none() {
+            return Err(
+                "[auth.oidc].allowlist_applies_to_linking is set but allowed_email_domains is \
+                 unset: gating linking on the allowlist requires allowed_email_domains"
+                    .to_string(),
+            );
         }
         Ok(())
     }
@@ -4954,6 +4970,7 @@ mod tests {
                 redirect_url = "https://signaldb.example.com/ui/session/oidc/callback"
                 display_name = "Acme SSO"
                 allowed_email_domains = ["example.com"]
+                allowlist_applies_to_linking = true
                 group_claim = "groups"
                 disable_password_login = true
 
@@ -4981,6 +4998,7 @@ mod tests {
                 oidc.allowed_email_domains,
                 Some(vec!["example.com".to_string()])
             );
+            assert!(oidc.allowlist_applies_to_linking);
             assert_eq!(oidc.group_claim.as_deref(), Some("groups"));
             assert!(oidc.disable_password_login);
             assert_eq!(oidc.group_mappings.len(), 1);
@@ -5127,6 +5145,40 @@ mod tests {
             err.contains("disable_password_login"),
             "error should name the offending setting: {err}"
         );
+    }
+
+    #[test]
+    fn oidc_allowlist_applies_to_linking_defaults_to_false() {
+        assert!(!OidcConfig::default().allowlist_applies_to_linking);
+    }
+
+    #[test]
+    fn oidc_allowlist_applies_to_linking_without_allowlist_is_a_config_error() {
+        let config = OidcConfig {
+            issuer_url: "https://idp.example.com".to_string(),
+            client_id: "signaldb".to_string(),
+            client_secret: "s3cret".to_string(),
+            allowlist_applies_to_linking: true,
+            ..OidcConfig::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(
+            err.contains("allowlist_applies_to_linking"),
+            "error should name the offending setting: {err}"
+        );
+    }
+
+    #[test]
+    fn oidc_allowlist_applies_to_linking_with_allowlist_is_valid() {
+        let config = OidcConfig {
+            issuer_url: "https://idp.example.com".to_string(),
+            client_id: "signaldb".to_string(),
+            client_secret: "s3cret".to_string(),
+            allowed_email_domains: Some(vec!["example.com".to_string()]),
+            allowlist_applies_to_linking: true,
+            ..OidcConfig::default()
+        };
+        assert!(config.validate().is_ok());
     }
 
     #[test]
