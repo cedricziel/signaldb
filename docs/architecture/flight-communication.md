@@ -177,6 +177,13 @@ Any other `do_get` ticket (including `find_trace:...`, `search_traces:...`, and 
 | `query_ir:{tenant_slug}:{dataset_slug}:{params_json}`                        | Native Query IR (`IrQueryParams` as JSON: a versioned IR `document` plus the server-stamped `now_ns` for deterministic relative-time resolution). The querier validates and lowers the single-signal IR to a DataFusion plan; returns the declared `rows`/`series`/`table` envelope, or a one-row `flamegraph_json`/`graph_json` batch for the `flamegraph`/`graph` envelopes |
 | anything else                                                                | Treated as a raw SQL query executed via DataFusion                                                                                                                                                                                                                                                                                                                            |
 
+For `query_logs` and `query_metric`, the querier collects the plan before
+returning the Flight stream. It sends `signaldb-log-stats-bin` in the initial
+gRPC response metadata. Its binary value is JSON with `bytes` and `lines`
+from scan batches and `elapsed_secs` for the whole query. The router counts
+returned entries after converting the batches to Loki results. Missing or
+unreadable metadata leaves the optional `data.stats` field absent.
+
 The Pyroscope router accepts older queriers that return only the graph or
 the first discovery column. It omits unavailable metadata and the timeline
 when the graph has no per-profile totals. The native `query_ir` flamegraph

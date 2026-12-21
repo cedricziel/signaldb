@@ -37,6 +37,34 @@ impl QueryResponse {
             },
         }
     }
+
+    /// Include scan totals and count entries after conversion to the wire result.
+    pub fn with_stats(mut self, bytes: u64, lines: u64, seconds: f64) -> Self {
+        let entries: usize = match &self.data.result {
+            QueryResult::Streams(streams) => streams.iter().map(|s| s.values.len()).sum(),
+            QueryResult::Matrix(series) => series.iter().map(|s| s.values.len()).sum(),
+            QueryResult::Vector(values) => values.len(),
+        };
+        let rate = |count: u64| {
+            if seconds > 0.0 {
+                (count as f64 / seconds) as i64
+            } else {
+                0
+            }
+        };
+        self.data.stats = Some(QueryStatistics {
+            summary: SummaryStats {
+                bytes_processed_per_second: rate(bytes),
+                lines_processed_per_second: rate(lines),
+                total_bytes_processed: bytes.try_into().unwrap_or(i64::MAX),
+                total_lines_processed: lines.try_into().unwrap_or(i64::MAX),
+                exec_time: seconds,
+                queue_time: 0.0,
+                total_entries_returned: entries.try_into().unwrap_or(i64::MAX),
+            },
+        });
+        self
+    }
 }
 
 /// The `data` object of a query response: a typed result plus optional

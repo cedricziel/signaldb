@@ -12,6 +12,7 @@ type Stream<T> = futures::stream::BoxStream<'static, Result<T, tonic::Status>>;
 #[derive(Clone)]
 pub(super) enum Reply {
     Batches(Vec<RecordBatch>),
+    LogStats(RecordBatch),
     ForTicket(fn(&str) -> Vec<RecordBatch>),
     Error(tonic::Code),
 }
@@ -37,6 +38,7 @@ impl arrow_flight::flight_service_server::FlightService for FakeQuerier {
         let batches = match &self.0 {
             Reply::Error(code) => return Err(tonic::Status::new(*code, "querier says no")),
             Reply::Batches(batches) => batches.clone(),
+            Reply::LogStats(batch) => vec![batch.clone()],
             Reply::ForTicket(reply) => {
                 reply(std::str::from_utf8(&request.get_ref().ticket).unwrap())
             }
@@ -44,7 +46,16 @@ impl arrow_flight::flight_service_server::FlightService for FakeQuerier {
         let frames = arrow_flight::encode::FlightDataEncoderBuilder::new()
             .build(futures::stream::iter(batches.into_iter().map(Ok)))
             .map(|f| f.map_err(|e| tonic::Status::internal(e.to_string())));
-        Ok(tonic::Response::new(frames.boxed()))
+        let mut response = tonic::Response::new(frames.boxed());
+        if matches!(self.0, Reply::LogStats(_)) {
+            common::flight::LogQueryStats {
+                bytes: 1024,
+                lines: 12,
+                elapsed_secs: 0.25,
+            }
+            .attach(response.metadata_mut());
+        }
+        Ok(response)
     }
     async fn handshake(
         &self,

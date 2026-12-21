@@ -53,6 +53,21 @@ Common query parameters: `query` (the LogQL string), `start`/`end`
 (`forward`/`backward`), and `step` (range metric queries; Go duration like
 `30s` or a number of seconds).
 
+### Query statistics
+
+Grafana's query inspector reads `data.stats.summary` on successful instant
+and range queries. `totalLinesProcessed` counts rows emitted by the scans
+after storage pushdown. `totalBytesProcessed` measures their projected Arrow
+data in memory. Both include work on each side of a binary expression.
+A query such as `vector(1)` scans no logs and reports zero for both.
+
+`execTime` measures seconds spent planning and executing in the querier.
+The per-second rates divide each scan total by that time. `queueTime` is
+zero because the querier rejects requests over its concurrency limit.
+`totalEntriesReturned` counts individual log entries or metric samples
+across all series after filtering, aggregation and limits. Older queriers
+omit the statistics block.
+
 ## Labels and how they map to storage
 
 SignalDB stores logs in columnar form, not as free-form label sets. LogQL

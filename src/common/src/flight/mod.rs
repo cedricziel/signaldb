@@ -33,6 +33,34 @@ pub mod forward;
 pub mod ipc_stream;
 pub mod schema;
 
+/// Execution measurements for eager LogQL tickets, available before streaming.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct LogQueryStats {
+    pub bytes: u64,
+    pub lines: u64,
+    pub elapsed_secs: f64,
+}
+
+impl LogQueryStats {
+    const HEADER: &str = "signaldb-log-stats-bin";
+
+    /// Attach scan measurements without changing the Arrow schema.
+    pub fn attach(&self, metadata: &mut tonic::metadata::MetadataMap) {
+        if let Ok(bytes) = serde_json::to_vec(self) {
+            metadata.insert_bin(
+                Self::HEADER,
+                tonic::metadata::MetadataValue::from_bytes(&bytes),
+            );
+        }
+    }
+
+    /// Older queriers omit this optional header.
+    pub fn read(metadata: &tonic::metadata::MetadataMap) -> Option<Self> {
+        let bytes = metadata.get_bin(Self::HEADER)?.to_bytes().ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+}
+
 /// `app_metadata` prefix for the trailing, data-free `FlightData` message
 /// the querier appends after a Query IR `correlate` stage
 /// (`openspec/changes/query-ir-span-join`, `otel-native-schema`).

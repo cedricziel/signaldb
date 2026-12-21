@@ -9,10 +9,7 @@
 //! - `GET /api/v1/label/{name}/values` — label value discovery
 //! - `GET /api/v1/series` — series discovery
 //!
-//! Handlers currently return empty stub responses in the correct wire
-//! format; query execution lands with the LogQL transpiler and querier
-//! log service (#373–#377). The `/api/v1/tail` WebSocket endpoint is
-//! tracked separately (#380).
+//! Query responses include scan statistics when provided by the Flight querier.
 
 use std::collections::HashMap;
 use tracing::Instrument;
@@ -27,6 +24,7 @@ use axum::{
     routing::get,
 };
 use common::auth::TenantContextExtractor;
+use common::flight::LogQueryStats;
 use common::flight::transport::ServiceCapability;
 use datafusion::arrow::array::{Array, RecordBatch, StringArray, TimestampNanosecondArray};
 use futures::StreamExt;
@@ -163,7 +161,7 @@ pub async fn query(
 
     let end = parse_timestamp_ns(params.time.as_deref()).unwrap_or_else(super::now_ns);
     if is_metric_query(&logql) {
-        let series = run_metric_query(&state, &tenant_ctx, &logql, end, end, None).await?;
+        let (series, stats) = run_metric_query(&state, &tenant_ctx, &logql, end, end, None).await?;
         let vector = series
             .into_iter()
             .filter_map(|mut series| {
@@ -173,12 +171,13 @@ pub async fn query(
                 })
             })
             .collect();
-        return Ok(axum::Json(QueryResponse::success(QueryResult::Vector(
-            vector,
-        ))));
+        return Ok(axum::Json(query_response(
+            QueryResult::Vector(vector),
+            stats,
+        )));
     }
     let start = end - HOUR_NS;
-    let streams = run_log_query(
+    let (streams, stats) = run_log_query(
         &state,
         &tenant_ctx,
         &logql,
@@ -188,9 +187,10 @@ pub async fn query(
         &params.direction,
     )
     .await?;
-    Ok(axum::Json(QueryResponse::success(QueryResult::Streams(
-        streams,
-    ))))
+    Ok(axum::Json(query_response(
+        QueryResult::Streams(streams),
+        stats,
+    )))
 }
 
 /// GET /loki/api/v1/query_range — range query.
@@ -235,13 +235,15 @@ pub async fn query_range(
     if is_metric_query(&logql) {
         let step =
             parse_step_ns(params.step.as_deref()).unwrap_or_else(|| default_step_ns(start, end));
-        let matrix = run_metric_query(&state, &tenant_ctx, &logql, start, end, Some(step)).await?;
-        return Ok(axum::Json(QueryResponse::success(QueryResult::Matrix(
-            matrix,
-        ))));
+        let (matrix, stats) =
+            run_metric_query(&state, &tenant_ctx, &logql, start, end, Some(step)).await?;
+        return Ok(axum::Json(query_response(
+            QueryResult::Matrix(matrix),
+            stats,
+        )));
     }
 
-    let streams = run_log_query(
+    let (streams, stats) = run_log_query(
         &state,
         &tenant_ctx,
         &logql,
@@ -251,9 +253,10 @@ pub async fn query_range(
         &params.direction,
     )
     .await?;
-    Ok(axum::Json(QueryResponse::success(QueryResult::Streams(
-        streams,
-    ))))
+    Ok(axum::Json(query_response(
+        QueryResult::Streams(streams),
+        stats,
+    )))
 }
 
 /// GET /loki/api/v1/labels — list label names.
@@ -289,7 +292,7 @@ pub async fn labels(
         "query_logs_labels:{}:{}:{start}:{end}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
     );
-    let batches = execute_ticket(&state, ticket).await?;
+    let (batches, _) = execute_ticket(&state, ticket).await?;
     Ok(axum::Json(LabelsResponse::success(string_column(
         &batches, "label",
     ))))
@@ -334,7 +337,7 @@ pub async fn label_values(
         "query_logs_label_values:{}:{}:{name}:{start}:{end}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
     );
-    let batches = execute_ticket(&state, ticket).await?;
+    let (batches, _) = execute_ticket(&state, ticket).await?;
     Ok(axum::Json(LabelsResponse::success(string_column(
         &batches, "value",
     ))))
@@ -367,7 +370,7 @@ pub async fn series(
         "query_logs_series:{}:{}:{payload}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
     );
-    let batches = execute_ticket(&state, ticket).await?;
+    let (batches, _) = execute_ticket(&state, ticket).await?;
     Ok(axum::Json(SeriesResponse::success(series_from_batches(
         &batches,
     ))))
@@ -420,7 +423,7 @@ pub async fn detected_fields(
         "query_logs_detected_fields:{}:{}:{payload}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
     );
-    let batches = execute_ticket(&state, ticket).await?;
+    let (batches, _) = execute_ticket(&state, ticket).await?;
     let mut fields: Vec<DetectedField> = Vec::new();
     for value in string_column(&batches, "fields") {
         if let Ok(parsed) = serde_json::from_str::<Vec<DetectedField>>(&value) {
@@ -438,6 +441,14 @@ pub async fn detected_fields(
 /// One hour in nanoseconds, the default lookback window.
 const HOUR_NS: i64 = 3_600_000_000_000;
 
+fn query_response(result: QueryResult, stats: Option<LogQueryStats>) -> QueryResponse {
+    let response = QueryResponse::success(result);
+    match stats {
+        Some(stats) => response.with_stats(stats.bytes, stats.lines, stats.elapsed_secs),
+        None => response,
+    }
+}
+
 /// Build and execute a `query_logs` ticket, converting the result batches
 /// into Loki streams.
 async fn run_log_query(
@@ -448,7 +459,7 @@ async fn run_log_query(
     end: i64,
     limit: u32,
     direction: &str,
-) -> Result<Vec<Stream>, ApiError> {
+) -> Result<(Vec<Stream>, Option<LogQueryStats>), ApiError> {
     let payload = serde_json::json!({
         "query": logql,
         "start": start,
@@ -460,8 +471,8 @@ async fn run_log_query(
         "query_logs:{}:{}:{payload}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
     );
-    let batches = execute_ticket(state, ticket).await?;
-    Ok(batches_to_streams(&batches))
+    let (batches, stats) = execute_ticket(state, ticket).await?;
+    Ok((batches_to_streams(&batches), stats))
 }
 
 /// Whether a LogQL string is a metric query (returns samples) rather than
@@ -479,7 +490,7 @@ async fn run_metric_query(
     start: i64,
     end: i64,
     step: Option<i64>,
-) -> Result<Vec<loki_api::MetricSeries>, ApiError> {
+) -> Result<(Vec<loki_api::MetricSeries>, Option<LogQueryStats>), ApiError> {
     let payload = serde_json::json!({
         "query": logql,
         "start": start,
@@ -490,8 +501,8 @@ async fn run_metric_query(
         "query_metric:{}:{}:{payload}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
     );
-    let batches = execute_ticket(state, ticket).await?;
-    Ok(batches_to_matrix(&batches))
+    let (batches, stats) = execute_ticket(state, ticket).await?;
+    Ok((batches_to_matrix(&batches), stats))
 }
 
 /// Group matrix rows (`bucket`, label columns, `value`) into Loki metric
@@ -606,7 +617,7 @@ fn default_step_ns(start: i64, end: i64) -> i64 {
 async fn execute_ticket(
     state: &RouterAppState,
     ticket_content: String,
-) -> Result<Vec<RecordBatch>, ApiError> {
+) -> Result<(Vec<RecordBatch>, Option<LogQueryStats>), ApiError> {
     let (mut client, server_address) = state
         .service_registry()
         .get_flight_client_and_address_for_capability(ServiceCapability::QueryExecution)
@@ -631,18 +642,19 @@ async fn execute_ticket(
         common::flight::auth::attach_internal_auth(&mut flight_request, key);
     }
 
-    let mut stream = client
+    let response = client
         .do_get(flight_request)
         .instrument(rpc_span.clone())
         .await
-        .map_err(|e| rpc_span.in_scope(|| ApiError::from_flight(&e, "logs")))?
-        .into_inner();
+        .map_err(|e| rpc_span.in_scope(|| ApiError::from_flight(&e, "logs")))?;
+    let stats = LogQueryStats::read(response.metadata());
+    let mut stream = response.into_inner();
 
     let mut decoded = super::flight_decode::DecodedBatches::new("logs");
     while let Some(flight_data) = stream.next().await {
         decoded.push(flight_data.map_err(|e| ApiError::from_flight(&e, "logs"))?)?;
     }
-    Ok(decoded.finish())
+    Ok((decoded.finish(), stats))
 }
 
 /// The attribute containers carried on a projected log row, in precedence
@@ -1260,6 +1272,33 @@ mod tests {
                 ],
             )
             .unwrap()
+        }
+
+        #[tokio::test]
+        async fn logql_range_reports_scan_stats_and_returned_entries() {
+            use crate::endpoints::test_querier::{Reply, send};
+            for (query, batch) in [
+                ("%7Bapp%3D%22x%22%7D", log_batch()),
+                (
+                    "count_over_time(%7Bapp%3D%22x%22%7D%5B5m%5D)",
+                    matrix_batch(),
+                ),
+            ] {
+                let (status, body) = send(
+                    &format!("/loki/api/v1/query_range?query={query}&start=1&end=2"),
+                    Some(Reply::LogStats(batch)),
+                )
+                .await;
+                assert_eq!(status, 200);
+                assert_eq!(
+                    body["data"]["stats"]["summary"],
+                    serde_json::json!({
+                        "totalLinesProcessed": 12, "totalBytesProcessed": 1024,
+                        "linesProcessedPerSecond": 48, "bytesProcessedPerSecond": 4096,
+                        "execTime": 0.25, "queueTime": 0.0, "totalEntriesReturned": 3
+                    })
+                );
+            }
         }
 
         #[tokio::test]
