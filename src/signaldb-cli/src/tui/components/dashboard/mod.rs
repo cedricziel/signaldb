@@ -1,5 +1,13 @@
 //! Dashboard component with 2x2+1 grid layout for monitoring panels.
 
+fn metric_pipeline(op: &str, value: serde_json::Value, limit: u32) -> serde_json::Value {
+    serde_json::json!([
+        {"where":{"field":"metric.name","op":op,"value":value}},
+        {"order":[{"of":"timestamp","dir":"desc"}]},
+        {"limit":limit}
+    ])
+}
+
 pub mod pool_stats;
 pub mod service_health;
 pub mod system_resources;

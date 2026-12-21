@@ -1,6 +1,5 @@
 //! Traces tab: search, list, waterfall visualization, and JSON detail viewer.
 
-pub mod search_bar;
 pub mod trace_detail;
 pub mod trace_list;
 
@@ -10,15 +9,17 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 
 use tui_tree_widget::TreeState;
 
-use self::search_bar::{SearchBarAction, TraceSearchBar};
 use self::trace_detail::TraceDetailView;
 use self::trace_list::{GroupBy, TraceList, TraceViewMode};
 use super::Component;
 use super::selector::{SelectorAction, SelectorItem, SelectorPopup};
 use crate::tui::action::Action;
-use crate::tui::client::models::{TraceResult, TraceSearchParams};
-use crate::tui::state::{AppState, TimeRange};
+use crate::tui::client::models::TraceResult;
+use crate::tui::state::AppState;
+use crate::tui::widgets::query_bar::{QueryBar, QueryBarAction};
 
+const TRACE_PIPELINE: &str =
+    r#"[{"order":[{"of":"start_time_unix_nano","dir":"desc"}]},{"limit":500}]"#;
 /// Focus state within the Traces tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Focus {
@@ -29,12 +30,12 @@ enum Focus {
 
 /// Traces tab composing search bar, trace list, and detail viewer.
 pub struct TracesPanel {
-    search_bar: TraceSearchBar,
+    search_bar: QueryBar,
     trace_list: TraceList,
     trace_detail: TraceDetailView,
     focus: Focus,
     /// Pending search parameters (polled by the app).
-    pub pending_search: Option<TraceSearchParams>,
+    pub pending_search: Option<String>,
     /// Pending trace ID to fetch detail for.
     pub pending_trace_id: Option<String>,
     show_detail: bool,
@@ -46,11 +47,11 @@ pub struct TracesPanel {
 impl TracesPanel {
     pub fn new() -> Self {
         Self {
-            search_bar: TraceSearchBar::new(),
+            search_bar: QueryBar::with_query(TRACE_PIPELINE),
             trace_list: TraceList::new(),
             trace_detail: TraceDetailView::new(),
             focus: Focus::TraceList,
-            pending_search: Some(TraceSearchParams::default()),
+            pending_search: Some(TRACE_PIPELINE.to_owned()),
             pending_trace_id: None,
             show_detail: false,
             show_group_selector: false,
@@ -80,7 +81,7 @@ impl TracesPanel {
         self.pending_search.is_some() || self.pending_trace_id.is_some()
     }
 
-    pub fn take_pending_search(&mut self) -> Option<TraceSearchParams> {
+    pub fn take_pending_search(&mut self) -> Option<String> {
         self.pending_search.take()
     }
 
@@ -89,25 +90,7 @@ impl TracesPanel {
     }
 
     pub fn refresh(&mut self) {
-        self.pending_search = Some(self.search_bar.parse_params());
-    }
-
-    fn apply_time_range(params: &mut TraceSearchParams, time_range: &TimeRange) {
-        match time_range {
-            TimeRange::Relative(duration) => {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default();
-                let end_nanos = now.as_nanos() as u64;
-                let start_nanos = end_nanos.saturating_sub(duration.as_nanos() as u64);
-                params.start_time_nanos = Some(start_nanos);
-                params.end_time_nanos = Some(end_nanos);
-            }
-            TimeRange::Absolute { start, end } => {
-                params.start_time_nanos = Some(start.timestamp_nanos_opt().unwrap_or(0) as u64);
-                params.end_time_nanos = Some(end.timestamp_nanos_opt().unwrap_or(0) as u64);
-            }
-        }
+        self.pending_search = Some(self.search_bar.query().to_owned());
     }
 }
 
@@ -133,14 +116,14 @@ impl Component for TracesPanel {
         match self.focus {
             Focus::SearchBar => {
                 match self.search_bar.handle_key(key) {
-                    SearchBarAction::Execute => {
-                        self.pending_search = Some(self.search_bar.parse_params());
+                    QueryBarAction::Execute => {
+                        self.pending_search = Some(self.search_bar.query().to_owned());
                     }
-                    SearchBarAction::Blur => {
+                    QueryBarAction::Blur => {
                         self.focus = Focus::TraceList;
                         self.search_bar.focused = false;
                     }
-                    SearchBarAction::None => {}
+                    QueryBarAction::None => {}
                 }
                 Some(Action::None)
             }
@@ -159,8 +142,8 @@ impl Component for TracesPanel {
                     Some(Action::None)
                 }
                 KeyCode::Enter => {
-                    if self.trace_list.view_mode == TraceViewMode::GroupSummary {
-                        self.trace_list.enter_selected_group();
+                    if self.trace_list.groups.view_mode == TraceViewMode::GroupSummary {
+                        self.trace_list.groups.enter();
                     } else if let Some(trace) = self.trace_list.selected_trace() {
                         self.pending_trace_id = Some(trace.trace_id.clone());
                     }
@@ -172,10 +155,10 @@ impl Component for TracesPanel {
                     Some(Action::None)
                 }
                 KeyCode::Esc => {
-                    if self.trace_list.exit_drill_in() {
+                    if self.trace_list.groups.exit() {
                         return Some(Action::None);
                     }
-                    if self.trace_list.view_mode == TraceViewMode::GroupSummary {
+                    if self.trace_list.groups.view_mode == TraceViewMode::GroupSummary {
                         self.trace_list.set_group_by(GroupBy::None);
                         return Some(Action::None);
                     }
@@ -216,12 +199,9 @@ impl Component for TracesPanel {
         }
     }
 
-    fn update(&mut self, action: &Action, state: &mut AppState) {
+    fn update(&mut self, action: &Action, _state: &mut AppState) {
         if matches!(action, Action::Refresh) {
             self.refresh();
-        }
-        if let Some(params) = &mut self.pending_search {
-            Self::apply_time_range(params, &state.time_range);
         }
     }
 
@@ -232,7 +212,8 @@ impl Component for TracesPanel {
                 .constraints([Constraint::Length(3), Constraint::Min(0)])
                 .split(area);
 
-            self.search_bar.render(frame, chunks[0]);
+            self.search_bar
+                .render_with_title(frame, chunks[0], Some(&state.time_range.label()));
 
             let mut detail_clone = TraceDetailView {
                 detail: self.trace_detail.detail.clone(),
@@ -250,22 +231,15 @@ impl Component for TracesPanel {
                 .constraints([Constraint::Length(3), Constraint::Min(0)])
                 .split(area);
 
-            self.search_bar.render(frame, chunks[0]);
+            self.search_bar
+                .render_with_title(frame, chunks[0], Some(&state.time_range.label()));
 
-            let mut list_clone = TraceList {
-                data: self.trace_list.data.clone(),
-                table_state: self.trace_list.table_state,
-                group_by: self.trace_list.group_by.clone(),
-                view_mode: self.trace_list.view_mode.clone(),
-                group_summaries: self.trace_list.group_summaries.clone(),
-                group_table_state: self.trace_list.group_table_state,
-            };
             let spinner = if state.loading {
                 Some(state.spinner_char())
             } else {
                 None
             };
-            list_clone.render_with_spinner(
+            self.trace_list.render_with_spinner(
                 frame,
                 chunks[1],
                 self.focus == Focus::TraceList,
@@ -515,19 +489,19 @@ mod tests {
         panel.set_search_results(make_results());
         panel.trace_list.set_group_by(trace_list::GroupBy::Service);
         assert_eq!(
-            panel.trace_list.view_mode,
+            panel.trace_list.groups.view_mode,
             trace_list::TraceViewMode::GroupSummary
         );
 
         panel.handle_key_event(press(KeyCode::Enter));
         assert!(matches!(
-            panel.trace_list.view_mode,
+            panel.trace_list.groups.view_mode,
             trace_list::TraceViewMode::DrillIn { .. }
         ));
 
         panel.handle_key_event(press(KeyCode::Esc));
         assert_eq!(
-            panel.trace_list.view_mode,
+            panel.trace_list.groups.view_mode,
             trace_list::TraceViewMode::GroupSummary
         );
     }
@@ -587,7 +561,7 @@ mod tests {
         terminal
             .draw(|frame| panel.render(frame, frame.area(), &state))
             .unwrap();
-        assert_buffer_contains(&terminal, "Trace Search");
+        assert_buffer_contains(&terminal, "IR pipeline");
         assert_buffer_contains(&terminal, "frontend");
         assert_buffer_contains(&terminal, "GET /api/users");
     }

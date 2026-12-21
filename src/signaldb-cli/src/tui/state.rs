@@ -221,7 +221,7 @@ impl AppState {
     ///
     /// `flight_url` and `refresh_rate` are accepted for call-site symmetry
     /// with [`super::app::App::new`] (which owns its own copies for the
-    /// Flight client and event loop) but aren't otherwise read here.
+    /// legacy CLI option and event loop) but aren't otherwise read here.
     pub fn new(url: String, _flight_url: String, _refresh_rate: Duration) -> Self {
         Self {
             permission: Permission::Unknown,

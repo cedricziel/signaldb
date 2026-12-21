@@ -335,6 +335,14 @@ impl LogicalSchema {
             LogicalField::record_metadata("traces", "duration_nano", LogicalType::DurationNs),
             LogicalField::record_metadata("traces", "status.code", LogicalType::String),
             LogicalField::record_metadata("metrics", "timestamp", LogicalType::TimestampNs),
+            LogicalField::record_metadata("metrics", "metric.description", LogicalType::String),
+            LogicalField::record_metadata("metrics", "metric.unit", LogicalType::String),
+            LogicalField::attribute(
+                "metrics",
+                AttributeLevel::Scope,
+                "name",
+                LogicalType::String,
+            ),
             LogicalField::record_metadata("metrics", "metric.name", LogicalType::String),
             LogicalField::record_metadata("metrics", "metric.value", LogicalType::Float64),
             LogicalField::record_metadata("metrics", "metric.type", LogicalType::String),
@@ -400,8 +408,12 @@ impl LogicalSchema {
         // Retrieval-only: individual attributes are addressed by name (with
         // an optional scope qualifier); the bag itself is not a predicate
         // operand.
-        for (source, record_scope) in [("logs", "log"), ("traces", "span"), ("profiles", "profile")]
-        {
+        for (source, record_scope) in [
+            ("logs", "log"),
+            ("traces", "span"),
+            ("profiles", "profile"),
+            ("metrics", "point"),
+        ] {
             // The record-level bag keeps the source's own qualifier
             // (`log.`/`span.`/`profile.`); `scope.`/`resource.` are the
             // schema's attribute levels, so those two are level attributes

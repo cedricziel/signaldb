@@ -9,18 +9,18 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Row, Table, TableState};
+use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
 use tui_tree_widget::TreeState;
 
 use super::Component;
 use crate::tui::action::Action;
-use crate::tui::client::models::{MetricFilters, MetricGroupBy, MetricNameInfo, MetricType};
-use crate::tui::components::logs::log_table::{LogData, LogTable};
-use crate::tui::components::logs::query_bar::{QueryBar, QueryBarAction};
+use crate::tui::client::models::{MetricFilters, MetricNameInfo, MetricType};
+use crate::tui::components::logs::log_table::{LogGroupBy, LogTable, LogViewMode};
 use crate::tui::components::selector::{SelectorAction, SelectorItem, SelectorPopup};
 use crate::tui::format::extract_f64;
 use crate::tui::state::AppState;
 use crate::tui::widgets::json_viewer::render_json_tree;
+use crate::tui::widgets::query_bar::{QueryBar, QueryBarAction};
 use crate::tui::widgets::sparkline::scale_to_u64;
 
 const SPARKLINE_COLORS: &[Color] = &[
@@ -77,11 +77,7 @@ impl MetricSelector {
             self.selected = 0;
             return;
         }
-        self.selected = if self.selected == 0 {
-            len - 1
-        } else {
-            self.selected - 1
-        };
+        self.selected = super::previous(self.selected, len);
     }
 
     fn scroll_down(&mut self) {
@@ -90,7 +86,7 @@ impl MetricSelector {
             self.selected = 0;
             return;
         }
-        self.selected = (self.selected + 1) % len;
+        self.selected = super::next(self.selected, len);
     }
 
     fn selected_item(&self) -> Option<&MetricNameInfo> {
@@ -250,36 +246,19 @@ impl MetricDetail {
     }
 }
 
-#[derive(Debug, Clone)]
-struct MetricGroupSummary {
-    key: String,
-    count: usize,
-    indices: Vec<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum MetricViewMode {
-    Flat,
-    GroupSummary,
-    DrillIn { group_key: String },
-}
-
-/// Metrics tab composing selector, table, detail viewer, and SQL fallback.
+/// Metrics tab composing selector, table, detail viewer, and IR pipeline editor.
 pub struct MetricsPanel {
     metric_selector: MetricSelector,
     selected_metric: Option<MetricNameInfo>,
     data_table: LogTable,
     metric_detail: MetricDetail,
     query_bar: QueryBar,
-    raw_sql_mode: bool,
+    pipeline_mode: bool,
     focus: Focus,
     show_detail: bool,
     show_group_selector: bool,
     group_selector: SelectorPopup,
-    group_by: MetricGroupBy,
-    view_mode: MetricViewMode,
-    group_summaries: Vec<MetricGroupSummary>,
-    group_table_state: TableState,
+
     sparkline_data: BTreeMap<String, Vec<f64>>,
     pub pending_discovery: bool,
     pub pending_metric_query: Option<(String, MetricType, MetricFilters)>,
@@ -291,18 +270,15 @@ impl MetricsPanel {
         Self {
             metric_selector: MetricSelector::new(),
             selected_metric: None,
-            data_table: LogTable::new(),
+            data_table: LogTable::metrics(),
             metric_detail: MetricDetail::new(),
             query_bar: QueryBar::new(),
-            raw_sql_mode: false,
+            pipeline_mode: false,
             focus: Focus::MetricList,
             show_detail: false,
             show_group_selector: false,
             group_selector: build_metric_group_selector(),
-            group_by: MetricGroupBy::None,
-            view_mode: MetricViewMode::Flat,
-            group_summaries: Vec::new(),
-            group_table_state: TableState::default(),
+
             sparkline_data: BTreeMap::new(),
             pending_discovery: true,
             pending_metric_query: None,
@@ -317,25 +293,16 @@ impl MetricsPanel {
     pub fn set_data(&mut self, batches: &[RecordBatch]) {
         self.data_table.set_data(batches);
         self.sparkline_data = extract_sparkline_data(batches);
-        self.rebuild_group_summaries();
     }
 
     pub fn set_error(&mut self, msg: String) {
         self.data_table.set_error(msg);
         self.sparkline_data.clear();
-        self.rebuild_group_summaries();
     }
 
-    pub fn set_group_by(&mut self, group_by: MetricGroupBy) {
-        self.group_by = group_by;
-        self.view_mode = if self.group_by == MetricGroupBy::None {
-            MetricViewMode::Flat
-        } else {
-            MetricViewMode::GroupSummary
-        };
-        self.rebuild_group_summaries();
+    pub fn set_group_by(&mut self, group_by: LogGroupBy) {
+        self.data_table.set_group_by(group_by);
     }
-
     pub fn take_pending_discovery(&mut self) -> bool {
         let val = self.pending_discovery;
         self.pending_discovery = false;
@@ -357,7 +324,7 @@ impl MetricsPanel {
     }
 
     pub fn refresh(&mut self) {
-        if self.raw_sql_mode {
+        if self.pipeline_mode {
             self.pending_query = Some(self.query_bar.query().to_string());
         } else if let Some(ref metric) = self.selected_metric {
             self.pending_metric_query = Some((
@@ -369,431 +336,7 @@ impl MetricsPanel {
             self.pending_discovery = true;
         }
     }
-
-    fn scroll_up(&mut self) {
-        let row_count = self.row_count();
-        if row_count == 0 {
-            return;
-        }
-
-        if self.view_mode == MetricViewMode::GroupSummary {
-            let current = self.group_table_state.selected().unwrap_or(0);
-            let next = if current == 0 {
-                row_count - 1
-            } else {
-                current - 1
-            };
-            self.group_table_state.select(Some(next));
-            return;
-        }
-
-        let current = self.data_table.table_state.selected().unwrap_or(0);
-        let next = if current == 0 {
-            row_count - 1
-        } else {
-            current - 1
-        };
-        self.data_table.table_state.select(Some(next));
-    }
-
-    fn scroll_down(&mut self) {
-        let row_count = self.row_count();
-        if row_count == 0 {
-            return;
-        }
-
-        if self.view_mode == MetricViewMode::GroupSummary {
-            let current = self.group_table_state.selected().unwrap_or(0);
-            self.group_table_state
-                .select(Some((current + 1) % row_count));
-            return;
-        }
-
-        let current = self.data_table.table_state.selected().unwrap_or(0);
-        self.data_table
-            .table_state
-            .select(Some((current + 1) % row_count));
-    }
-
-    fn row_count(&self) -> usize {
-        let LogData::Loaded { rows, .. } = &self.data_table.data else {
-            return 0;
-        };
-
-        match &self.view_mode {
-            MetricViewMode::Flat => rows.len(),
-            MetricViewMode::GroupSummary => self.group_summaries.len(),
-            MetricViewMode::DrillIn { group_key } => self
-                .group_summaries
-                .iter()
-                .find(|g| &g.key == group_key)
-                .map(|g| g.count)
-                .unwrap_or(0),
-        }
-    }
-
-    fn selected_row(&self) -> Option<(&[String], &[String])> {
-        let LogData::Loaded { columns, rows } = &self.data_table.data else {
-            return None;
-        };
-
-        match &self.view_mode {
-            MetricViewMode::GroupSummary => None,
-            MetricViewMode::Flat => self
-                .data_table
-                .table_state
-                .selected()
-                .and_then(|idx| rows.get(idx))
-                .map(|row| (columns.as_slice(), row.as_slice())),
-            MetricViewMode::DrillIn { group_key } => {
-                let selected = self.data_table.table_state.selected()?;
-                let group = self.group_summaries.iter().find(|g| &g.key == group_key)?;
-                let row_idx = *group.indices.get(selected)?;
-                rows.get(row_idx)
-                    .map(|row| (columns.as_slice(), row.as_slice()))
-            }
-        }
-    }
-
-    fn rebuild_group_summaries(&mut self) {
-        let LogData::Loaded { columns, rows } = &self.data_table.data else {
-            self.group_summaries.clear();
-            self.data_table.table_state.select(None);
-            self.group_table_state.select(None);
-            return;
-        };
-
-        if self.group_by == MetricGroupBy::None {
-            self.group_summaries.clear();
-            self.view_mode = MetricViewMode::Flat;
-            if rows.is_empty() {
-                self.data_table.table_state.select(None);
-            } else {
-                let selected = self
-                    .data_table
-                    .table_state
-                    .selected()
-                    .unwrap_or(0)
-                    .min(rows.len().saturating_sub(1));
-                self.data_table.table_state.select(Some(selected));
-            }
-            self.group_table_state.select(None);
-            return;
-        }
-
-        let mut grouped: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (idx, row) in rows.iter().enumerate() {
-            let raw_key = self.group_by.key(columns, row);
-            let key = if raw_key.trim().is_empty() {
-                "(unknown)".to_string()
-            } else {
-                raw_key
-            };
-            grouped.entry(key).or_default().push(idx);
-        }
-
-        self.group_summaries = grouped
-            .into_iter()
-            .map(|(key, indices)| MetricGroupSummary {
-                key,
-                count: indices.len(),
-                indices,
-            })
-            .collect();
-
-        if self.group_summaries.is_empty() {
-            self.group_table_state.select(None);
-        } else {
-            let selected = self
-                .group_table_state
-                .selected()
-                .unwrap_or(0)
-                .min(self.group_summaries.len() - 1);
-            self.group_table_state.select(Some(selected));
-        }
-
-        match &self.view_mode {
-            MetricViewMode::DrillIn { group_key } => {
-                if let Some(group) = self.group_summaries.iter().find(|g| &g.key == group_key) {
-                    if group.count == 0 {
-                        self.data_table.table_state.select(None);
-                    } else {
-                        let selected = self
-                            .data_table
-                            .table_state
-                            .selected()
-                            .unwrap_or(0)
-                            .min(group.count - 1);
-                        self.data_table.table_state.select(Some(selected));
-                    }
-                } else {
-                    self.view_mode = MetricViewMode::GroupSummary;
-                    self.data_table.table_state.select(None);
-                }
-            }
-            MetricViewMode::Flat | MetricViewMode::GroupSummary => {
-                self.view_mode = MetricViewMode::GroupSummary;
-                self.data_table.table_state.select(None);
-            }
-        }
-    }
-
-    fn enter_selected_group(&mut self) -> bool {
-        if self.view_mode != MetricViewMode::GroupSummary {
-            return false;
-        }
-
-        let Some(selected) = self.group_table_state.selected() else {
-            return false;
-        };
-        let Some(group) = self.group_summaries.get(selected) else {
-            return false;
-        };
-
-        self.view_mode = MetricViewMode::DrillIn {
-            group_key: group.key.clone(),
-        };
-        if group.count > 0 {
-            self.data_table.table_state.select(Some(0));
-        } else {
-            self.data_table.table_state.select(None);
-        }
-        true
-    }
-
-    fn exit_drill_in(&mut self) -> bool {
-        if matches!(self.view_mode, MetricViewMode::DrillIn { .. }) {
-            self.view_mode = MetricViewMode::GroupSummary;
-            return true;
-        }
-        false
-    }
-
-    fn render_data_table(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        focused: bool,
-        spinner: Option<char>,
-    ) {
-        let border_color = if focused {
-            Color::Cyan
-        } else {
-            Color::DarkGray
-        };
-
-        let row_info = match &self.data_table.data {
-            LogData::Loaded { rows, .. } => match &self.view_mode {
-                MetricViewMode::Flat => {
-                    let sel = self
-                        .data_table
-                        .table_state
-                        .selected()
-                        .map(|s| s + 1)
-                        .unwrap_or(0);
-                    format!(" Metrics [{sel}/{}] ", rows.len())
-                }
-                MetricViewMode::GroupSummary => {
-                    format!(" Metrics [Grouped by {}] ", self.group_by.label())
-                }
-                MetricViewMode::DrillIn { group_key } => {
-                    format!(
-                        " Metrics [{}: {}] (Esc to go back) ",
-                        self.group_by.label(),
-                        group_key
-                    )
-                }
-            },
-            _ => " Metrics ".to_string(),
-        };
-
-        let block = Block::default()
-            .title(row_info)
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(border_color));
-
-        match self.data_table.data.clone() {
-            LogData::Loading => {
-                let text = if let Some(s) = spinner {
-                    format!("{s} Loading...")
-                } else {
-                    "Loading...".to_string()
-                };
-                frame.render_widget(
-                    Paragraph::new(text)
-                        .style(Style::default().fg(Color::DarkGray))
-                        .block(block),
-                    area,
-                );
-            }
-            LogData::Error(msg) => {
-                frame.render_widget(
-                    Paragraph::new(format!("Query failed: {msg}"))
-                        .style(Style::default().fg(Color::Red))
-                        .block(block),
-                    area,
-                );
-            }
-            LogData::Loaded { columns, rows } => {
-                if rows.is_empty() {
-                    frame.render_widget(
-                        Paragraph::new("No results")
-                            .style(Style::default().fg(Color::DarkGray))
-                            .block(block),
-                        area,
-                    );
-                    return;
-                }
-
-                match self.view_mode {
-                    MetricViewMode::GroupSummary => {
-                        self.render_group_summary(frame, area, block);
-                    }
-                    MetricViewMode::Flat => {
-                        let indices: Vec<usize> = (0..rows.len()).collect();
-                        self.render_metric_rows(frame, area, block, &columns, &rows, &indices);
-                    }
-                    MetricViewMode::DrillIn { ref group_key } => {
-                        let indices = self
-                            .group_summaries
-                            .iter()
-                            .find(|g| &g.key == group_key)
-                            .map(|g| g.indices.clone())
-                            .unwrap_or_default();
-                        self.render_metric_rows(frame, area, block, &columns, &rows, &indices);
-                    }
-                }
-            }
-        }
-    }
-
-    fn render_metric_rows(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        block: Block,
-        columns: &[String],
-        rows: &[Vec<String>],
-        indices: &[usize],
-    ) {
-        let header = Row::new(columns.to_vec())
-            .style(
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .bottom_margin(1);
-
-        let table_rows: Vec<Row> = indices
-            .iter()
-            .filter_map(|&idx| rows.get(idx))
-            .map(|row| Row::new(row.clone()))
-            .collect();
-
-        let widths = distribute_column_widths(columns.len());
-        let table = Table::new(table_rows, widths)
-            .header(header)
-            .block(block)
-            .row_highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            );
-
-        let mut table_state = self.data_table.table_state;
-        frame.render_stateful_widget(table, area, &mut table_state);
-    }
-
-    fn render_group_summary(&self, frame: &mut Frame, area: Rect, block: Block) {
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-
-        let bar_height = (self.group_summaries.len() as u16)
-            .saturating_add(2)
-            .clamp(4, 8);
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(bar_height), Constraint::Min(6)])
-            .split(inner);
-
-        let bar_block = Block::default()
-            .title(" Distribution ")
-            .borders(Borders::ALL);
-        let bar_inner = bar_block.inner(chunks[0]);
-        frame.render_widget(bar_block, chunks[0]);
-
-        if self.group_summaries.is_empty() {
-            frame.render_widget(Paragraph::new("No groups"), bar_inner);
-        } else {
-            let palette = [
-                Color::Cyan,
-                Color::Green,
-                Color::Yellow,
-                Color::Magenta,
-                Color::Blue,
-                Color::Red,
-            ];
-            let max_count = self
-                .group_summaries
-                .iter()
-                .map(|g| g.count)
-                .max()
-                .unwrap_or(1);
-            let label_space = 24usize;
-            let max_bar_width = usize::from(bar_inner.width)
-                .saturating_sub(label_space)
-                .max(1);
-
-            let lines: Vec<Line> = self
-                .group_summaries
-                .iter()
-                .enumerate()
-                .take(usize::from(bar_inner.height))
-                .map(|(idx, group)| {
-                    let color = palette[idx % palette.len()];
-                    let ratio = if max_count == 0 {
-                        0.0
-                    } else {
-                        group.count as f64 / max_count as f64
-                    };
-                    let bar_len = ((ratio * max_bar_width as f64).round() as usize).max(1);
-                    let bar = "█".repeat(bar_len);
-                    Line::from(vec![
-                        Span::styled(bar, Style::default().fg(color)),
-                        Span::raw(format!(" {} ({})", group.key, group.count)),
-                    ])
-                })
-                .collect();
-
-            frame.render_widget(Paragraph::new(lines), bar_inner);
-        }
-
-        let header = Row::new(vec!["Group", "Count"]).style(
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        );
-        let rows: Vec<Row> = self
-            .group_summaries
-            .iter()
-            .map(|group| Row::new(vec![group.key.clone(), group.count.to_string()]))
-            .collect();
-
-        let table = Table::new(rows, [Constraint::Min(20), Constraint::Length(8)])
-            .header(header)
-            .block(Block::default().title(" Groups ").borders(Borders::ALL))
-            .row_highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol("> ");
-
-        let mut group_table_state = self.group_table_state;
-        frame.render_stateful_widget(table, chunks[1], &mut group_table_state);
-    }
 }
-
 impl Component for MetricsPanel {
     fn handle_key_event(&mut self, key: KeyEvent) -> Option<Action> {
         if matches!(key.code, KeyCode::F(1) | KeyCode::F(2) | KeyCode::F(3)) {
@@ -825,7 +368,7 @@ impl Component for MetricsPanel {
                     }
                     QueryBarAction::Blur => {
                         self.query_bar.focused = false;
-                        self.raw_sql_mode = false;
+                        self.pipeline_mode = false;
                         self.focus = if self.selected_metric.is_some() {
                             Focus::DataTable
                         } else {
@@ -851,13 +394,13 @@ impl Component for MetricsPanel {
                         self.pending_metric_query =
                             Some((metric.name, metric.metric_type, MetricFilters::default()));
                         self.focus = Focus::DataTable;
-                        self.raw_sql_mode = false;
+                        self.pipeline_mode = false;
                         self.show_detail = false;
                     }
                     Some(Action::None)
                 }
                 KeyCode::Char('/') => {
-                    self.raw_sql_mode = true;
+                    self.pipeline_mode = true;
                     self.focus = Focus::QueryBar;
                     self.query_bar.focused = true;
                     Some(Action::None)
@@ -888,18 +431,18 @@ impl Component for MetricsPanel {
             },
             Focus::DataTable => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
-                    self.scroll_up();
+                    self.data_table.scroll_up();
                     self.show_detail = false;
                     Some(Action::None)
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    self.scroll_down();
+                    self.data_table.scroll_down();
                     self.show_detail = false;
                     Some(Action::None)
                 }
                 KeyCode::Enter => {
-                    if self.view_mode == MetricViewMode::GroupSummary {
-                        self.enter_selected_group();
+                    if self.data_table.groups.view_mode == LogViewMode::GroupSummary {
+                        self.data_table.groups.enter();
                     } else {
                         self.show_detail = !self.show_detail;
                     }
@@ -910,11 +453,11 @@ impl Component for MetricsPanel {
                         self.show_detail = false;
                         return Some(Action::None);
                     }
-                    if self.exit_drill_in() {
+                    if self.data_table.groups.exit() {
                         return Some(Action::None);
                     }
-                    if self.view_mode == MetricViewMode::GroupSummary {
-                        self.set_group_by(MetricGroupBy::None);
+                    if self.data_table.groups.view_mode == LogViewMode::GroupSummary {
+                        self.set_group_by(LogGroupBy::None);
                         return Some(Action::None);
                     }
                     self.selected_metric = None;
@@ -935,7 +478,7 @@ impl Component for MetricsPanel {
                     }
                 }
                 KeyCode::Char('/') => {
-                    self.raw_sql_mode = true;
+                    self.pipeline_mode = true;
                     self.focus = Focus::QueryBar;
                     self.query_bar.focused = true;
                     Some(Action::None)
@@ -959,7 +502,7 @@ impl Component for MetricsPanel {
     }
 
     fn render(&self, frame: &mut Frame, area: Rect, state: &AppState) {
-        if self.raw_sql_mode {
+        if self.pipeline_mode {
             let sparkline_height = if self.sparkline_data.is_empty() {
                 Constraint::Length(3)
             } else {
@@ -981,7 +524,12 @@ impl Component for MetricsPanel {
             } else {
                 None
             };
-            self.render_data_table(frame, chunks[2], self.focus == Focus::DataTable, spinner);
+            self.data_table.render_with_spinner(
+                frame,
+                chunks[2],
+                self.focus == Focus::DataTable,
+                spinner,
+            );
             return;
         }
 
@@ -1052,7 +600,12 @@ impl Component for MetricsPanel {
         } else {
             None
         };
-        self.render_data_table(frame, chunks[2], self.focus == Focus::DataTable, spinner);
+        self.data_table.render_with_spinner(
+            frame,
+            chunks[2],
+            self.focus == Focus::DataTable,
+            spinner,
+        );
 
         if self.show_group_selector {
             self.group_selector.render(frame, chunks[2]);
@@ -1060,6 +613,7 @@ impl Component for MetricsPanel {
 
         if self.show_detail {
             let (columns, values) = self
+                .data_table
                 .selected_row()
                 .map(|(c, v)| (c.to_vec(), v.to_vec()))
                 .unwrap_or_default();
@@ -1080,14 +634,6 @@ fn metric_type_color(metric_type: &MetricType) -> Color {
         MetricType::ExponentialHistogram => Color::Magenta,
         MetricType::Summary => Color::Blue,
     }
-}
-
-fn distribute_column_widths(n: usize) -> Vec<Constraint> {
-    if n == 0 {
-        return vec![];
-    }
-    let pct = 100u16.saturating_div(n as u16).max(5);
-    (0..n).map(|_| Constraint::Percentage(pct)).collect()
 }
 
 fn build_metric_group_selector() -> SelectorPopup {
@@ -1121,12 +667,12 @@ fn build_metric_group_selector() -> SelectorPopup {
     selector
 }
 
-fn metric_group_by_from_selector(id: &str) -> MetricGroupBy {
+fn metric_group_by_from_selector(id: &str) -> LogGroupBy {
     match id {
-        "service" => MetricGroupBy::Service,
-        "type" | "metric_type" => MetricGroupBy::MetricType,
-        "scope" | "scope_name" => MetricGroupBy::ScopeName,
-        _ => MetricGroupBy::None,
+        "service" => LogGroupBy::Service,
+        "type" | "metric_type" => LogGroupBy::MetricType,
+        "scope" | "scope_name" => LogGroupBy::ScopeName,
+        _ => LogGroupBy::None,
     }
 }
 
@@ -1174,7 +720,7 @@ fn extract_sparkline_data(batches: &[RecordBatch]) -> BTreeMap<String, Vec<f64>>
         let metric_names = batch
             .column_by_name("metric_name")
             .and_then(|c| c.as_any().downcast_ref::<StringArray>());
-        let values_col = batch.column_by_name("metric_value");
+        let values_col = batch.column_by_name("value");
 
         let metric_names = match metric_names {
             Some(m) => m,
@@ -1279,7 +825,7 @@ mod tests {
         let schema = Arc::new(Schema::new(vec![
             Field::new("timestamp", DataType::Int64, false),
             Field::new("metric_name", DataType::Utf8, false),
-            Field::new("metric_value", DataType::Float64, false),
+            Field::new("value", DataType::Float64, false),
             Field::new("service_name", DataType::Utf8, false),
             Field::new("scope_name", DataType::Utf8, false),
             Field::new("metric_type", DataType::Utf8, false),
@@ -1366,7 +912,7 @@ mod tests {
         let action = panel.handle_key_event(press(KeyCode::Char('/')));
         assert_eq!(panel.focus, Focus::QueryBar);
         assert!(panel.query_bar.focused);
-        assert!(panel.raw_sql_mode);
+        assert!(panel.pipeline_mode);
         assert_eq!(action, Some(Action::None));
     }
 
@@ -1375,16 +921,16 @@ mod tests {
         let mut panel = MetricsPanel::new();
         panel.focus = Focus::QueryBar;
         panel.query_bar.focused = true;
-        panel.raw_sql_mode = true;
+        panel.pipeline_mode = true;
         panel.handle_key_event(press(KeyCode::Esc));
         assert_eq!(panel.focus, Focus::MetricList);
         assert!(!panel.query_bar.focused);
-        assert!(!panel.raw_sql_mode);
+        assert!(!panel.pipeline_mode);
 
         panel.selected_metric = Some(metric("cpu_usage", MetricType::Gauge));
         panel.focus = Focus::QueryBar;
         panel.query_bar.focused = true;
-        panel.raw_sql_mode = true;
+        panel.pipeline_mode = true;
         panel.handle_key_event(press(KeyCode::Esc));
         assert_eq!(panel.focus, Focus::DataTable);
     }
@@ -1415,13 +961,13 @@ mod tests {
         panel.selected_metric = Some(metric("cpu_usage", MetricType::Gauge));
         panel.focus = Focus::DataTable;
         panel.set_data(&make_metric_batches());
-        assert_eq!(panel.data_table.table_state.selected(), Some(0));
+        assert_eq!(panel.data_table.groups.table_state.selected(), Some(0));
 
         panel.handle_key_event(press(KeyCode::Down));
-        assert_eq!(panel.data_table.table_state.selected(), Some(1));
+        assert_eq!(panel.data_table.groups.table_state.selected(), Some(1));
 
         panel.handle_key_event(press(KeyCode::Up));
-        assert_eq!(panel.data_table.table_state.selected(), Some(0));
+        assert_eq!(panel.data_table.groups.table_state.selected(), Some(0));
     }
 
     #[test]

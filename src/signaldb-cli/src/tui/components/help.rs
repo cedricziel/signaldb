@@ -2,7 +2,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Flex, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
@@ -20,19 +20,8 @@ impl HelpOverlay {
     }
 
     fn modal_area(area: Rect) -> Rect {
-        let horizontal = Layout::default()
-            .direction(ratatui::layout::Direction::Horizontal)
-            .constraints([Constraint::Length(60)])
-            .flex(Flex::Center)
-            .split(area);
-
         let height = 42u16.min(area.height.saturating_sub(2).max(10));
-
-        Layout::default()
-            .direction(ratatui::layout::Direction::Vertical)
-            .constraints([Constraint::Length(height)])
-            .flex(Flex::Center)
-            .split(horizontal[0])[0]
+        super::centered(area, 60, height)
     }
 }
 
@@ -66,7 +55,7 @@ impl Component for HelpOverlay {
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             )]),
-            Line::from("  /               : Focus query input"),
+            Line::from("  /               : Edit Query IR pipeline"),
             Line::from("  Enter           : Execute or select"),
             Line::from("  Up/Down, j/k    : Move selection"),
             Line::from("  Esc             : Back / close dialog"),
@@ -75,7 +64,7 @@ impl Component for HelpOverlay {
             Line::from("  :               : Command palette"),
             Line::from("  T / K / D       : Admin sub-tabs"),
             Line::from("  c / e / d       : Admin CRUD actions"),
-            Line::from("  y / n           : Confirm / cancel"),
+            Line::from("  Type name / Esc : Confirm / cancel deletion"),
             Line::from(""),
             Line::from(vec![Span::styled(
                 "Traces",
@@ -106,7 +95,7 @@ impl Component for HelpOverlay {
             Line::from("  Enter           : Select metric / toggle detail"),
             Line::from("  g               : Group by attribute"),
             Line::from("  r (detail)      : Toggle Attrs/Resource/Scope"),
-            Line::from("  /               : Raw SQL query mode"),
+            Line::from("  /               : Query IR pipeline"),
             Line::from("  Esc             : Back / close detail / exit group"),
             Line::from("  :group <attr>   : Group via command palette"),
             Line::from(""),

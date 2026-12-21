@@ -39,7 +39,7 @@ impl PoolStatsPanel {
         }
     }
 
-    /// Populate panel from Flight SQL record batches.
+    /// Populate panel from Query IR record batches.
     pub fn set_data(&mut self, batches: &[RecordBatch]) {
         let mut rows = Vec::new();
         for batch in batches {
@@ -49,7 +49,7 @@ impl PoolStatsPanel {
             let metric_names = batch
                 .column_by_name("metric_name")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let values = batch.column_by_name("metric_value");
+            let values = batch.column_by_name("value");
 
             let (services, metric_names) = match (services, metric_names) {
                 (Some(s), Some(m)) => (s, m),
@@ -72,11 +72,9 @@ impl PoolStatsPanel {
         self.data = PanelData::Error(msg);
     }
 
-    /// SQL query for connection pool metrics.
-    pub fn query() -> &'static str {
-        "SELECT service_name, metric_value, metric_name FROM _signaldb_metrics \
-         WHERE metric_name LIKE 'signaldb.flight.pool_%' \
-         ORDER BY timestamp DESC LIMIT 20"
+    /// IR pipeline for connection pool metrics.
+    pub fn query() -> serde_json::Value {
+        super::metric_pipeline("regex", serde_json::json!(r"^signaldb\.flight\.pool_"), 20)
     }
 }
 
@@ -245,9 +243,10 @@ mod tests {
     }
 
     #[test]
-    fn query_is_valid_sql() {
+    fn query_filters_metric_names() {
         let q = PoolStatsPanel::query();
-        assert!(q.contains("_signaldb_metrics"));
-        assert!(q.contains("signaldb.flight.pool_%"));
+        assert_eq!(q[0]["where"]["field"], "metric.name");
+        let q = q.to_string();
+        assert!(q.contains("pool_"));
     }
 }

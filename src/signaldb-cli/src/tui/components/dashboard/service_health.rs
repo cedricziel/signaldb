@@ -1,6 +1,6 @@
 //! Service health panel for the dashboard.
 //!
-//! Queries `_signaldb_metrics` for `signaldb.service.healthy` metrics and
+//! Queries `metrics` for `signaldb.service.healthy` metrics and
 //! renders a table showing each service's health status.
 
 use arrow::array::StringArray;
@@ -43,14 +43,14 @@ impl ServiceHealthPanel {
         }
     }
 
-    /// Update panel data from record batches returned by Flight SQL.
+    /// Update panel data from record batches returned by Query IR.
     pub fn set_data(&mut self, batches: &[RecordBatch]) {
         let mut rows = Vec::new();
         for batch in batches {
             let services = batch
                 .column_by_name("service_name")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let values = batch.column_by_name("metric_value");
+            let values = batch.column_by_name("value");
 
             let services = match services {
                 Some(s) => s,
@@ -74,11 +74,9 @@ impl ServiceHealthPanel {
         self.data = PanelData::Error(msg);
     }
 
-    /// SQL query for service health metrics.
-    pub fn query() -> &'static str {
-        "SELECT service_name, metric_value FROM _signaldb_metrics \
-         WHERE metric_name = 'signaldb.service.healthy' \
-         ORDER BY timestamp DESC LIMIT 10"
+    /// IR pipeline for service health metrics.
+    pub fn query() -> serde_json::Value {
+        super::metric_pipeline("eq", serde_json::json!("signaldb.service.healthy"), 10)
     }
 }
 
@@ -257,9 +255,10 @@ mod tests {
     }
 
     #[test]
-    fn query_is_valid_sql() {
+    fn query_filters_metric_names() {
         let q = ServiceHealthPanel::query();
-        assert!(q.contains("_signaldb_metrics"));
+        assert_eq!(q[0]["where"]["field"], "metric.name");
+        let q = q.to_string();
         assert!(q.contains("signaldb.service.healthy"));
     }
 }
