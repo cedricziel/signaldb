@@ -91,7 +91,7 @@ pub use promql_lower::{
     PromqlInstant, PromqlParams, plan_promql_instant, promql_label_field, promql_to_ir,
 };
 pub use promql_names::quote_dotted_metric_names;
-pub use traceql_lower::{traceql_condition_to_predicate, traceql_to_ir};
+pub use traceql_lower::{traceql_condition_to_predicate, traceql_metrics_to_ir, traceql_to_ir};
 
 /// Why a query could not be lowered.
 #[non_exhaustive]
@@ -102,6 +102,9 @@ pub enum LowerError {
     /// HTTP status.
     #[error("{0}")]
     Parse(#[from] traceql::ParseError),
+    /// Malformed or unsupported TraceQL metrics pipeline.
+    #[error("invalid TraceQL metrics query: {0}")]
+    InvalidTraceqlMetrics(String),
 
     /// The text is not LogQL. Carries the parser's error, which reports a
     /// 1-based position.

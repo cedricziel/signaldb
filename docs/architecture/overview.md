@@ -272,8 +272,8 @@ Explore UI can offer it on profile frames. Operator-facing detail lives in
 | `GET /tempo/api/search/tag/{tag_name}/values`    | Implemented -- distinct values via Querier for any tag; empty list for an unobserved one |
 | `GET /tempo/api/v2/search/tags`                  | Implemented -- same discovery, scoped (resource/span/intrinsic)                          |
 | `GET /tempo/api/v2/search/tag/{tag_name}/values` | Implemented -- same lookup, v2 response shape                                            |
-| `GET /tempo/api/metrics/query`                   | 501 Not Implemented (TraceQL metrics)                                                    |
-| `GET /tempo/api/metrics/query_range`             | 501 Not Implemented (TraceQL metrics)                                                    |
+| `GET /tempo/api/metrics/query`                   | TraceQL metrics over the full window                                                    |
+| `GET /tempo/api/metrics/query_range`             | TraceQL metrics by time bucket                                                    |
 
 **Pyroscope API Endpoints** (profiles, nested at `/pyroscope` plus
 `/api/profiles`; all six are in the OpenAPI document, tag `profiles`, and
@@ -633,7 +633,7 @@ The Grafana plugin (`src/grafana-plugin/`) provides a native datasource with:
 
 ### Tempo API Compatibility
 
-The Router exposes Tempo-compatible endpoints at `/tempo/api/...` for direct use with Grafana's built-in Tempo datasource. Supports trace lookup by ID, trace search, and tag-name/tag-value discovery over the tenant's actual data, sampled within a bounded time window (v1 and v2 variants). TraceQL metrics endpoints (`/metrics/query`, `/metrics/query_range`) return 501 Not Implemented.
+The Router exposes Tempo-compatible endpoints at `/tempo/api/...` for direct use with Grafana's built-in Tempo datasource. Supports trace lookup by ID, trace search, and tag-name/tag-value discovery over the tenant's actual data, sampled within a bounded time window (v1 and v2 variants). The TraceQL metrics endpoints lower span counts, rates and duration quantiles to Query IR aggregates.
 
 ## Configuration
 

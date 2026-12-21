@@ -959,7 +959,7 @@ fn resolve_discovery_window(start: Option<i64>, end: Option<i64>, now_secs: i64)
 /// milliseconds from a client that guessed the unit (the #920 class of
 /// bug). Mirrors the querier's guard so the router answers 400 and names
 /// the problem instead of running a query that matches nothing.
-fn tag_window_seconds_to_nanos(name: &str, seconds: i64) -> Result<i64, String> {
+fn window_seconds_to_nanos(name: &str, seconds: i64) -> Result<i64, String> {
     seconds.checked_mul(1_000_000_000).ok_or_else(|| {
         format!(
             "`{name}` ({seconds}) is out of range: expected a unix timestamp in seconds \
@@ -1085,11 +1085,11 @@ async fn fetch_tag_names(
 ) -> Result<TraceTagNamesWire, ApiError> {
     let (start_secs, end_secs) =
         resolve_discovery_window(start, end, chrono::Utc::now().timestamp());
-    let start_ns = tag_window_seconds_to_nanos("start", start_secs).map_err(|e| {
+    let start_ns = window_seconds_to_nanos("start", start_secs).map_err(|e| {
         tracing::warn!(error = %e, "Rejecting tag names query with invalid time bounds");
         ApiError::bad_request(e)
     })?;
-    let end_ns = tag_window_seconds_to_nanos("end", end_secs).map_err(|e| {
+    let end_ns = window_seconds_to_nanos("end", end_secs).map_err(|e| {
         tracing::warn!(error = %e, "Rejecting tag names query with invalid time bounds");
         ApiError::bad_request(e)
     })?;
@@ -1115,11 +1115,11 @@ async fn tag_values_for(
     let tag = normalize_tag_name(tag_name);
     let (start_secs, end_secs) =
         resolve_discovery_window(start, end, chrono::Utc::now().timestamp());
-    let start_ns = tag_window_seconds_to_nanos("start", start_secs).map_err(|e| {
+    let start_ns = window_seconds_to_nanos("start", start_secs).map_err(|e| {
         tracing::warn!(error = %e, "Rejecting tag values query with invalid time bounds");
         ApiError::bad_request(e)
     })?;
-    let end_ns = tag_window_seconds_to_nanos("end", end_secs).map_err(|e| {
+    let end_ns = window_seconds_to_nanos("end", end_secs).map_err(|e| {
         tracing::warn!(error = %e, "Rejecting tag values query with invalid time bounds");
         ApiError::bad_request(e)
     })?;
@@ -1294,34 +1294,102 @@ pub async fn search_tag_values_v2(
     }))
 }
 
-/// GET /api/metrics/query - Instant TraceQL metrics query
-///
-/// TraceQL metrics are not implemented. Answer 501 instead of the
-/// fabricated series this endpoint used to return (issue #552). No
-/// parameter extraction: a `Query<MetricsQueryParams>` rejection would
-/// answer a plain-text 400 about a missing `q` before the handler runs,
-/// hiding the honest "not implemented" from the caller (#921).
+/// GET /api/metrics/query — aggregate across the entire requested window.
 #[tracing::instrument(skip_all)]
-pub async fn metrics_query() -> Result<axum::Json<MetricsResponse>, ApiError> {
-    tracing::debug!("TraceQL metrics instant query not implemented");
-    Err(ApiError::new(
-        axum::http::StatusCode::NOT_IMPLEMENTED,
-        "TraceQL metrics queries are not implemented",
-    ))
+pub async fn metrics_query(
+    State(state): State<RouterAppState>,
+    tenant: TenantContextExtractor,
+    Query(params): Query<tempo_api::MetricsQueryParams>,
+) -> Result<axum::Json<MetricsResponse>, ApiError> {
+    run_metrics(&state, &tenant, params, None).await
 }
 
-/// GET /api/metrics/query_range - Range TraceQL metrics query with time series
-///
-/// TraceQL metrics are not implemented. Answer 501 instead of the
-/// fabricated series this endpoint used to return (issue #552). As with
-/// `metrics_query`, no parameter extraction so the 501 always answers.
+/// GET /api/metrics/query_range — aggregate in fixed time buckets.
 #[tracing::instrument(skip_all)]
-pub async fn metrics_query_range() -> Result<axum::Json<MetricsResponse>, ApiError> {
-    tracing::debug!("TraceQL metrics range query not implemented");
-    Err(ApiError::new(
-        axum::http::StatusCode::NOT_IMPLEMENTED,
-        "TraceQL metrics queries are not implemented",
-    ))
+pub async fn metrics_query_range(
+    State(state): State<RouterAppState>,
+    tenant: TenantContextExtractor,
+    Query(params): Query<tempo_api::MetricsRangeQueryParams>,
+) -> Result<axum::Json<MetricsResponse>, ApiError> {
+    let step = metrics_duration(params.step.as_deref().unwrap_or("60s"), "step")?;
+    let query = tempo_api::MetricsQueryParams {
+        q: params.q,
+        start: params.start,
+        end: params.end,
+        since: params.since,
+    };
+    run_metrics(&state, &tenant, query, Some(step)).await
+}
+
+fn metrics_duration(raw: &str, name: &str) -> Result<i64, ApiError> {
+    let ns = match raw.parse::<i64>() {
+        Ok(seconds) => seconds.checked_mul(1_000_000_000),
+        Err(_) => common::query_ir::parse_duration_ns(raw),
+    };
+    ns.filter(|n| *n >= 1_000_000 && *n % 1_000_000 == 0)
+        .ok_or_else(|| {
+            ApiError::bad_request(format!(
+                "{name} must be a positive duration in whole milliseconds or seconds"
+            ))
+        })
+}
+
+async fn run_metrics(
+    state: &RouterAppState,
+    tenant: &TenantContextExtractor,
+    params: tempo_api::MetricsQueryParams,
+    step: Option<i64>,
+) -> Result<axum::Json<MetricsResponse>, ApiError> {
+    use tempo_api::{MetricSample, MetricSeries};
+
+    let now = super::now_ns();
+    let end = match params.end {
+        Some(s) => window_seconds_to_nanos("end", s).map_err(ApiError::bad_request)?,
+        None => now,
+    };
+    let start = match params.start {
+        Some(s) => window_seconds_to_nanos("start", s).map_err(ApiError::bad_request)?,
+        None => end
+            .checked_sub(metrics_duration(
+                params.since.as_deref().unwrap_or("1h"),
+                "since",
+            )?)
+            .ok_or_else(|| ApiError::bad_request("since exceeds timestamp range"))?,
+    };
+    let doc = ql_ir::traceql_metrics_to_ir(&params.q, start, end, step)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let (_, rows) = super::query::execute_document_rows(state, &tenant.0, &doc, now).await?;
+    // The ungrouped aggregate emits one value column, preceded by the
+    // bucket timestamp for ranges. Empty quantiles are null.
+    let mut series = Vec::new();
+    if step.is_some() {
+        let samples: Vec<_> = rows
+            .iter()
+            .filter_map(|row| {
+                let timestamp = row.first()?.as_i64()?;
+                Some(MetricSample {
+                    timestamp_ms: timestamp.div_euclid(1_000_000).to_string(),
+                    value: row.get(1)?.as_f64()?,
+                })
+            })
+            .collect();
+        if !samples.is_empty() {
+            series.push(MetricSeries::Range {
+                labels: vec![],
+                samples,
+            });
+        }
+    } else if let Some(value) = rows
+        .first()
+        .and_then(|row| row.first())
+        .and_then(|v| v.as_f64())
+    {
+        series.push(MetricSeries::Instant {
+            labels: vec![],
+            value,
+        });
+    }
+    Ok(axum::Json(MetricsResponse { series }))
 }
 
 #[cfg(test)]
@@ -1535,11 +1603,20 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn metrics_queries_explain_they_are_not_implemented() {
-            let (status, _) = get_error("/tempo/api/metrics/query").await;
-            assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-            let (status, _) = get_error("/tempo/api/metrics/query_range").await;
-            assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+        async fn tempo_metrics_reject_unsupported_functions_and_invalid_windows() {
+            for path in ["query", "query_range"] {
+                let (status, body) =
+                    get_error(&format!("/tempo/api/metrics/{path}?q=%7B%7D%7Cfoo()")).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                assert!(body["error"].as_str().unwrap().contains("foo"));
+                for bounds in ["start=3&end=2", "since=bad", "end=1753000000000"] {
+                    let (status, _) = get_error(&format!(
+                        "/tempo/api/metrics/{path}?q=%7B%7D%7Crate()&{bounds}"
+                    ))
+                    .await;
+                    assert_eq!(status, StatusCode::BAD_REQUEST);
+                }
+            }
         }
     }
 
@@ -1547,14 +1624,14 @@ mod tests {
     /// not a silently empty (or absurd) window. Mirrors the querier's
     /// `unix_seconds_to_nanos` guard.
     #[test]
-    fn tag_window_seconds_to_nanos_rejects_millisecond_timestamps() {
-        let err = tag_window_seconds_to_nanos("start", 1_753_000_000_000).unwrap_err();
+    fn window_seconds_to_nanos_rejects_millisecond_timestamps() {
+        let err = window_seconds_to_nanos("start", 1_753_000_000_000).unwrap_err();
         assert!(
             err.contains("seconds"),
             "error must name the expected unit: {err}"
         );
         assert_eq!(
-            tag_window_seconds_to_nanos("start", 1_753_000_000).unwrap(),
+            window_seconds_to_nanos("start", 1_753_000_000).unwrap(),
             1_753_000_000_000_000_000
         );
     }
@@ -1858,14 +1935,15 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn metrics_query_range_is_not_implemented() {
+        async fn tempo_metrics_range_requires_positive_step() {
             let app = test_app().await;
-            // `q` is a required param: without it the Query extractor answers
-            // 400 before the handler runs. A well-formed request must get the
-            // handler's 501 (TraceQL metrics unimplemented, #552).
             assert_eq!(
-                authed_get(&app, "/tempo/api/metrics/query_range?q=%7B%7D").await,
-                StatusCode::NOT_IMPLEMENTED
+                authed_get(
+                    &app,
+                    "/tempo/api/metrics/query_range?q=%7B%7D%7Crate()&step=0"
+                )
+                .await,
+                StatusCode::BAD_REQUEST
             );
         }
 

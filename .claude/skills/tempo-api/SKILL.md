@@ -26,6 +26,11 @@ built-in Tempo/Loki datasources and building/installing the native SignalDB
 plugin (pnpm, `pnpm run build:backend`) — including its current limitation
 (fixed Flight tickets, router answers with empty placeholder results).
 
+For instant and range queries, see “TraceQL metrics” in the Tempo API
+reference. Both endpoints accept `rate()`, `count_over_time()` and
+`quantile_over_time(duration, q)`. Unsupported metrics functions return
+400. The 501 distinction above applies to search.
+
 Admin API and tenant self-service API endpoints are the `multi-tenancy`
 skill's domain. Flight ticket grammar (`find_trace:...`, `search_traces:...`,
 `query_ir:...`) and the querier's DataFusion session options

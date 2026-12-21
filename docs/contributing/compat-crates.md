@@ -41,6 +41,12 @@ refuses as `Inexpressible`) and response assembly; `search_filter.rs` in
 particular is down to parsing Tempo's `tags` HTTP parameter, no lowering at
 all.
 
+For example, `ql_ir::traceql_metrics_to_ir` lowers `{} | rate()` to a
+count divided by the window length in seconds. A range query uses the
+bucket width as the divisor. The router supplies the time bounds and
+tenant context, executes the document over Flight and maps the results
+to the instant or range series defined in `tempo-api`.
+
 The reason is a property worth protecting: **whether a query is valid depends on
 the query text alone.** Not on which tenant asked, not on what has been ingested,
 not on which attributes happen to be promoted today. That makes a parser usable

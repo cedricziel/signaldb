@@ -214,3 +214,31 @@ fn a_regex_on_status_or_kind_is_inexpressible() {
         "got {err:?}"
     );
 }
+
+#[test]
+fn metrics_preserve_regex_alternation_and_reject_invalid_aggregates() {
+    let doc = ql_ir::traceql_metrics_to_ir(
+        r#"{ name =~ "read|write" } | rate()"#,
+        0,
+        60_000_000_000,
+        Some(2_000_000_000),
+    )
+    .unwrap();
+    let [Stage::Where(_), Stage::Aggregate(agg)] = doc.pipeline.as_slice() else {
+        panic!("missing selector or aggregate: {:?}", doc.pipeline);
+    };
+    assert_eq!(agg.aggs[0].divisor, Some(2.0));
+    for function in [
+        "rate(foo)",
+        "count_over_time(1)",
+        "quantile_over_time(duration, NaN)",
+        "quantile_over_time(duration, 1.1)",
+        "quantile_over_time(name, 0.5)",
+        "rate() by (.foo)",
+    ] {
+        assert!(
+            ql_ir::traceql_metrics_to_ir(&format!("{{}} | {function}"), 0, 10, None).is_err(),
+            "{function}"
+        );
+    }
+}

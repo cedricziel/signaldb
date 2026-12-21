@@ -43,7 +43,7 @@ pub struct TraceQueryParams {
 /// Parameters for TraceQL metrics queries
 #[derive(Deserialize, Debug)]
 pub struct MetricsQueryParams {
-    /// TraceQL query with metrics function (e.g., "{service.name='api'}|count()")
+    /// TraceQL query with metrics function (e.g., "{} | rate()")
     pub q: String,
     /// Start time (unix seconds)
     pub start: Option<i64>,
@@ -64,34 +64,37 @@ pub struct MetricsRangeQueryParams {
     pub end: Option<i64>,
     /// Duration to look back from now (e.g., "1h")
     pub since: Option<String>,
-    /// Time series granularity in seconds (e.g., 60 for 1-minute buckets)
-    pub step: Option<i64>,
+    /// Time series granularity as seconds or a duration such as 1m.
+    pub step: Option<String>,
     /// Maximum number of exemplar traces per series
     pub exemplars: Option<i32>,
 }
 
-/// Prometheus-compatible metrics response
+/// JSON counterpart of Tempo's QueryInstantResponse and QueryRangeResponse.
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub struct MetricsResponse {
-    pub status: String,
-    pub data: MetricsData,
+    pub series: Vec<MetricSeries>,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
-pub struct MetricsData {
-    #[serde(rename = "resultType")]
-    pub result_type: String,
-    pub result: Vec<MetricSeries>,
+#[serde(untagged)]
+pub enum MetricSeries {
+    Instant {
+        labels: Vec<Attribute>,
+        value: f64,
+    },
+    Range {
+        labels: Vec<Attribute>,
+        samples: Vec<MetricSample>,
+    },
 }
 
-/// A single metric time series
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
-pub struct MetricSeries {
-    /// Labels for this series (e.g., {"service.name": "api"})
-    pub metric: HashMap<String, String>,
-    /// For instant queries: single [timestamp, value] pair
-    /// For range queries: array of [timestamp, value] pairs
-    pub values: Vec<(i64, String)>,
+pub struct MetricSample {
+    /// Protobuf JSON encodes int64 timestamps as decimal strings.
+    #[serde(rename = "timestampMs")]
+    pub timestamp_ms: String,
+    pub value: f64,
 }
 
 #[derive(Serialize, Deserialize, Debug, utoipa::IntoParams)]

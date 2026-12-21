@@ -26,8 +26,8 @@ authentication headers described in [Authentication](authentication.md)
 | GET    | `/api/v2/search/tags`             | implemented | Same names, grouped into `resource`/`span`/`intrinsic` scopes; `scope` narrows the response to one group                                                                                                                                                                                             |
 | GET    | `/api/search/tag/{tag}/values`    | implemented | Distinct values observed in the window for any tag — dedicated columns, map-stored attributes, and the static `status`/`kind` enums alike. An unknown or unobserved tag is `200` with an empty list, never `501`. Honors `start`/`end` — see [Tag discovery time window](#tag-discovery-time-window) |
 | GET    | `/api/v2/search/tag/{tag}/values` | implemented | Same behavior as v1 (including `start`/`end`), v2 response shape; scoped names (`resource.x`, `span.x`, `.x`) resolve to the same attribute as their unscoped form                                                                                                                                   |
-| GET    | `/api/metrics/query`              | **501**     | TraceQL metrics not implemented                                                                                                                                                                                                                                                                      |
-| GET    | `/api/metrics/query_range`        | **501**     | TraceQL metrics not implemented                                                                                                                                                                                                                                                                      |
+| GET    | `/api/metrics/query`              | implemented | One value per series over the full window                                                                                                                                                                                                                                                            |
+| GET    | `/api/metrics/query_range`        | implemented | One sample per populated time bucket                                                                                                                                                                                                                                                                 |
 
 ## TraceQL: the supported subset
 
@@ -68,6 +68,35 @@ whose problem it is:
 > 400, so a client can tell a malformed query from an unimplemented one.
 > Valid-but-unimplemented constructs still return 501, unchanged. The error
 > body names the construct, and the MCP `search_traces` tool passes it on.
+
+## TraceQL metrics
+
+Append one function to a supported spanset in `q`. Both endpoints run the
+filter and aggregate over stored spans in the selected tenant and dataset.
+
+- `{ status = error } | count_over_time()` counts matching spans.
+- `{ resource.service.name = "api" } | rate()` returns spans per second.
+- `{} | quantile_over_time(duration, 0.95)` estimates the 95th percentile
+  of span duration in seconds. Supply one quantile between 0 and 1 inclusive.
+
+Pass `start` and `end` as Unix seconds. The default end is now. When
+`start` is absent, `since` sets the lookback from `end` (default `1h`).
+Use `GET /tempo/api/metrics/query` for one value over that window.
+For example, two matching spans over ten seconds give this rate response.
+
+```json
+{"series":[{"labels":[],"value":0.2}]}
+```
+
+Use `GET /tempo/api/metrics/query_range` for epoch-aligned buckets.
+Set `step` to seconds or a duration such as `30s` (default `60s`).
+Each series has `labels` and `samples`. Each sample contains a numeric
+`value` and a string `timestampMs` giving the bucket start in Unix
+milliseconds. Only populated buckets appear. Rates divide by the full
+step, including at the edges of the requested window.
+
+Grouping and exemplars are unavailable. Unsupported functions, invalid
+arguments and invalid time windows return HTTP 400.
 
 ## Tag discovery time window
 
@@ -126,7 +155,7 @@ timings (`Server-Timing` with `traceparent`, `querier`/`convert`/`total`
 | 401 / 403   | Authentication or authorization failure                                                                                                                                                       |
 | 404         | Trace not found                                                                                                                                                                               |
 | 429         | Per-tenant query rate limit exceeded — carries `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Burst` (see below)                                                                            |
-| 501         | Feature not implemented: TraceQL metrics, or a `q` that is valid TraceQL using a construct SignalDB does not execute yet                                                                      |
+| 501         | Feature not implemented: a search `q` that is valid TraceQL using a construct SignalDB does not execute yet                                                                      |
 | 503         | No querier service available                                                                                                                                                                  |
 | 504         | Query deadline exceeded (server-side budget, or the caller's own deadline)                                                                                                                    |
 

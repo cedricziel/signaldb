@@ -29,6 +29,7 @@ ignored = ["workspace-hack"]
 
 [features]
 default = []
+# Gates the generated tonic client modules in tempopb.rs.
 client = []
 server = []
 
