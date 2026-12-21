@@ -89,9 +89,12 @@ granted_by)` so a `local` grant and an `oidc_mapping` grant coexist as separate
 rows (change: oidc-login, additive migration); `user_sessions` — see the
 users-tenant-membership ADR), the `compactor_leases` table, and the advisory
 `attribute_stats` table (per-attribute-key presence and cardinality written
-by the compactor's analyzer, plus query-demand hit counters flushed
-periodically by the querier, and a `promote_streak` hysteresis column for
-the auto-promotion decision pass — see the attribute-explorability ADR), the
+by the compactor's analyzer, plus query hits flushed periodically by the
+querier). For each materialized label, the compactor consumes pending hits
+and updates `demote_streak` in one statement. A hit or pin resets the streak.
+Typed promotion tracks demand separately in `attribute_level_stats`.
+
+The catalog also holds the
 `attribute_value_stats` table (a bounded per-key sketch of the most frequent
 values with their counts, written by the same analyzer pass and replaced
 wholesale each time, which is what lets query discovery suggest values without
