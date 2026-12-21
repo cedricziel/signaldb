@@ -8,7 +8,7 @@ as unplanned did not deliver the transaction. Until then, defer a migration spik
 
 ## Versions checked
 
-- [SignalDB at e9f1979a](https://github.com/cedricziel/signaldb/blob/e9f1979aada2a7fc5bf27fcbaafe2930fc4b1014/Cargo.toml)
+- [SignalDB at 12346310](https://github.com/cedricziel/signaldb/blob/12346310c3d4d698574a6e4e85c79d022a5bae3c/Cargo.toml)
   pins the JanKaul fork at `297fd36` with DataFusion 56, Arrow/Parquet 60,
   SQLx 0.9 and fixes for UTF-8 strings and hour-boundary pruning.
 - [Apache v0.11.0](https://github.com/apache/iceberg-rust/blob/v0.11.0/Cargo.toml)
@@ -21,7 +21,7 @@ as unplanned did not deliver the transaction. Until then, defer a migration spik
 
 ## Blockers in issue order
 
-1. **Compaction remains blocked.** [SignalDB's compactor](https://github.com/cedricziel/signaldb/blob/e9f1979a/src/compactor/src/commit.rs)
+1. **Compaction remains blocked.** [SignalDB's compactor](https://github.com/cedricziel/signaldb/blob/12346310/src/compactor/src/commit.rs)
    needs atomic replacement of either selected files or the whole table, with
    conflict detection if the snapshot moves. [Copy-on-write](https://github.com/apache/iceberg-rust/blob/8b860060/crates/iceberg/src/cow_rewrite/mod.rs)
    returns file sets without committing them. [Manifest merging](https://github.com/apache/iceberg-rust/pull/3564)
@@ -31,7 +31,7 @@ as unplanned did not deliver the transaction. Until then, defer a migration spik
    Verify scoped commits preserve unrelated files and whole-table commits cannot lose concurrent appends.
 2. **Bloom writes remain blocked.** The [Parquet writer](https://github.com/apache/iceberg-rust/blob/8b860060/crates/iceberg/src/writer/file_writer/parquet_writer.rs)
    ignores the enable, false-positive probability and distinct-count properties
-   [SignalDB emits](https://github.com/cedricziel/signaldb/blob/e9f1979a/src/common/src/schema/mod.rs)
+   [SignalDB emits](https://github.com/cedricziel/signaldb/blob/12346310/src/common/src/schema/mod.rs)
    for IDs and selected labels or attributes. Read pruning requires filters
    already in the file. [#3148](https://github.com/apache/iceberg-rust/pull/3148)
    closed unmerged. Track [#3147](https://github.com/apache/iceberg-rust/issues/3147)
@@ -52,7 +52,7 @@ as unplanned did not deliver the transaction. Until then, defer a migration spik
    is set. This removes files dropped from the metadata log by
    `write.metadata.previous-versions-max`. Snapshot expiry is separate.
 6. **SQLite remains blocked.** The SQL pool exposes no per-connection setup.
-   The fork sets WAL and a 30-second busy timeout. [SignalDB adds](https://github.com/cedricziel/signaldb/blob/e9f1979a/src/common/src/iceberg/mod.rs)
+   The fork sets WAL and a 30-second busy timeout. [SignalDB adds](https://github.com/cedricziel/signaldb/blob/12346310/src/common/src/iceberg/mod.rs)
    `synchronous = normal` on SQLite only. The [Apache catalog](https://github.com/apache/iceberg-rust/blob/8b860060/crates/catalog/sql/Cargo.toml)
    uses SQLx 0.8. Enabling its SQLite driver with SQLx 0.9.1 resolves
    `libsqlite3-sys` to 0.30.1 in an isolated Cargo probe. Requiring SignalDB's
@@ -62,7 +62,7 @@ as unplanned did not deliver the transaction. Until then, defer a migration spik
    [the S3 object_store implementation](https://github.com/apache/iceberg-rust/pull/3165)
    remains open. Verify shared store configuration and credentials across
    catalog, writer and scans. The provider uses Iceberg's Arrow reader, so
-   [SignalDB's footer cache rule](https://github.com/cedricziel/signaldb/blob/e9f1979a/src/common/src/parquet_metadata_cache.rs)
+   [SignalDB's footer cache rule](https://github.com/cedricziel/signaldb/blob/12346310/src/common/src/parquet_metadata_cache.rs)
    targeting DataFusion `ParquetSource` would miss these scans.
 8. **External files remain conditional.** Both `parquet_files_to_data_files`
    and `parquet_to_data_file_builder` are crate-private in the Parquet writer.
@@ -76,12 +76,21 @@ now has a writer. Preserve its 16 prefix shards, event-hour postings,
 `(trace_id, ts_hour)` order and `trace_id` blooms. The traces table still sorts
 by timestamp first. [Apache append](https://github.com/apache/iceberg-rust/blob/8b860060/crates/iceberg/src/transaction/append.rs)
 supports custom snapshot properties. A future candidate must also pass
-[the writer's replay and conflict tests](https://github.com/cedricziel/signaldb/blob/e9f1979a/src/writer/src/storage/iceberg.rs).
+[the writer's replay and conflict tests](https://github.com/cedricziel/signaldb/blob/12346310/src/writer/src/storage/iceberg.rs).
 Verify the index append token on the current lineage before publishing spans,
 commit the index UUID with the spans and WAL marker, then reload the marker.
 An index failure must block publication. A span conflict can leave duplicate
 postings on replay. Recheck complete lookup across hour boundaries and warm
 footer reuse for [#880](https://github.com/cedricziel/signaldb/issues/880).
+
+[Index maintenance](https://github.com/cedricziel/signaldb/blob/12346310/src/compactor/src/trace_index.rs)
+also depends on scoped overwrite. Backfill commits postings with the covered
+trace snapshot and earliest complete hour. Maintenance reloads that boundary
+before discarding expired postings. It deduplicates settled files across
+shards in one transaction because shards can share a manifest. Test a
+**remove-only** commit when all selected postings expire, as well as a rewrite
+that preserves fresh files in the same manifest. A gap in snapshot ancestry
+or a mismatched index UUID invalidates coverage and requires a direct scan.
 
 ## Reproduce the upstream checks
 
