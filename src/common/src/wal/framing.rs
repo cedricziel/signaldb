@@ -31,8 +31,7 @@
 //! Segments written before this format have no segment header and no record
 //! headers (`.log` = `[u64 len][bincode]`, `.data` = raw payloads). They are
 //! detected by the missing magic, read on their legacy layout, and never
-//! appended to: the WAL rotates onto a fresh v1 segment on open, and
-//! compaction rewrites survivors into v1.
+//! appended to. The WAL rotates onto a fresh v1 segment on open.
 
 use anyhow::{Result, bail};
 

@@ -268,21 +268,23 @@ to the legacy layout.
 ### Segment cleanup
 
 Both the acceptor and the writer sweep their WALs at the end of every
-processing pass, at most once per `cleanup_interval_secs` (default 300s). A
-sweep does two things per WAL:
+processing pass, at most once per `cleanup_interval_secs` (default 300s).
 
-- deletes sealed segments whose entries are **all** processed;
-- rewrites (compacts) a sealed segment once more than `compaction_threshold`
-  (default 50%) of its entries are processed, keeping the survivors and their
-  original timestamps.
+Cleanup deletes only sealed segments whose entries are **all** processed.
+It leaves the active segment and every partially processed segment intact,
+so interrupted cleanup cannot discard a pending payload. The former
+`compaction_threshold` setting has no effect.
 
-The open segment is never touched. Cleanup runs only between passes, never
-during one: compaction moves surviving entries to new offsets, so a consumer
-holding entries it listed earlier in the pass would otherwise be reading
-against a rewritten file.
+A `.deleting` file is the renamed log of a fully processed segment.
+Leave it in place. If cleanup stops before removing the associated
+`.data` and `.index` files, the next WAL open uses this marker to finish
+deletion. Files left by older versions without a marker are preserved
+because a missing log alone cannot prove that processing finished.
 
-Disk that is not reclaimed therefore means entries are not being processed, not
-that cleanup is off. Read the WAL backlog gauge first.
+One pending entry can keep an entire segment on disk. Allow space for
+these segments when sizing the WAL volume. If disk use stays high, check
+`signaldb.wal.entries_pending` by tenant, dataset, signal and role. Once
+the last pending entry clears, the next sweep can reclaim the sealed segment.
 
 ### Idle WAL eviction
 
@@ -390,8 +392,8 @@ Operationally this means:
   it: replay resyncs on the next `.log` record, and a bad `.data` record fails
   only its own read.
 - **Legacy (pre-framing) segments keep working.** A segment without the
-  format header is read on the old layout, sealed against new writes, and
-  rewritten into the framed format by compaction; the service logs a
+  format header is read on the old layout, sealed against new writes and
+  deleted once fully processed. The service logs a
   `WAL segment uses the legacy unframed format` warning per legacy segment on
   open. No operator action is needed, and nothing converts a segment in place.
   A `.log` file whose header names a version this build does not know is

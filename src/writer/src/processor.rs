@@ -509,13 +509,8 @@ impl WalProcessor {
         // Reclaim WAL disk here and NOT in `drain_pending`, so the sweep never
         // lands inside `do_action("flush")`: that RPC is bounded by
         // `FLUSH_TIMEOUT` precisely so a slow catalog cannot hang a client, and
-        // a compaction sweep over every tenant's WAL would spend that budget on
+        // a cleanup sweep over every tenant's WAL would spend that budget on
         // work the caller did not ask for. This background pass has no deadline.
-        //
-        // Cleanup runs *between* drains, never during one — compaction moves
-        // surviving entries to new offsets — and under the processor lock this
-        // pass already holds, so no other drain can be mid-pass. The manager
-        // throttles how often a sweep actually runs.
         self.wal_manager.cleanup_all_if_due().await;
         self.retire_stale_markers_if_due().await;
 

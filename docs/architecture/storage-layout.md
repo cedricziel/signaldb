@@ -925,7 +925,7 @@ pub struct WalConfig {
     pub dataset_id: String,          // Required, non-empty
     pub retention_secs: u64,         // Default: 3600 (keep processed entries 1 hour)
     pub cleanup_interval_secs: u64,  // Default: 300 (cleanup pass every 5 minutes)
-    pub compaction_threshold: f64,   // Default: 0.5 (compact segment at 50% processed)
+    pub compaction_threshold: f64,   // Retained for compatibility, ignored
 }
 ```
 
@@ -933,26 +933,25 @@ The WAL enforces non-empty `tenant_id` and `dataset_id` at construction time.
 
 ### Segment Reclamation
 
-Segments are reclaimed by a sweep over every WAL the manager holds
-(`WalManager::cleanup_all_if_due`), which per WAL deletes sealed segments whose
-entries are all processed and compacts the rest once more than
-`compaction_threshold` of their entries are processed. The open segment is
-never touched, and compaction keeps each surviving entry's original timestamp
-so the acceptor's age-gated retry is unaffected.
+At the end of the writer's background drain and the acceptor's retry pass,
+`WalManager::cleanup_all_if_due` sweeps each cached WAL. The manager uses the
+smallest `cleanup_interval_secs` among its per-signal configs.
 
-Each service calls the sweep at a **pass boundary** — the end of the writer's
-background drain, the end of the acceptor's retry pass — and the manager
-throttles it to the smallest `cleanup_interval_secs` among its per-signal
-configs. The boundary is load-bearing, not stylistic: compaction rewrites a
-sealed segment and moves surviving entries to new offsets, so a consumer that
-listed entries earlier in the pass would be reading against a rewritten file.
-For the same reason `Wal::read_entry_data` resolves each entry from the
-segment's own index rather than trusting the caller's copy, which keeps a stale
-copy from reading another entry's bytes.
+Cleanup deletes a sealed segment only once every entry has been processed.
+The active segment and partially processed segments stay intact. The old
+partial rewrite removed the original files before the replacement was durable,
+so a crash could lose pending entries. Keeping the original files preserves
+the payloads, timestamps and offsets across interruptions. The
+`compaction_threshold` field has no effect.
+
+To retire a segment, cleanup renames its `.log` to `.deleting`, removes the
+`.data` and `.index` files, then removes the marker last. On open, the WAL
+resumes interrupted deletions unless a matching `.log` also exists. In that
+case it preserves the files and logs a warning.
 
 The writer's client-facing `do_action("flush")` deliberately does **not**
 sweep: it is bounded by a flush timeout so slow storage cannot hang a caller,
-and a deployment-wide compaction pass would spend that budget on unrelated
+and a deployment-wide cleanup pass would spend that budget on unrelated
 tenants' WALs.
 
 Disk that is not being reclaimed therefore means entries are not being
@@ -1034,7 +1033,7 @@ header and no record headers (`.log` = `[u64 len][bincode]`, `.data` = raw
 payloads). They are recognised by the missing magic and handled without an
 operator step: entries are read on the legacy layout, the segment is sealed
 against new appends (the WAL rotates onto a fresh v1 segment on open, logging
-a warning naming the legacy file), and compaction rewrites survivors into v1.
+a warning naming the legacy file).
 Once fully processed a legacy segment is deleted like any other. Nothing
 converts a legacy segment in place.
 
@@ -1062,15 +1061,13 @@ stateDiagram-v2
     Active --> Active: append entries to .log and .data
     Active --> Rotated: size exceeds max_segment_size
     Rotated --> Rotated: WalProcessor marks entries processed in .index
-    Rotated --> Compacted: partially processed, above compaction threshold
     Rotated --> [*]: fully processed, segment deleted
-    Compacted --> [*]: fully processed, segment deleted
 ```
 
 1. **Write**: New entries appended to current segment's `.log` and `.data` files
 2. **Rotation**: When segment exceeds `max_segment_size` (64MB default), a new segment is created with incremented ID
 3. **Processing**: `WalProcessor` reads unprocessed entries, writes to Iceberg, marks entries in `.index`
-4. **Cleanup**: Fully-processed segments are deleted. Partially-processed segments above compaction threshold are compacted.
+4. **Cleanup**: Only fully processed sealed segments are deleted.
 
 ### Data Serialization
 

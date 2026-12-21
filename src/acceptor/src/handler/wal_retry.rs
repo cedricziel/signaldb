@@ -241,12 +241,7 @@ impl WalRetryConsumer {
             }
         }
 
-        // Reclaim WAL disk now that the pass is over and no listed entries are
-        // in flight. Cleanup compacts sealed segments, which moves surviving
-        // entries to new offsets, so it must not run *inside* a pass (#1305).
-        // This consumer is the acceptor's only WAL reader, so the end of a
-        // pass is the safe point. The manager throttles the actual sweep and
-        // logs any failures.
+        // Reclaim fully processed sealed segments between retry passes.
         self.wal_manager.cleanup_all_if_due().await;
 
         common::wal::dead_letter::reconcile_all(&self.wal_manager, "acceptor").await;
