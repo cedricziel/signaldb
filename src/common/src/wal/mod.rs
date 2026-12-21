@@ -791,18 +791,27 @@ impl WalSegment {
         processed_count as f64 / self.entries.len() as f64
     }
 
-    /// Delete segment files from disk
+    /// Rename the log first so recovery can distinguish a retired segment
+    /// from a missing log whose payload might still need manual recovery.
     pub async fn delete_files(&self) -> Result<()> {
-        if self.path.exists() {
-            tokio::fs::remove_file(&self.path).await?;
-        }
-        if self.data_path.exists() {
-            tokio::fs::remove_file(&self.data_path).await?;
-        }
-        if self.index_path.exists() {
-            tokio::fs::remove_file(&self.index_path).await?;
-        }
+        let marker = self.path.with_extension("deleting");
+        tokio::fs::rename(&self.path, &marker).await?;
+        Self::finish_deletion(&marker).await?;
         tracing::info!("Deleted segment files for segment {}", self.id);
+        Ok(())
+    }
+
+    async fn finish_deletion(marker: &Path) -> Result<()> {
+        for extension in ["data", "index", "deleting"] {
+            let path = marker.with_extension(extension);
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e).with_context(|| format!("Failed to remove {}", path.display()));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -1033,20 +1042,35 @@ impl Wal {
 
         let writer_id = Self::load_or_create_writer_id(&config.wal_dir).await?;
 
-        // Find all segment IDs
         let mut segment_ids = Vec::new();
+        let mut interrupted = Vec::new();
         let mut dir = tokio::fs::read_dir(&config.wal_dir).await?;
         while let Some(entry) = dir.next_entry().await? {
-            if let Some(name) = entry.file_name().to_str()
-                && name.starts_with("wal-")
-                && name.ends_with(".log")
-                && let Some(id_str) = name
-                    .strip_prefix("wal-")
-                    .and_then(|s| s.strip_suffix(".log"))
-                && let Ok(id) = id_str.parse::<u64>()
-            {
-                segment_ids.push(id);
+            let path = entry.path();
+            let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix("wal-"))
+                .and_then(|s| s.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            match path.extension().and_then(|s| s.to_str()) {
+                Some("log") => segment_ids.push(id),
+                Some("deleting")
+                    if path == config.wal_dir.join(format!("wal-{id:010}.deleting")) =>
+                {
+                    interrupted.push(path);
+                }
+                _ => {}
             }
+        }
+        for marker in interrupted {
+            if tokio::fs::try_exists(marker.with_extension("log")).await? {
+                tracing::warn!(path = %marker.display(), "Preserving WAL files with both a log and a deletion marker");
+                continue;
+            }
+            WalSegment::finish_deletion(&marker).await?;
         }
 
         // Sort segment IDs
@@ -3729,8 +3753,8 @@ mod tests {
 
     #[tokio::test]
     async fn interrupted_segment_removal_preserves_pending_neighbors() {
-        // Model a stop before or after each unlink in delete_files.
-        for removed in 0..=3 {
+        // Stop before the rename and after each step of deletion.
+        for step in 0..=4 {
             let dir = TempDir::new().unwrap();
             let config = rotating_config(dir.path());
             let wal = Wal::new(config.clone()).await.unwrap();
@@ -3744,12 +3768,19 @@ mod tests {
             assert_eq!(wal.segment_count().await, 3);
             drop(wal);
             let (log, data, index) = WalSegment::segment_paths(dir.path(), 1);
-            for path in [log, data, index].into_iter().take(removed) {
-                std::fs::remove_file(path).unwrap();
+            let marker = log.with_extension("deleting");
+            if step > 0 {
+                std::fs::rename(&log, &marker).unwrap();
+                for path in [&data, &index, &marker].into_iter().take(step - 1) {
+                    std::fs::remove_file(path).unwrap();
+                }
             }
 
             let reopened = Wal::new(config).await.unwrap();
             reopened.cleanup().await.unwrap();
+            for path in [log, data, index, marker] {
+                assert!(!path.exists(), "step {step} left {}", path.display());
+            }
             let survivors = reopened.get_unprocessed_entries().await.unwrap();
             assert_eq!(survivors.len(), 2);
             for (i, (id, byte)) in [(first, 1), (last, 3)].into_iter().enumerate() {
@@ -3762,6 +3793,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn recovery_preserves_unmarked_files_and_live_logs() {
+        let dir = TempDir::new().unwrap();
+        let config = rotating_config(dir.path());
+        let wal = Wal::new(config.clone()).await.unwrap();
+        let id = wal
+            .append(WalOperation::WriteLogs, Bytes::from_static(b"live"), None)
+            .await
+            .unwrap();
+        drop(wal);
+        let (log, _, _) = WalSegment::segment_paths(dir.path(), 0);
+        std::fs::write(log.with_extension("deleting"), []).unwrap();
+        let (_, orphan, _) = WalSegment::segment_paths(dir.path(), 42);
+        std::fs::write(&orphan, b"unknown").unwrap();
+        let reopened = Wal::new(config).await.unwrap();
+        let entry = reopened
+            .get_unprocessed_entries()
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(entry.id, id);
+        assert_eq!(
+            reopened.read_entry_data(&entry).await.unwrap(),
+            &b"live"[..]
+        );
+        assert_eq!(std::fs::read(orphan).unwrap(), b"unknown");
     }
 
     #[tokio::test]

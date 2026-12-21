@@ -944,6 +944,11 @@ so a crash could lose pending entries. Keeping the original files preserves
 the payloads, timestamps and offsets across interruptions. The
 `compaction_threshold` field has no effect.
 
+To retire a segment, cleanup renames its `.log` to `.deleting`, removes the
+`.data` and `.index` files, then removes the marker last. On open, the WAL
+resumes interrupted deletions unless a matching `.log` also exists. In that
+case it preserves the files and logs a warning.
+
 The writer's client-facing `do_action("flush")` deliberately does **not**
 sweep: it is bounded by a flush timeout so slow storage cannot hang a caller,
 and a deployment-wide cleanup pass would spend that budget on unrelated

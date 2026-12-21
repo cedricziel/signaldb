@@ -275,6 +275,12 @@ It leaves the active segment and every partially processed segment intact,
 so interrupted cleanup cannot discard a pending payload. The former
 `compaction_threshold` setting has no effect.
 
+A `.deleting` file is the renamed log of a fully processed segment.
+Leave it in place. If cleanup stops before removing the associated
+`.data` and `.index` files, the next WAL open uses this marker to finish
+deletion. Files left by older versions without a marker are preserved
+because a missing log alone cannot prove that processing finished.
+
 One pending entry can keep an entire segment on disk. Allow space for
 these segments when sizing the WAL volume. If disk use stays high, check
 `signaldb.wal.entries_pending` by tenant, dataset, signal and role. Once
