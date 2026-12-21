@@ -73,6 +73,24 @@ describe("ExploreView Live toggle", () => {
     },
   );
 
+  it.each([
+    { signal: "traces", trace: "abc" },
+    { signal: "profiles", profileCompare: true },
+    { signal: "profiles", profileId: "abc" },
+  ] as const)("disables Live on a static detail or comparison %o", (state) => {
+    renderView({ ...state, live: true });
+    const button = screen.getByRole("button", { name: "Live" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("aria-pressed", "false");
+    expect(receivedStates[state.signal]!.live).toBe(false);
+  });
+
+  it("allows Live on single-range profiles", () => {
+    renderView({ signal: "profiles", live: true });
+    expect(screen.getByRole("button", { name: "Live" })).toBeEnabled();
+    expect(receivedStates.profiles!.live).toBe(true);
+  });
+
   it("disables Live for an absolute time range with a range-specific title", () => {
     renderView({
       signal: "traces",
