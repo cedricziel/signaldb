@@ -39,6 +39,12 @@ therefore surface as increased ingest latency followed by rejected writes.
 Check free space and filesystem errors on the affected WAL volume. A batch
 that has only reached memory can still be lost on restart.
 
+For writer deliveries with an `ingest_id`, a failed sync keeps the id
+reserved and the entry hidden from the Iceberg drain. A retry attempts
+the sync again and can only succeed once the original delivery is durable.
+After restart, duplicate detection depends on the entries still present on
+that writer's volume and the configured deduplication window.
+
 ### Service WAL Usage
 
 Each service keeps its WAL in a per-service subdirectory of the configured base directory (`[wal].wal_dir`, default `.data/wal`):

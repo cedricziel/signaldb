@@ -104,6 +104,13 @@ impl IngestDedup {
         }
     }
 
+    /// Look up a durable delivery without recording a still-buffered one.
+    pub(crate) fn contains(&self, id: Uuid) -> bool {
+        let mut inner = self.lock();
+        Self::evict_expired(&mut inner, self.clock.now(), self.window);
+        inner.map.contains_key(&id)
+    }
+
     /// Records `id` as seen now, unless it is already within the window --
     /// in which case this is a no-op and the id remains a duplicate.
     ///

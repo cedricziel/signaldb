@@ -1005,6 +1005,12 @@ Each WAL segment consists of three files:
 | `.data`  | Framed records                  | `[SDBR magic][u32 len][u32 crc32][Arrow IPC stream]` per entry; entries address the record header by offset |
 | `.index` | Binary                          | 8-byte count + 16-byte UUIDs of processed entries                                                           |
 
+For a Flight `DoPut` with an `ingest_id`, the writer combines the Arrow
+batches into one record batch and stores the id in the WAL entry metadata.
+Recovery sees the complete delivery or discards an incomplete frame. A
+prefix of the delivery cannot suppress a retry of the remaining batches.
+Without an id the writer keeps one entry per batch.
+
 #### Processed-entry checkpoints
 
 Each affected segment publishes one checkpoint per batch. A blocking task

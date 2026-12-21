@@ -1758,6 +1758,7 @@ pub(crate) fn link_batch_origins(span: &tracing::Span, trace_contexts: &[EntryTr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::scan_table_rows;
     use common::wal::{Wal, WalConfig, WalOperation};
     use datafusion::arrow::array::StringArray;
     use tempfile::tempdir;
@@ -3692,34 +3693,6 @@ mod tests {
             ],
         )
         .unwrap()
-    }
-
-    /// Reads every committed row for `tenant_id`/`dataset_id`/`table_name`
-    /// back as decoded Arrow batches, mirroring
-    /// `storage::iceberg::tests::scan_batches` -- duplicated here since that
-    /// one is private to its own module, and this is the only place in the
-    /// writer's own tests that needs to read a table back rather than just
-    /// drive a commit.
-    async fn scan_table_rows(
-        catalog_manager: &CatalogManager,
-        tenant_id: &str,
-        dataset_id: &str,
-        table_name: &str,
-    ) -> Vec<RecordBatch> {
-        use futures::StreamExt;
-        let table = catalog_manager
-            .ensure_table(tenant_id, dataset_id, table_name)
-            .await
-            .unwrap();
-        let manifests = table.manifests(None, None).await.unwrap();
-        let datafiles = table
-            .datafiles(&manifests, None, (None, None))
-            .await
-            .unwrap();
-        let entries: Vec<_> = datafiles.map(|r| r.unwrap().1).collect().await;
-        let stream =
-            iceberg_rust::arrow::read::read(entries.into_iter(), table.object_store()).await;
-        stream.map(|r| r.unwrap()).collect().await
     }
 
     /// A metrics WAL entry whose wire batch carries one exemplar must land
