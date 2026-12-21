@@ -215,10 +215,14 @@ pub struct ScanReport {
     pub files_pruned: usize,
     /// Reached files that were actually read.
     pub files_read: usize,
-    /// Row groups read after statistics pruning.
-    pub row_groups_read: usize,
-    /// Row groups skipped by statistics or by the limit.
-    pub row_groups_pruned: usize,
+    /// Row groups surviving statistics, before bloom filters.
+    pub matched_statistics: usize,
+    /// Row groups excluded by min/max statistics.
+    pub pruned_by_statistics: usize,
+    /// Additional row groups excluded by bloom filters.
+    pub pruned_by_bloom: usize,
+    /// Row groups skipped once the limit was satisfied.
+    pub pruned_by_limit: usize,
     /// Bytes read from Parquet files.
     pub bytes_scanned: usize,
     /// Whether the physical plan still sorts. `false` means the scan's
@@ -230,13 +234,15 @@ impl std::fmt::Display for ScanReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "rows={} files reached={} pruned={} read={} row_groups read={} pruned={} bytes_scanned={} sort={}",
+            "rows={} files reached={} pruned={} read={} row_groups matched_statistics={} pruned_statistics={} pruned_bloom={} pruned_limit={} bytes_scanned={} sort={}",
             self.rows,
             self.files_reached,
             self.files_pruned,
             self.files_read,
-            self.row_groups_read,
-            self.row_groups_pruned,
+            self.matched_statistics,
+            self.pruned_by_statistics,
+            self.pruned_by_bloom,
+            self.pruned_by_limit,
             self.bytes_scanned,
             if self.sorts { "kept" } else { "elided" }
         )
@@ -286,10 +292,11 @@ fn gather_scan_metrics(
         let (pruned, read) = pruning(&totals, "files_ranges_pruned_statistics");
         report.files_pruned += pruned;
         report.files_read += read;
-        let (pruned, read) = pruning(&totals, "row_groups_pruned_statistics");
-        report.row_groups_pruned += pruned;
-        report.row_groups_read += read;
-        report.row_groups_pruned += pruning(&totals, "limit_pruned_row_groups").0;
+        let (pruned, matched) = pruning(&totals, "row_groups_pruned_statistics");
+        report.pruned_by_statistics += pruned;
+        report.matched_statistics += matched;
+        report.pruned_by_bloom += pruning(&totals, "row_groups_pruned_bloom_filter").0;
+        report.pruned_by_limit += pruning(&totals, "limit_pruned_row_groups").0;
     }
     for child in plan.children() {
         gather_scan_metrics(child, report, files);

@@ -14,8 +14,8 @@
 - [x] 1.2 Ingest bench: sustained trace ingest with and without an index
       append per commit cycle (a prototype behind a test-only flag). Record
       the regression against the 10% bar from design.md D3. The
-      `trace_index_ingest` prototype measured a 26.6% loss locally in a
-      debug build with a materialized prefix. See
+      `trace_index_ingest` prototype measured a median 37.35% throughput
+      loss across three optimized runs with a materialized prefix. See
       `docs/contributing/benchmarking.md` for limitations and the optimized
       rerun command. This does not clear the default-on gate.
 

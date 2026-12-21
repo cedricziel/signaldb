@@ -26,13 +26,18 @@ pub(super) fn bench_cold(c: &mut Criterion) {
                 report.files_reached,
                 if indexed { 4 } else { HOURS as usize }
             );
-            // With random IDs, timestamp order leaves every group's range
-            // straddling TARGET. ID order leaves at most one per file.
+            // Statistics run first. Bloom filters can still reject groups
+            // whose min/max range straddles the target in either layout.
             if order == "trace_id" {
-                assert!(report.row_groups_pruned >= 3 * report.files_reached);
+                assert!(report.pruned_by_statistics >= 3 * report.files_reached);
             } else {
-                assert_eq!(report.row_groups_pruned, 0);
+                assert_eq!(report.pruned_by_statistics, 0);
+                assert!(report.pruned_by_bloom > 0);
             }
+            assert_eq!(
+                report.pruned_by_statistics + report.matched_statistics,
+                4 * report.files_reached
+            );
             eprintln!("{name}: {report}");
             group.bench_function(name, |b| {
                 b.to_async(&rt).iter(|| async {

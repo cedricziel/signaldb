@@ -175,15 +175,20 @@ timestamps, including the hour found only in the append file.
 
 On DataFusion 56 the deterministic fixture produced these span scan counts.
 
-| Physical order | Lookup | Files reached | Row groups skipped by statistics |
-| --- | --- | ---: | ---: |
-| Timestamp first | Full | 720 | 0 of 2,880 |
-| Trace ID first | Full | 720 | 2,177 of 2,880 |
-| Timestamp first | Indexed | 4 | 0 of 16 |
-| Trace ID first | Indexed | 4 | 12 of 16 |
+| Physical order | Lookup | Files reached | Groups skipped by statistics | Additional groups skipped by bloom filters | Groups left after both |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Timestamp first | Full | 720 | 0 | 2,799 | 81 of 2,880 |
+| Trace ID first | Full | 720 | 2,177 | 681 | 22 of 2,880 |
+| Timestamp first | Indexed | 4 | 0 | 12 | 4 of 16 |
+| Trace ID first | Indexed | 4 | 12 | 1 | 3 of 16 |
 
-Sorting improves pruning inside files. Only the index reduces the number
-of files reached in this fixture. The prototype uses Hive directories
+Statistics run before bloom filters. In the full scan, sorting by ID lets
+statistics reject 2,177 groups early. Bloom filters already reject most
+nonmatching groups in timestamp order, so the net difference after both
+filters is 59 groups. With the index it is just one group. Only the index
+reduces the number of span files reached in this fixture.
+
+The prototype uses Hive directories
 to model partition pruning. It leaves the Iceberg sort order and the
 recent-first benchmark unchanged. It measures neither Iceberg commit cost
 nor the ingest threshold for enabling an index by default.
@@ -214,11 +219,18 @@ Compare the central Criterion throughput estimates in spans per second.
 The proposed 10% limit requires `index_first / spans_only >= 0.90`.
 For elapsed time per commit cycle, divide each iteration time by ten.
 
-A local unoptimized run on a shared builder (ten samples per arm) measured
-13,285 spans/s for spans alone and 9,753 spans/s with the index. Mean time
-per cycle rose from 77 ms to 105 ms. The **26.6% throughput loss** exceeded
-the proposed limit in this run. Repeat with the optimized command above on
-representative storage before deciding whether to enable the index by default.
+Three optimized runs on a shared x86-64 builder measured a median paired
+throughput loss of **37.35%**, above the proposed limit. Each run used ten
+samples per arm, spans alone first, with three seconds of warm-up and a
+ten-second measurement target. The bench profile used optimization level 2,
+16 codegen units and LTO disabled to fit the builder. Repeat on representative
+storage before deciding whether to enable the index by default.
+
+| Run | Spans alone (spans/s) | Index first (spans/s) | Throughput loss |
+| --- | ---: | ---: | ---: |
+| 1 | 222,346 | 139,289 | 37.35% |
+| 2 | 222,286 | 139,013 | 37.46% |
+| 3 | 223,345 | 141,674 | 36.57% |
 
 ## Declared sort orders: what the benchmark shows
 
