@@ -16,7 +16,11 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use futures::StreamExt;
-use rmcp::{ClientHandler, RoleClient, ServiceExt, model::ClientConfig, service::RunningService};
+use rmcp::{
+    ClientHandler, ClientLifecycleMode, ClientServiceExt, RoleClient, ServiceExt,
+    model::{ClientConfig, ProtocolVersion},
+    service::RunningService,
+};
 use std::time::Duration;
 
 #[derive(Clone)]
@@ -33,6 +37,20 @@ impl ClientHandler for TestClient {
 ///
 /// [`McpServer`]: mcp_server::server::McpServer
 pub async fn connect() -> RunningService<RoleClient, TestClient> {
+    connect_with_lifecycle(ClientLifecycleMode::Initialize).await
+}
+
+/// Use discovery to negotiate the first protocol version that requires cache hints.
+pub async fn connect_discover() -> RunningService<RoleClient, TestClient> {
+    connect_with_lifecycle(ClientLifecycleMode::Discover {
+        preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+    })
+    .await
+}
+
+async fn connect_with_lifecycle(
+    mode: ClientLifecycleMode,
+) -> RunningService<RoleClient, TestClient> {
     let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         let server = mcp_server::server::McpServer::new(
@@ -44,7 +62,7 @@ pub async fn connect() -> RunningService<RoleClient, TestClient> {
         }
     });
     TestClient
-        .serve(client_transport)
+        .serve_with_lifecycle(client_transport, mode)
         .await
         .expect("client connects to the in-memory server")
 }
