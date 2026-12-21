@@ -803,12 +803,15 @@ impl Catalog {
                 let create_ingesters = r#"
                 CREATE TABLE IF NOT EXISTS ingesters (
                     id TEXT PRIMARY KEY,
+                    routing_id TEXT,
                     address TEXT NOT NULL,
                     last_seen TEXT NOT NULL,
                     service_type TEXT NOT NULL DEFAULT 'Writer',
                     capabilities TEXT NOT NULL DEFAULT 'TraceIngestion,Storage'
                 )"#;
                 query(create_ingesters).execute(pool).await?;
+                ensure_sqlite_text_column(pool, "ingesters", "routing_id").await?;
+                query("CREATE UNIQUE INDEX IF NOT EXISTS ingesters_routing_id ON ingesters(routing_id)").execute(pool).await?;
 
                 let create_shards = r#"
                 CREATE TABLE IF NOT EXISTS shards (
@@ -1399,12 +1402,17 @@ impl Catalog {
                 let create_ingesters = r#"
                 CREATE TABLE IF NOT EXISTS ingesters (
                     id UUID PRIMARY KEY,
+                    routing_id UUID,
                     address TEXT NOT NULL,
                     last_seen TIMESTAMPTZ NOT NULL,
                     service_type TEXT NOT NULL DEFAULT 'Writer',
                     capabilities TEXT NOT NULL DEFAULT 'TraceIngestion,Storage'
                 )"#;
                 query(create_ingesters).execute(pool).await?;
+                query("ALTER TABLE ingesters ADD COLUMN IF NOT EXISTS routing_id UUID")
+                    .execute(pool)
+                    .await?;
+                query("CREATE UNIQUE INDEX IF NOT EXISTS ingesters_routing_id ON ingesters(routing_id)").execute(pool).await?;
 
                 let create_shards = r#"
                 CREATE TABLE IF NOT EXISTS shards (
@@ -2055,6 +2063,66 @@ impl Catalog {
         Ok(())
     }
 
+    /// Replace the previous registration for this volume in one statement.
+    /// After a crash the old row can still be healthy according to the TTL.
+    pub(crate) async fn register_writer(
+        &self,
+        id: Uuid,
+        routing_id: Uuid,
+        address: &str,
+        capabilities: &[ServiceCapability],
+    ) -> Result<(), sqlx::Error> {
+        self.register_writer_inner(id, routing_id, address, capabilities)
+            .instrument(self.db_span("INSERT"))
+            .await
+    }
+
+    async fn register_writer_inner(
+        &self,
+        id: Uuid,
+        routing_id: Uuid,
+        address: &str,
+        capabilities: &[ServiceCapability],
+    ) -> Result<(), sqlx::Error> {
+        let capabilities = capabilities
+            .iter()
+            .map(ServiceCapability::catalog_name)
+            .collect::<Vec<_>>()
+            .join(",");
+        match self {
+            Catalog::Sqlite(pool) => {
+                let stmt = "INSERT INTO ingesters (id, routing_id, address, last_seen, service_type, capabilities)
+                    VALUES (?, ?, ?, ?, 'Writer', ?)
+                    ON CONFLICT (routing_id) DO UPDATE SET id = excluded.id, address = excluded.address,
+                    last_seen = excluded.last_seen, capabilities = excluded.capabilities";
+                Self::record_query_text(stmt);
+                query(stmt)
+                    .bind(id.to_string())
+                    .bind(routing_id.to_string())
+                    .bind(address)
+                    .bind(Utc::now().to_rfc3339())
+                    .bind(capabilities)
+                    .execute(pool)
+                    .await?;
+            }
+            Catalog::Postgres(pool) => {
+                let stmt = "INSERT INTO ingesters (id, routing_id, address, last_seen, service_type, capabilities)
+                    VALUES ($1, $2, $3, NOW(), 'Writer', $4)
+                    ON CONFLICT (routing_id) DO UPDATE SET id = excluded.id, address = excluded.address,
+                    last_seen = excluded.last_seen, capabilities = excluded.capabilities";
+                Self::record_query_text(stmt);
+                query(stmt)
+                    .bind(id)
+                    .bind(routing_id)
+                    .bind(address)
+                    .bind(capabilities)
+                    .execute(pool)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Update heartbeat timestamp for an ingester.
     #[tracing::instrument(level = "debug", skip_all, fields(service_id = %id))]
     pub async fn heartbeat(&self, id: Uuid) -> Result<(), sqlx::Error> {
@@ -2110,12 +2178,12 @@ impl Catalog {
 
     async fn list_ingesters_inner(&self) -> Result<Vec<Ingester>, sqlx::Error> {
         Self::record_query_text(
-            "SELECT id, address, last_seen, service_type, capabilities FROM ingesters",
+            "SELECT id, routing_id, address, last_seen, service_type, capabilities FROM ingesters",
         );
         match self {
             Catalog::Sqlite(pool) => {
                 let rows = query(
-                    "SELECT id, address, last_seen, service_type, capabilities FROM ingesters",
+                    "SELECT id, routing_id, address, last_seen, service_type, capabilities FROM ingesters",
                 )
                 .fetch_all(pool)
                 .await?;
@@ -2137,6 +2205,11 @@ impl Catalog {
 
                     let ing = Ingester {
                         id,
+                        routing_id: row
+                            .try_get::<Option<String>, _>("routing_id")?
+                            .map(|id| Uuid::parse_str(&id))
+                            .transpose()
+                            .map_err(|e| sqlx::Error::Decode(Box::new(e)))?,
                         address: row.get("address"),
                         last_seen,
                         service_type,
@@ -2148,7 +2221,7 @@ impl Catalog {
             }
             Catalog::Postgres(pool) => {
                 let rows = query(
-                    "SELECT id, address, last_seen, service_type, capabilities FROM ingesters",
+                    "SELECT id, routing_id, address, last_seen, service_type, capabilities FROM ingesters",
                 )
                 .fetch_all(pool)
                 .await?;
@@ -2162,6 +2235,7 @@ impl Catalog {
 
                     let ing = Ingester {
                         id: row.get("id"),
+                        routing_id: row.try_get("routing_id")?,
                         address: row.get("address"),
                         last_seen: row.get("last_seen"),
                         service_type,
@@ -2548,6 +2622,8 @@ impl Catalog {
 /// Metadata for an ingester node.
 #[derive(Debug, Clone)]
 pub struct Ingester {
+    /// Stable writer volume identity. Older registrations have only an instance id.
+    pub routing_id: Option<Uuid>,
     pub id: Uuid,
     pub address: String,
     pub last_seen: DateTime<Utc>,

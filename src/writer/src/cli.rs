@@ -93,11 +93,16 @@ pub async fn run(common: &CommonArgs, args: Args) -> anyhow::Result<()> {
         .context("Invalid bind address")?;
     let flight_addr = std::net::SocketAddr::new(bind_ip, args.flight_port);
 
-    // Initialize service bootstrap for catalog-based discovery
-    let service_bootstrap =
-        ServiceBootstrap::from_bind_addr(config.clone(), ServiceType::Writer, flight_addr)
-            .await
-            .context("Failed to initialize service bootstrap")?;
+    // Initialize WAL for durability. The --wal-dir / WRITER_WAL_DIR override
+    // wins, otherwise [wal].wal_dir from the configuration with the service
+    // suffix appended.
+    let wal_dir = config
+        .wal
+        .wal_dir_for_service("writer", args.wal_dir.clone());
+    let identity = common::service_bootstrap::WriterIdentity::open(&wal_dir)?;
+    let service_bootstrap = ServiceBootstrap::writer(config.clone(), flight_addr, identity)
+        .await
+        .context("Failed to initialize service bootstrap")?;
 
     // Clone the SQL catalog out before the bootstrap is moved into the
     // transport: the table reconciler needs it as a tenant source, otherwise
@@ -134,12 +139,6 @@ pub async fn run(common: &CommonArgs, args: Args) -> anyhow::Result<()> {
             .with_tenant_source(sql_catalog.clone()),
     );
 
-    // Initialize WAL for durability. The --wal-dir / WRITER_WAL_DIR override
-    // wins, otherwise [wal].wal_dir from the configuration with the service
-    // suffix appended.
-    let wal_dir = config
-        .wal
-        .wal_dir_for_service("writer", args.wal_dir.clone());
     tracing::info!(wal_dir = %wal_dir.display(), "Initializing writer WAL");
     let wal_config = WalConfig {
         wal_dir,

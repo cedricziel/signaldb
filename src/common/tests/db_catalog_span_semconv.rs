@@ -45,6 +45,8 @@ async fn catalog_ops_emit_db_client_spans() {
     // literals — this is the exact query `list_ingesters` runs.
     assert_eq!(
         attr("db.query.text").as_deref(),
-        Some("SELECT id, address, last_seen, service_type, capabilities FROM ingesters")
+        Some(
+            "SELECT id, routing_id, address, last_seen, service_type, capabilities FROM ingesters"
+        )
     );
 }

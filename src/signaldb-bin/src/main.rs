@@ -246,6 +246,7 @@ async fn main() -> Result<()> {
         "writer",
         std::env::var("WRITER_WAL_DIR").ok().map(Into::into),
     );
+    let writer_identity = common::service_bootstrap::WriterIdentity::open(&writer_wal_dir)?;
     let writer_wal_config = WalConfig {
         wal_dir: writer_wal_dir,
         ..Default::default()
@@ -297,7 +298,7 @@ async fn main() -> Result<()> {
     // This registers the Writer with Storage capability so the Acceptor can discover it
     let writer_flight_addr = SocketAddr::from(([0, 0, 0, 0], 50051));
     let writer_bootstrap = router_bootstrap
-        .register_peer(ServiceType::Writer, writer_flight_addr)
+        .register_writer_peer(writer_flight_addr, writer_identity)
         .await
         .context("Failed to initialize writer service bootstrap")?;
     tracing::info!(
@@ -744,8 +745,12 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let writer_root = tempfile::tempdir().unwrap();
         let writer = router
-            .register_peer(ServiceType::Writer, addr(50051))
+            .register_writer_peer(
+                addr(50051),
+                common::service_bootstrap::WriterIdentity::open(writer_root.path()).unwrap(),
+            )
             .await
             .unwrap();
         let querier = router

@@ -34,7 +34,7 @@ sources:
 **Implementation**:
 
 - PostgreSQL or SQLite database stores service instances
-- Services register on startup via `ServiceBootstrap::new()`, which registers the row and internally spawns the heartbeat task
+- `ServiceBootstrap` registers each service and starts its heartbeat. A writer publishes its WAL root's `routing_id` alongside a fresh registration UUID. The unique index on `routing_id` lets a replacement update the old registration and address atomically, even before the previous heartbeat expires. A late shutdown by the old instance only targets its own UUID.
 - Periodic heartbeats maintain liveness via `last_seen` timestamp updates
 - Other services query the catalog for active service endpoints, filtering out rows whose `last_seen` is older than the discovery TTL
 - Graceful shutdown deletes the row (`deregister_ingester`); crashed services never deregister, so a background reaper (`reap_stale_ingesters`, issue #555) deletes rows whose heartbeat is 2x TTL stale
@@ -46,6 +46,7 @@ sources:
 ```sql
 CREATE TABLE ingesters (
     id UUID PRIMARY KEY,
+    routing_id UUID UNIQUE,             -- NULL for legacy registrations and non-writers
     address TEXT NOT NULL,
     last_seen TIMESTAMP WITH TIME ZONE NOT NULL,
     service_type TEXT NOT NULL,
@@ -225,7 +226,7 @@ poll_interval = "60s"
 ttl = "300s"
 ```
 
-There is no `[service]` config section. Services pass their bind address to `ServiceBootstrap::from_bind_addr()`, which registers the `<SERVICE>_ADVERTISE_ADDR` override when set (`ServiceType::advertise_env_var`), else the bind address; see [Advertised addresses](../operations/binaries.md#advertised-addresses). `ServiceBootstrap::new()` takes the registered address verbatim. The service id is a generated UUID.
+There is no `[service]` config section. Standalone writers use `ServiceBootstrap::writer()` and other standalone services use `ServiceBootstrap::from_bind_addr()`. Both register the `<SERVICE>_ADVERTISE_ADDR` override when set (`ServiceType::advertise_env_var`), else the bind address; see [Advertised addresses](../operations/binaries.md#advertised-addresses). `ServiceBootstrap::new()` takes the registered address verbatim. The service id is a generated UUID.
 
 ## Integration Patterns
 
