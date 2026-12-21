@@ -18,14 +18,22 @@ pub static CONFIG: OnceCell<Configuration> = OnceCell::new();
 
 /// Redact credentials in a DSN for safe logging:
 /// `scheme://user:pass@host/db` becomes `scheme://***@host/db`.
-/// DSNs without a userinfo component (e.g. sqlite paths) pass through.
+/// Drop the entire query and fragment, since driver-specific parameters
+/// can contain credentials even when there is no userinfo.
 pub fn redact_dsn(dsn: &str) -> String {
-    if let Some((scheme, rest)) = dsn.split_once("://")
-        && let Some((_credentials, tail)) = rest.split_once('@')
-    {
+    let (base, options) = dsn.split_once(['?', '#']).unwrap_or((dsn, ""));
+    let Some((scheme, rest)) = base.split_once("://") else {
+        return base.to_string();
+    };
+    // An unescaped delimiter in a password and an @ in a query value
+    // are ambiguous. Either side could contain part of the credential.
+    if options.contains('@') {
+        return format!("{scheme}://***");
+    }
+    if let Some((_, tail)) = rest.rsplit_once('@') {
         return format!("{scheme}://***@{tail}");
     }
-    dsn.to_string()
+    base.to_string()
 }
 
 pub use crate::retention::RetentionConfig;
@@ -4842,6 +4850,29 @@ mod tests {
             "sqlite://.data/signaldb.db"
         );
         assert_eq!(redact_dsn("sqlite::memory:"), "sqlite::memory:");
+        assert_eq!(
+            redact_dsn("postgres://user:p@ss@db/app?password=secret#fragment"),
+            "postgres://***@db/app"
+        );
+        assert_eq!(
+            redact_dsn("sqlite:file:test.db?key=secret"),
+            "sqlite:file:test.db"
+        );
+        assert_eq!(redact_dsn("postgres://db/app#secret"), "postgres://db/app");
+    }
+
+    #[test]
+    fn redact_dsn_hides_both_sides_of_ambiguous_credentials() {
+        for dsn in [
+            "postgres://user:pa?ss@db/app",
+            "postgres://user:pa#ss@db/app",
+            "postgres://user:p@a?ss@db/app",
+            "postgres://db/app?token=secret@example.org",
+            "postgres://db?token=secret@tail",
+            "postgres://user:pass@db/app#secret@tail",
+        ] {
+            assert_eq!(redact_dsn(dsn), "postgres://***");
+        }
     }
 
     #[test]
