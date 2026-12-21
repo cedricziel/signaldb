@@ -3,6 +3,7 @@ audience: user
 type: how-to
 status: living
 sources:
+  - src/router/src/endpoints/oauth.rs
   - src/ui/**
   - src/router/src/ui.rs
   - src/router/src/endpoints/sourcemaps.rs
@@ -41,6 +42,8 @@ attribute keys/values are `describe: fields`/`values`. Any `describe:
 values` answer that isn't a free, exact, declared set (a statistics sketch
 or a sampled scan) is marked "partial list" in the picker. It also hosts the OAuth
 connector **consent screen** at `/oauth/consent` (see [MCP](mcp.md)).
+The consent screen uses your active browser session. If the session expires
+before you approve access, sign in again and restart the connector flow.
 
 Expand a log field or type a key in **+ filter** or the trace **Group by
 attribute** box to see its type and origin. Where statistics exist, coverage

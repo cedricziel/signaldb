@@ -3,6 +3,7 @@ audience: user
 type: how-to
 status: living
 sources:
+  - src/router/src/endpoints/flight_decode.rs
   - src/acceptor/src/handler/otlp_profiles_handler.rs
   - src/router/src/endpoints/pyroscope.rs
   - src/common/src/flight/conversion/conversion_profiles.rs

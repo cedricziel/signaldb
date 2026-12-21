@@ -119,7 +119,9 @@ tempo_api::v2::TagSearchResponse)]` etc. to keep their own component
   bare handler names collide.
 - `src/router/src/openapi.rs` assembles everything into the `ApiDoc`
   (`#[derive(OpenApi)]`) — info, `servers`, the `bearerAuth` security scheme,
-  tags, the path list, and the component schemas.
+  tags, the path list, and the component schemas. The
+  `openapi_tag_names_are_unique` test checks the assembled tag list.
+  Schema introspection and registry operations share one `schema` tag.
 
 The router serves this document live at `/api/v1/openapi.json`
 (`openapi_document()`), so the served spec is always exactly the code.

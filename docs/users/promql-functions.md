@@ -3,6 +3,7 @@ audience: user
 type: reference
 status: living
 sources:
+  - src/router/src/endpoints/query_shared.rs
   - src/ql-ir/src/promql_lower.rs
   - src/router/src/endpoints/promql.rs
 ---

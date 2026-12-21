@@ -3,6 +3,7 @@ audience: contributor
 type: explanation
 status: living
 sources:
+  - src/router/src/endpoints/flight_decode.rs
   - Cargo.toml
   - src/signaldb-bin/src/main.rs
   - src/common/src/service_bootstrap.rs

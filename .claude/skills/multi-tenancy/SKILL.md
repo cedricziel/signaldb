@@ -44,6 +44,9 @@ and a tenant's `api-keys`/`datasets`/`memberships`).
 
 Related homes:
 
+- For tenant selection, see `tenant_roles` in `src/router/src/endpoints/session.rs`.
+  Login and whoami use effective memberships. OAuth consent lists the
+  individual grants and validates the selected tenants again on approval.
 - `docs/operations/oidc-sso.md` — SSO login, JIT provisioning, source-keyed
   memberships (`granted_by`), rollback; `docs/operations/github-app.md` —
   GitHub App linking, `attach` (instance-admin only), source context.

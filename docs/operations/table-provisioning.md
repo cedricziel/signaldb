@@ -79,6 +79,10 @@ A converged deployment issues no catalog calls per pass either way (see
 [Steady-state cost](#steady-state-cost)), so the interval mostly bounds how
 long a _newly created_ dataset waits.
 
+If tenant creation returns HTTP 400 with `error` set to `validation_error`,
+check the response's `message` for the rejected field. Correct the request
+before waiting for the reconciler. It can only provision registered tenants.
+
 ## What a pass does
 
 1. Enumerate the tenant registry — config-defined tenants **and** tenants

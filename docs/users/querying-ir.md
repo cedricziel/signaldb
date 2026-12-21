@@ -3,6 +3,7 @@ audience: user
 type: reference
 status: living
 sources:
+  - src/router/src/endpoints/flight_decode.rs
   - src/signaldb-sdk/src/trace_view.rs
   - src/router/src/endpoints/query.rs
   - src/query-ir/src/**
