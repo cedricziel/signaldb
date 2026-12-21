@@ -29,7 +29,14 @@ OTLP Client → Acceptor → WAL (Disk) → Writer → Parquet Storage
 1. **Before Acknowledgment**: All OTLP data is written to WAL before client acknowledgment
 2. **Crash Recovery**: Unprocessed WAL entries are automatically replayed on service restart
 3. **Entry Tracking**: WAL entries are marked as processed only after successful storage
-4. **Configurable Flushing**: Supports both immediate and batched flush policies
+4. **Concurrent flushes** wait for earlier writes to the same WAL to reach disk before reporting success.
+
+If a flush fails, the WAL keeps the batch in memory for retry. Once the
+buffer fills, new appends to that tenant, dataset, and signal must wait
+for a successful flush or return an error. Persistent write failures can
+therefore surface as increased ingest latency followed by rejected writes.
+Check free space and filesystem errors on the affected WAL volume. A batch
+that has only reached memory can still be lost on restart.
 
 ### Service WAL Usage
 
