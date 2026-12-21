@@ -378,6 +378,9 @@ pub struct DiscoveredProvider {
     prompt: Vec<CoreAuthPrompt>,
     max_age_secs: Option<u64>,
     acr_values: Vec<String>,
+    /// Kept beside the JWKS because the verifier is rebuilt per login with
+    /// the current keys, not taken from `client`.
+    id_token_signing_algs: Vec<CoreJwsSigningAlgorithm>,
 }
 
 /// The verified identity a callback resolves to, extracted from the ID
@@ -432,6 +435,8 @@ impl DiscoveredProvider {
             .map_err(|e| anyhow::anyhow!("OIDC discovery failed: {e}"))?;
         let jwks_uri = metadata.jwks_uri().clone();
         let jwks = metadata.jwks().clone();
+        let id_token_signing_algs =
+            allowed_id_token_algs(metadata.id_token_signing_alg_values_supported());
         let client_id = ClientId::new(config.client_id.clone());
         let client_secret = ClientSecret::new(config.client_secret.clone());
         let client = GroupsClient::from_provider_metadata(
@@ -457,6 +462,7 @@ impl DiscoveredProvider {
                 .collect(),
             max_age_secs: config.max_age_secs,
             acr_values: config.acr_values.clone(),
+            id_token_signing_algs,
         })
     }
 
@@ -544,7 +550,7 @@ impl DiscoveredProvider {
                 // Key rotation mid-flight (task 2.7): refetch JWKS once and
                 // retry with the fresh set before giving up.
             }
-            Err(e) => return Err(ExchangeError::Claims(e.to_string())),
+            Err(e) => return Err(claims_error(e)),
         }
 
         let fresh = JsonWebKeySet::fetch_async(&self.jwks_uri, http_client)
@@ -555,7 +561,7 @@ impl DiscoveredProvider {
         id_token
             .claims(&verifier, nonce)
             .map(|claims| extract_identity(claims, group_claim))
-            .map_err(|e| ExchangeError::Claims(e.to_string()))
+            .map_err(claims_error)
     }
 
     /// The verifier also enforces `max_age` and `acr_values` when configured:
@@ -567,7 +573,8 @@ impl DiscoveredProvider {
             self.client_secret.clone(),
             self.issuer.clone(),
             jwks,
-        );
+        )
+        .set_allowed_algs(self.id_token_signing_algs.clone());
         if let Some(max_age_secs) = self.max_age_secs {
             let max_age_with_leeway = i64::try_from(max_age_secs)
                 .unwrap_or(i64::MAX)
@@ -591,6 +598,32 @@ impl DiscoveredProvider {
             });
         }
         verifier
+    }
+}
+
+/// Keeps the inner cause (such as the disallowed algorithm), which
+/// `ClaimsVerificationError`'s own message drops.
+fn claims_error(e: ClaimsVerificationError) -> ExchangeError {
+    match std::error::Error::source(&e) {
+        Some(cause) => ExchangeError::Claims(format!("{e}: {cause}")),
+        None => ExchangeError::Claims(e.to_string()),
+    }
+}
+
+/// The ID-token algorithms the verifier accepts: whatever discovery
+/// advertises, minus `none`. `openidconnect` otherwise allows RS256 only, which
+/// rejects every login from an IdP that signs with ES256, PS256 or EdDSA. HS*
+/// is safe to allow because the verifier is built with the client secret.
+fn allowed_id_token_algs(advertised: &[CoreJwsSigningAlgorithm]) -> Vec<CoreJwsSigningAlgorithm> {
+    let algs: Vec<_> = advertised
+        .iter()
+        .filter(|alg| **alg != CoreJwsSigningAlgorithm::None)
+        .cloned()
+        .collect();
+    if algs.is_empty() {
+        vec![CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256]
+    } else {
+        algs
     }
 }
 
@@ -753,6 +786,10 @@ mod tests {
     }
 
     async fn mount_valid_discovery(server: &MockServer) {
+        mount_discovery(server, &["RS256"], serde_json::json!([])).await;
+    }
+
+    async fn mount_discovery(server: &MockServer, algs: &[&str], keys: serde_json::Value) {
         let discovery = serde_json::json!({
             "issuer": server.uri(),
             "authorization_endpoint": format!("{}/authorize", server.uri()),
@@ -760,7 +797,7 @@ mod tests {
             "jwks_uri": format!("{}/jwks", server.uri()),
             "response_types_supported": ["code"],
             "subject_types_supported": ["public"],
-            "id_token_signing_alg_values_supported": ["RS256"],
+            "id_token_signing_alg_values_supported": algs,
         });
         Mock::given(method("GET"))
             .and(path("/.well-known/openid-configuration"))
@@ -769,11 +806,137 @@ mod tests {
             .await;
         Mock::given(method("GET"))
             .and(path("/jwks"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "keys": [],
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "keys": keys })),
+            )
             .mount(server)
             .await;
+    }
+
+    /// Throwaway P-256 key (tests only) and its public JWK coordinates.
+    const EC_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----\n\
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgUZVV24EYjF+2/T8y\n\
+zOscaCt1Q8Z97Rfmd3P9oqvcghChRANCAAQ4bjchlbd6LC6XHCwlECDVl0ihtbhK\n\
+DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
+-----END PRIVATE KEY-----\n";
+    const EC_KEY_X: &str = "OG43IZW3eiwulxwsJRAg1ZdIobW4Sg8r7GpSl3HCnPU";
+    const EC_KEY_Y: &str = "duovQZ0pKmDndOxYJH4DuajqwxmFpucPDCByQR_wTws";
+    const EC_KID: &str = "ec1";
+    const TEST_NONCE: &str = "n-1";
+
+    /// Discover a provider whose metadata advertises `algs` and whose JWKS
+    /// holds the test P-256 key.
+    async fn discover_with_algs(server: &MockServer, algs: &[&str]) -> DiscoveredProvider {
+        let ec_jwk = serde_json::json!({
+            "kty": "EC", "crv": "P-256", "use": "sig", "alg": "ES256",
+            "kid": EC_KID, "x": EC_KEY_X, "y": EC_KEY_Y,
+        });
+        mount_discovery(server, algs, serde_json::json!([ec_jwk])).await;
+        DiscoveredProvider::discover(&test_config(server.uri()), &http_client())
+            .await
+            .expect("discovery succeeds")
+    }
+
+    fn http_client() -> TracedHttpClient {
+        TracedHttpClient::new().expect("http client builds")
+    }
+
+    async fn verify_with_nonce(
+        provider: &DiscoveredProvider,
+        token: &GroupsIdToken,
+    ) -> Result<VerifiedIdentity, ExchangeError> {
+        let nonce = Nonce::new(TEST_NONCE.to_string());
+        provider.verify(token, &nonce, &http_client(), None).await
+    }
+
+    fn id_token_claims(issuer: &str, nonce: &str) -> serde_json::Value {
+        let now = chrono::Utc::now().timestamp();
+        serde_json::json!({
+            "iss": issuer,
+            "aud": "test-client",
+            "sub": "user-1",
+            "nonce": nonce,
+            "iat": now,
+            "exp": now + 300,
+        })
+    }
+
+    fn sign_es256_id_token(issuer: &str, nonce: &str) -> GroupsIdToken {
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
+        header.kid = Some(EC_KID.to_string());
+        let key = jsonwebtoken::EncodingKey::from_ec_pem(EC_KEY_PEM.as_bytes())
+            .expect("test EC key parses");
+        jsonwebtoken::encode(&header, &id_token_claims(issuer, nonce), &key)
+            .expect("ID token signs")
+            .parse()
+            .expect("ID token parses")
+    }
+
+    /// A token whose header names `alg` but whose signature is junk: the
+    /// algorithm allowlist must reject it before any key lookup.
+    fn forged_id_token(alg: &str, issuer: &str, nonce: &str) -> GroupsIdToken {
+        let header = serde_json::json!({ "alg": alg, "kid": EC_KID });
+        let encode = |v: &serde_json::Value| URL_SAFE_NO_PAD.encode(v.to_string());
+        format!(
+            "{}.{}.{}",
+            encode(&header),
+            encode(&id_token_claims(issuer, nonce)),
+            URL_SAFE_NO_PAD.encode(b"not-a-signature"),
+        )
+        .parse()
+        .expect("ID token parses")
+    }
+
+    #[tokio::test]
+    async fn es256_id_token_is_accepted_when_discovery_advertises_es256() {
+        let server = MockServer::start().await;
+        let provider = discover_with_algs(&server, &["ES256"]).await;
+        let token = sign_es256_id_token(&server.uri(), TEST_NONCE);
+
+        let identity = verify_with_nonce(&provider, &token)
+            .await
+            .expect("ES256 ID token verifies");
+        assert_eq!(identity.subject, "user-1");
+    }
+
+    #[tokio::test]
+    async fn rs256_id_token_is_rejected_when_discovery_advertises_only_es256() {
+        let server = MockServer::start().await;
+        let provider = discover_with_algs(&server, &["ES256"]).await;
+        let token = forged_id_token("RS256", &server.uri(), TEST_NONCE);
+
+        let err = verify_with_nonce(&provider, &token)
+            .await
+            .err()
+            .expect("RS256 ID token is rejected");
+        assert!(
+            err.to_string().contains("algorithm `RS256` is not one of"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn none_id_token_is_rejected_even_when_advertised() {
+        let server = MockServer::start().await;
+        let provider = discover_with_algs(&server, &["none", "ES256"]).await;
+        let token = forged_id_token("none", &server.uri(), TEST_NONCE);
+
+        let result = verify_with_nonce(&provider, &token).await;
+        assert!(result.is_err(), "alg=none must never verify");
+    }
+
+    #[test]
+    fn allowed_id_token_algs_drops_none_and_falls_back_to_rs256() {
+        use CoreJwsSigningAlgorithm::{EcdsaP256Sha256, None as NoneAlg, RsaSsaPkcs1V15Sha256};
+        assert_eq!(
+            allowed_id_token_algs(&[NoneAlg, EcdsaP256Sha256]),
+            vec![EcdsaP256Sha256]
+        );
+        assert_eq!(
+            allowed_id_token_algs(&[NoneAlg]),
+            vec![RsaSsaPkcs1V15Sha256]
+        );
+        assert_eq!(allowed_id_token_algs(&[]), vec![RsaSsaPkcs1V15Sha256]);
     }
 
     async fn wait_for<F: Fn() -> bool>(condition: F, timeout: Duration) -> bool {
