@@ -73,6 +73,7 @@ pub struct RouterAppState {
     source_context: Option<Arc<source_context::SourceContextService>>,
     catalog_manager: Arc<SharedCatalogManager>,
     oldest_data_cache: Arc<endpoints::query_oldest_data::OldestDataCache>,
+    map_stores: Arc<endpoints::sourcemaps::Stores>,
 }
 
 impl std::fmt::Debug for RouterAppState {
@@ -117,6 +118,7 @@ impl RouterAppState {
             source_context,
             catalog_manager: Arc::default(),
             oldest_data_cache: Arc::default(),
+            map_stores: Arc::default(),
         }
     }
 
@@ -152,6 +154,7 @@ impl RouterAppState {
             source_context,
             catalog_manager: Arc::default(),
             oldest_data_cache: Arc::default(),
+            map_stores: Arc::default(),
         }
     }
 }
@@ -465,6 +468,7 @@ pub fn create_router(state: RouterAppState) -> Router {
             endpoints::tenant::router()
                 .merge(endpoints::tenants::router())
                 .merge(endpoints::source_context::router())
+                .merge(endpoints::sourcemaps::router())
                 .merge(endpoints::management::router())
                 .merge(endpoints::github::manage_router())
                 .route("/schema", get(endpoints::schema::get_schema))

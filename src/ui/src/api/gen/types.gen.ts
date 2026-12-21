@@ -5725,6 +5725,82 @@ export type ListAvailableSchemasResponses = {
 
 export type ListAvailableSchemasResponse = ListAvailableSchemasResponses[keyof ListAvailableSchemasResponses];
 
+export type UploadSourcemapData = {
+    /**
+     * UTF-8 source map JSON, up to 16 MiB
+     */
+    body: string;
+    path?: never;
+    query: {
+        /**
+         * Exact service.version of the deployed application.
+         */
+        release: string;
+        /**
+         * Absolute HTTP(S) URL or root-relative bundle path.
+         */
+        bundle: string;
+    };
+    url: '/api/v1/sourcemaps';
+};
+
+export type UploadSourcemapErrors = {
+    /**
+     * Invalid map or key
+     */
+    400: ApiErrorBody;
+    /**
+     * Tenant management access required
+     */
+    403: ApiErrorBody;
+    /**
+     * Map too large
+     */
+    413: ApiErrorBody;
+    /**
+     * The JSON envelope every [`ApiError`] responds with: `status` is
+     * always `"error"`, `errorType` a stable low-cardinality code, `error` a
+     * human-readable message, and `retryAfterMs` present only on rate-limit
+     * rejections. Exists as a real (rather than `serde_json::json!`-built)
+     * type so the OpenAPI document can declare its schema on the `429`
+     * response of every rate-limited operation.
+     */
+    429: {
+        /**
+         * The individual problems behind the error, when the endpoint reports
+         * them one by one (e.g. the invalid rows of an uploaded results file).
+         * Absent otherwise.
+         */
+        details?: Array<ApiErrorDetail> | null;
+        error: string;
+        errorType: string;
+        /**
+         * Milliseconds until the request would be admitted; present only when
+         * `errorType` is `"rate_limited"`.
+         */
+        retryAfterMs?: number | null;
+        /**
+         * Always `"error"`.
+         */
+        status: string;
+    };
+    /**
+     * Map storage or decoder unavailable
+     */
+    503: ApiErrorBody;
+};
+
+export type UploadSourcemapError = UploadSourcemapErrors[keyof UploadSourcemapErrors];
+
+export type UploadSourcemapResponses = {
+    /**
+     * Map stored without source contents
+     */
+    204: void;
+};
+
+export type UploadSourcemapResponse = UploadSourcemapResponses[keyof UploadSourcemapResponses];
+
 export type ListTenantsData = {
     body?: never;
     path?: never;

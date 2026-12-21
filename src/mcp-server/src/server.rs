@@ -2204,6 +2204,20 @@ impl From<EvalResultsFormatParam> for signaldb_sdk::types::EvalResultsFormat {
     }
 }
 
+/// Publish a browser source map in the selected dataset.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct UploadSourcemapParams {
+    tenant: String,
+    dataset: String,
+    /// Exact service.version of the deployed bundle.
+    release: String,
+    /// HTTP(S) URL or root-relative bundle path.
+    bundle: String,
+    /// Flat v3 source map JSON, without source contents.
+    content: String,
+}
+
 /// Parameters for `upload_eval_results`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -4820,6 +4834,28 @@ impl McpServer {
             .await
             .map_err(|e| map_api_error_body(e, "append_eval_cases_from_traces"))?;
         json_result(&resp.into_inner())
+    }
+
+    #[tool(
+        description = "Publish or replace a browser source map. Requires tenant:manage. To read symbolicated exception stacks, use query_ir with exception.stacktrace and resource.attributes in the same rows projection.",
+        annotations(destructive_hint = true, read_only_hint = false)
+    )]
+    async fn upload_sourcemap(
+        &self,
+        Parameters(p): Parameters<UploadSourcemapParams>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        check_tenant_scope(&parts, &p.tenant)?;
+        let client = self.scoped_router_client(&parts, &p.tenant, Some(&p.dataset))?;
+        client
+            .upload_sourcemap()
+            .release(p.release)
+            .bundle(p.bundle)
+            .body(p.content)
+            .send()
+            .await
+            .map_err(|e| map_api_error_body(e, "upload_sourcemap"))?;
+        json_result(&serde_json::json!({"uploaded":true}))
     }
 
     #[tool(

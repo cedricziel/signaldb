@@ -39,6 +39,11 @@ multi-query formulas, pagination) and
 lowering internals: Metric Series via `metric_ops`, `safe_ident` result
 aliasing, exception-event UDF resolution, physical-name rejection).
 
+The router resolves browser frames after it decodes Flight rows. Log and
+trace queries opt in by projecting both `exception.stacktrace` and
+`resource.attributes`. Filters, grouping and stored telemetry retain the
+original stack. See `src/router/src/endpoints/sourcemaps.rs`.
+
 Tempo metrics also use the `query_ir` Flight ticket. For the path from a
 TraceQL spanset to a time-bucketed aggregate, see `traceql_metrics_to_ir`
 in `src/ql-ir/src/traceql_lower.rs` and the compatibility response handling

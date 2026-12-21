@@ -450,6 +450,11 @@ const MANIFEST: &[(&str, CliSurface, &str)] = &[
         "append_eval_cases_from_traces",
     ),
     (
+        "upload_sourcemap",
+        CliSurface::Path(&["sourcemaps", "upload"]),
+        "upload_sourcemap",
+    ),
+    (
         "upload_eval_results",
         CliSurface::Path(&["evals", "upload"]),
         "upload_eval_results",

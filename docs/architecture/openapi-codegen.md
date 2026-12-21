@@ -138,6 +138,12 @@ entry). Public/infra routes (`/health`, the spec endpoint itself, the
 and Prometheus `label_stats`/`series` routes are `ALLOWLISTED_ROUTES` (not yet
 in the OpenAPI contract, tracked separately) rather than annotated.
 
+The [source map upload](../users/explore-ui.md#publish-browser-source-maps)
+operation uses a `text/plain` body so the generated SDK sends the map file
+verbatim. Both `signaldb-cli sourcemaps upload` and the MCP tool
+`upload_sourcemap` pass the release and bundle as query parameters through
+that SDK operation. The parity manifest checks both entry points.
+
 Cross-cutting response headers that apply to every operation — the
 `Server-Timing`/`traceresponse` trace-context headers the shared middleware
 adds — are documented once in `info.description`, not repeated as per-response

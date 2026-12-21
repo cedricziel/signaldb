@@ -5,6 +5,7 @@ status: living
 sources:
   - src/ui/**
   - src/router/src/ui.rs
+  - src/router/src/endpoints/sourcemaps.rs
   - src/router/src/endpoints/session.rs
   - src/router/src/endpoints/github.rs
   - src/ui/src/features/integrations/**
@@ -1578,6 +1579,62 @@ auth/tenant headers and scrubs PII instead of straight at the acceptor. With
 export unset, propagation still works and dev builds print spans to the
 console. (A build-time `SIGNALDB_OTLP_ENDPOINT` is still honoured as a
 fallback.) Contributor detail lives in the `frontend-instrumentation` skill.
+
+## Publish browser source maps
+
+The Errors view and Real Users session details resolve browser frames when
+the record's `service.version` matches a map in the same tenant and dataset.
+Set that resource attribute in the browser SDK to a unique build ID, such as
+the commit SHA used by CI. Use the same ID for every bundle in that build.
+
+Both examples use `GIT_SHA` as the browser SDK's exact `service.version`.
+For a build from the current checkout, set it with `export GIT_SHA="$(git rev-parse HEAD)"`
+before building and use that value in the SDK configuration.
+
+For Vite, set `build.sourcemap` to `"hidden"`. After building, run this in
+CI with `SIGNALDB_URL`, `SIGNALDB_TENANT_ID`, `SIGNALDB_DATASET_ID` and
+`SIGNALDB_API_KEY` set. Use a dedicated key with `tenant:manage` and no
+dataset restriction. Keep this key in CI and out of the browser.
+
+```sh
+set -eu
+for map in dist/assets/*.js.map; do
+  bundle=${map#dist}
+  signaldb-cli sourcemaps upload --release "$GIT_SHA" \
+    --bundle "${bundle%.map}" "$map"
+done
+```
+
+Exclude the maps from your public deployment. Hidden maps omit the link in
+the JavaScript bundle, but the build still writes the files. Adjust the
+bundle path for any deployment prefix. To distinguish hosts, supply the
+full HTTPS bundle URL. The router tries the full URL first and then the
+root-relative path, ignoring query strings and fragments. It never fetches
+a URL from a frame or map.
+
+The equivalent API request for one file is
+
+```sh
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $SIGNALDB_API_KEY" \
+  -H "X-Tenant-ID: $SIGNALDB_TENANT_ID" \
+  -H "X-Dataset-ID: $SIGNALDB_DATASET_ID" \
+  -H 'Content-Type: text/plain' --data-binary @dist/assets/app.js.map \
+  "$SIGNALDB_URL/api/v1/sourcemaps?release=$GIT_SHA&bundle=%2Fassets%2Fapp.js"
+```
+
+A successful upload returns HTTP 204 and replaces any map at that key.
+The router accepts flat v3 JSON with up to one million segments. Both the
+upload and the reserialized map must fit within 16 MiB or it returns HTTP 413.
+It drops embedded source contents before writing to the dataset object
+store. Source paths and symbol names remain visible to telemetry readers.
+Maps persist independently of telemetry retention. Configure a lifecycle
+rule on the `sourcemaps/` prefix if you want older releases to expire.
+
+SignalDB's own UI already ships maps. For the configured self-monitoring
+tenant and dataset, the router can also use the running version's local
+`SIGNALDB_UI_DIR/assets/*.js.map` files. Upload older builds separately
+if you need them after an upgrade.
 
 ## Developing the UI
 

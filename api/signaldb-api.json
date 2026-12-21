@@ -2383,6 +2383,99 @@
         ]
       }
     },
+    "/api/v1/sourcemaps": {
+      "post": {
+        "tags": [
+          "sourcemaps"
+        ],
+        "summary": "Publish or replace a private v3 source map for a release and bundle",
+        "operationId": "upload_sourcemap",
+        "parameters": [
+          {
+            "name": "release",
+            "in": "query",
+            "description": "Exact service.version of the deployed application.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "bundle",
+            "in": "query",
+            "description": "Absolute HTTP(S) URL or root-relative bundle path.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "UTF-8 source map JSON, up to 16 MiB",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Map stored without source contents"
+          },
+          "400": {
+            "description": "Invalid map or key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Tenant management access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Map too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "Map storage or decoder unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/tenants": {
       "get": {
         "tags": [

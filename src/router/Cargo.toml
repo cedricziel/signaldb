@@ -25,6 +25,7 @@ tokio.workspace = true
 axum.workspace = true
 tracing.workspace = true
 bytes.workspace = true
+object_store.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 

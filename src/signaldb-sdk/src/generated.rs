@@ -25619,6 +25619,25 @@ impl Client {
     pub fn list_available_schemas(&self) -> builder::ListAvailableSchemas<'_> {
         builder::ListAvailableSchemas::new(self)
     }
+    /**Publish or replace a private v3 source map for a release and bundle
+
+    Sends a `POST` request to `/api/v1/sourcemaps`
+
+    Arguments:
+    - `bundle`: Absolute HTTP(S) URL or root-relative bundle path.
+    - `release`: Exact service.version of the deployed application.
+    - `body`: UTF-8 source map JSON, up to 16 MiB
+    ```ignore
+    let response = client.upload_sourcemap()
+        .bundle(bundle)
+        .release(release)
+        .body(body)
+        .send()
+        .await;
+    ```*/
+    pub fn upload_sourcemap(&self) -> builder::UploadSourcemap<'_> {
+        builder::UploadSourcemap::new(self)
+    }
     /**List tenants visible to the caller
 
     Sends a `GET` request to `/api/v1/tenants`
@@ -29528,6 +29547,115 @@ pub mod builder {
             let response = result?;
             match response.status().as_u16() {
                 200u16 => ResponseValue::from_response(response).await,
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    /**Builder for [`Client::upload_sourcemap`]
+
+    [`Client::upload_sourcemap`]: super::Client::upload_sourcemap*/
+    #[derive(Debug)]
+    pub struct UploadSourcemap<'a> {
+        client: &'a super::Client,
+        bundle: Result<::std::string::String, String>,
+        release: Result<::std::string::String, String>,
+        body: Result<reqwest::Body, String>,
+    }
+    impl<'a> UploadSourcemap<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                bundle: Err("bundle was not initialized".to_string()),
+                release: Err("release was not initialized".to_string()),
+                body: Err("body was not initialized".to_string()),
+            }
+        }
+        pub fn bundle<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<::std::string::String>,
+        {
+            self.bundle = value.try_into().map_err(|_| {
+                "conversion to `:: std :: string :: String` for bundle failed".to_string()
+            });
+            self
+        }
+        pub fn release<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<::std::string::String>,
+        {
+            self.release = value.try_into().map_err(|_| {
+                "conversion to `:: std :: string :: String` for release failed".to_string()
+            });
+            self
+        }
+        pub fn body<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<String>,
+        {
+            self.body = value
+                .try_into()
+                .map_err(|_| "conversion to `String` for body failed".to_string())
+                .map(|v| v.into());
+            self
+        }
+        ///Sends a `POST` request to `/api/v1/sourcemaps`
+        pub async fn send(self) -> Result<ResponseValue<()>, Error<types::ApiErrorBody>> {
+            let Self {
+                client,
+                bundle,
+                release,
+                body,
+            } = self;
+            let bundle = bundle.map_err(Error::InvalidRequest)?;
+            let release = release.map_err(Error::InvalidRequest)?;
+            let body = body.map_err(Error::InvalidRequest)?;
+            let url = format!("{}/api/v1/sourcemaps", client.baseurl,);
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .post(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .header(
+                    ::reqwest::header::CONTENT_TYPE,
+                    ::reqwest::header::HeaderValue::from_static("text/plain"),
+                )
+                .body(body)
+                .query(&QueryParam::new("bundle", &bundle))
+                .query(&QueryParam::new("release", &release))
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "upload_sourcemap",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                204u16 => Ok(ResponseValue::empty(response)),
+                400u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                403u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                413u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                429u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                503u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
                 _ => Err(Error::UnexpectedResponse(response)),
             }
         }
@@ -34888,6 +35016,7 @@ pub const OPERATIONS: &[&str] = &[
     "update_api_key",
     "update_tenant",
     "upload_eval_results",
+    "upload_sourcemap",
     "upsert_membership",
     "whoami",
 ];

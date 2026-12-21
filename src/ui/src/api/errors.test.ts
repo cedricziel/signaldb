@@ -203,6 +203,7 @@ describe("buildErrorOccurrencesDoc", () => {
       "start_time_unix_nano",
       "trace_id",
       "exception.stacktrace",
+      "resource.attributes",
     ]);
     expect(doc.pipeline).toContainEqual({
       where: { field: "exception.type", op: "eq", value: "std::io::Error" },
@@ -238,6 +239,7 @@ describe("buildErrorOccurrencesDoc", () => {
       "timestamp",
       "trace_id",
       "exception.stacktrace",
+      "resource.attributes",
     ]);
     expect(doc.pipeline).toContainEqual({
       order: [{ of: "timestamp", dir: "desc" }],

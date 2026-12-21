@@ -679,6 +679,19 @@ async fn query_ir_single(
     let (batches, correlate_report) = executed?;
     let mut response = build_envelope(&req.result, window, &batches, &document)?;
     response.oldest_data_ns = oldest_data_ns;
+    if matches!(req.from.as_str(), "logs" | "traces")
+        && response.result == "rows"
+        && let Some(stack) = response
+            .columns
+            .iter()
+            .position(|c| c.name == "exception_stacktrace")
+        && let Some(resource) = response
+            .columns
+            .iter()
+            .position(|c| c.name == "resource_attributes")
+    {
+        super::sourcemaps::symbolize(&state, ctx, &mut response.rows, stack, resource).await;
+    }
     if let Some(paging) = paging {
         let report = walk_report(correlate_report.page.as_ref())?;
         response.page = Some(paging.response(report, now)?);

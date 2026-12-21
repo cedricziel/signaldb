@@ -124,7 +124,6 @@ pub(super) async fn send_with_catalog(
     querier: Option<Reply>,
     catalog: Catalog,
 ) -> (StatusCode, serde_json::Value) {
-    use common::service_bootstrap::{ServiceBootstrap, ServiceType};
     use tower::ServiceExt;
     let mut config = common::config::Configuration::default();
     config.auth.tenants = vec![common::config::TenantConfig {
@@ -140,7 +139,30 @@ pub(super) async fn send_with_catalog(
         schema_config: None,
         limits: None,
     }];
-    let state = match querier {
+    let state = state_with_reply(catalog, config, querier).await;
+    let request = axum::http::Request::builder()
+        .uri(uri)
+        .header("authorization", "Bearer sk-test-key")
+        .header("x-tenant-id", "acme")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = crate::create_router(state).oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json =
+        serde_json::from_slice(&body).unwrap_or_else(|e| panic!("{uri}: {status} {body:?}: {e}"));
+    (status, json)
+}
+
+pub(super) async fn state_with_reply(
+    catalog: Catalog,
+    config: common::config::Configuration,
+    querier: Option<Reply>,
+) -> RouterAppState {
+    use common::service_bootstrap::{ServiceBootstrap, ServiceType};
+    match querier {
         None => RouterAppState::new(catalog, config),
         Some(reply) => {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -167,19 +189,5 @@ pub(super) async fn send_with_catalog(
             let transport = common::flight::transport::InMemoryFlightTransport::new(router);
             RouterAppState::new_with_flight_transport(catalog, config, transport)
         }
-    };
-    let request = axum::http::Request::builder()
-        .uri(uri)
-        .header("authorization", "Bearer sk-test-key")
-        .header("x-tenant-id", "acme")
-        .body(axum::body::Body::empty())
-        .unwrap();
-    let response = crate::create_router(state).oneshot(request).await.unwrap();
-    let status = response.status();
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let json =
-        serde_json::from_slice(&body).unwrap_or_else(|e| panic!("{uri}: {status} {body:?}: {e}"));
-    (status, json)
+    }
 }
