@@ -71,6 +71,11 @@ skill's domain, not this one. The `[auth]` TOML surface lives in
 
 ## Gotchas not in the docs above
 
+- Source map uploads require tenant management access. MCP forwards the
+  selected tenant and dataset through its scoped router client. Keep both
+  authenticated IDs in the object key even when datasets share a store.
+  Only the configured frontend tenant and dataset can use the local UI
+  map fallback for the running release.
 - Pass the monolith's shared catalog to the acceptor. A new in-memory pool
   cannot authenticate the key provisioned by the router at startup.
 - Tenant/dataset creation must stay one transaction: for a database tenant,

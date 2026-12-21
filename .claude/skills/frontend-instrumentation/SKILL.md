@@ -183,8 +183,9 @@ boundary already recorded, so each one would be logged twice.
 
 Release builds ship source maps (`build.sourcemap` in `vite.config.ts`), served
 next to the bundles. Browsers don't apply them to `error.stack`, so recorded
-frames stay minified until they are symbolicated on the server (#1677).
-DevTools uses the maps directly.
+frames stay minified in storage. The Errors and Real Users queries include
+`resource.attributes` so the router can match `service.version` and the
+bundle path to a local map. DevTools uses the maps directly.
 
 ### Manual spans
 

@@ -60,6 +60,9 @@ handler states the privilege it needs and checks it itself:
 - Tenant-scoped handlers take the tenant from the auth context. When the
   path also names a tenant, the handler checks that it matches the caller's
   tenant, or that the caller holds the cross-tenant privilege.
+- `POST /api/v1/sourcemaps` takes the tenant and dataset from authentication.
+  Its handler calls `authorize_tenant` before decoding the map. Only `release`
+  and `bundle` belong in the query string. Send the map as a UTF-8 body.
 - Every endpoint has a test proving a caller without the privilege gets
   `403`, plus one proving an allowed caller succeeds.
 
