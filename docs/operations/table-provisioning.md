@@ -80,8 +80,10 @@ A converged deployment issues no catalog calls per pass either way (see
 long a _newly created_ dataset waits.
 
 If tenant creation returns HTTP 400 with `error` set to `validation_error`,
-check the response's `message` for the rejected field. Correct the request
-before waiting for the reconciler. It can only provision registered tenants.
+check that `name` is nonblank. For an ID error, check both `id` and
+`default_dataset` if supplied. They share a validator, so the message may
+not identify which value failed. Correct and resubmit the request before
+waiting for the reconciler to provision the tenant.
 
 ### Optional trace ID index
 
