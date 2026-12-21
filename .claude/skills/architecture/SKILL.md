@@ -33,6 +33,11 @@ multi-query formulas, pagination) and
 lowering internals: Metric Series via `metric_ops`, `safe_ident` result
 aliasing, exception-event UDF resolution, physical-name rejection).
 
+Tempo metrics also use the `query_ir` Flight ticket. For the path from a
+TraceQL spanset to a time-bucketed aggregate, see `traceql_metrics_to_ir`
+in `src/ql-ir/src/traceql_lower.rs` and the compatibility response handling
+in `src/router/src/endpoints/tempo.rs`.
+
 Schema evolution, the logical schema, and the declared sort order live in
 `docs/architecture/storage-layout.md`; signal-table provisioning (the writer's
 reconciler) lives in `docs/operations/table-provisioning.md`; compactor
