@@ -13,56 +13,17 @@
 //! an outright panic on a current-thread runtime (`block_in_place` is only
 //! valid on a multi-thread runtime). A tower layer can simply be `async`.
 
-use common::auth::{
-    AuthError, Authenticator, TenantContext, parse_bearer_token, validate_dataset_id,
-    validate_tenant_id,
-};
+use super::auth::{HeaderSource, extract_credentials};
+use common::auth::{AuthError, Authenticator, TenantContext};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use tonic::{Request, Status};
 
 /// Extract authentication headers from gRPC metadata
 fn extract_grpc_auth_headers(
-    metadata: &tonic::metadata::MetadataMap,
+    headers: &tonic::codegen::http::HeaderMap,
 ) -> Result<(String, String, Option<String>), AuthError> {
-    // Extract authorization header (Bearer token). Absent credentials map
-    // to UNAUTHENTICATED (401); malformed ones stay INVALID_ARGUMENT (400).
-    let auth_header = metadata
-        .get("authorization")
-        .ok_or_else(|| AuthError::unauthorized("Missing authorization metadata"))?
-        .to_str()
-        .map_err(|_| AuthError::bad_request("Invalid authorization metadata"))?;
-
-    // Shared with the HTTP middleware's own Bearer parsing: case-insensitive
-    // scheme, tolerant of extra whitespace around the token (finding L1 —
-    // this used to accept only the literal "Bearer "/"bearer " prefixes,
-    // diverging from the HTTP side).
-    let api_key = parse_bearer_token(auth_header)?;
-
-    // Extract and validate x-tenant-id header (same validator as the HTTP
-    // middleware: charset allowlist, length cap, path-traversal rejection —
-    // these IDs end up in WAL paths and Iceberg namespaces)
-    let tenant_id_raw = metadata
-        .get("x-tenant-id")
-        .ok_or_else(|| AuthError::unauthorized("Missing x-tenant-id metadata"))?
-        .to_str()
-        .map_err(|_| AuthError::bad_request("Invalid x-tenant-id metadata"))?;
-    let tenant_id = validate_tenant_id(tenant_id_raw)?;
-
-    // Extract and validate optional x-dataset-id header. A non-UTF-8 value
-    // is a malformed header (400), not "the header is absent" (finding L2 —
-    // matches x-tenant-id's existing behavior).
-    let dataset_id = match metadata.get("x-dataset-id") {
-        Some(value) => {
-            let id = value
-                .to_str()
-                .map_err(|_| AuthError::bad_request("Invalid x-dataset-id metadata"))?;
-            Some(validate_dataset_id(id)?)
-        }
-        None => None,
-    };
-
-    Ok((api_key, tenant_id, dataset_id))
+    extract_credentials(headers, HeaderSource::Grpc)
 }
 
 /// Map an [`AuthError`] to the equivalent gRPC [`Status`].
@@ -156,9 +117,8 @@ where
         Box::pin(async move {
             let (mut parts, body) = req.into_parts();
 
-            let metadata = tonic::metadata::MetadataMap::from_headers(parts.headers.clone());
             let (api_key, tenant_id, dataset_id) =
-                match extract_grpc_auth_headers(&metadata).map_err(auth_error_to_status) {
+                match extract_grpc_auth_headers(&parts.headers).map_err(auth_error_to_status) {
                     Ok(v) => v,
                     Err(status) => return Ok(status.into_http()),
                 };
@@ -245,7 +205,7 @@ mod tests {
         metadata.insert("x-tenant-id", MetadataValue::from_static("acme"));
         metadata.insert("x-dataset-id", MetadataValue::from_static("production"));
 
-        let result = extract_grpc_auth_headers(&metadata);
+        let result = extract_grpc_auth_headers(&metadata.into_headers());
         assert!(result.is_ok());
 
         let (api_key, tenant_id, dataset_id) = result.unwrap();
@@ -263,7 +223,7 @@ mod tests {
         );
         metadata.insert("x-tenant-id", MetadataValue::from_static("acme"));
 
-        let result = extract_grpc_auth_headers(&metadata);
+        let result = extract_grpc_auth_headers(&metadata.into_headers());
         assert!(result.is_ok());
 
         let (api_key, tenant_id, dataset_id) = result.unwrap();
@@ -277,11 +237,11 @@ mod tests {
         let mut metadata = MetadataMap::new();
         metadata.insert("x-tenant-id", MetadataValue::from_static("acme"));
 
-        let result = extract_grpc_auth_headers(&metadata);
+        let result = extract_grpc_auth_headers(&metadata.into_headers());
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.status_code, 401);
-        assert!(err.message.contains("authorization"));
+        assert_eq!(err.message, "Missing authorization metadata");
     }
 
     #[test]
@@ -292,7 +252,7 @@ mod tests {
             MetadataValue::from_static("Bearer test-api-key-123"),
         );
 
-        let result = extract_grpc_auth_headers(&metadata);
+        let result = extract_grpc_auth_headers(&metadata.into_headers());
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.status_code, 401);
@@ -308,7 +268,7 @@ mod tests {
         );
         metadata.insert("x-tenant-id", MetadataValue::from_static("..evil"));
 
-        let result = extract_grpc_auth_headers(&metadata);
+        let result = extract_grpc_auth_headers(&metadata.into_headers());
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.status_code, 400);
@@ -325,7 +285,7 @@ mod tests {
         metadata.insert("x-tenant-id", MetadataValue::from_static("acme"));
         metadata.insert("x-dataset-id", MetadataValue::from_static("data set"));
 
-        let result = extract_grpc_auth_headers(&metadata);
+        let result = extract_grpc_auth_headers(&metadata.into_headers());
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.status_code, 400);
@@ -347,11 +307,11 @@ mod tests {
             MetadataValue::try_from(&[0xff, 0xfe][..]).unwrap(),
         );
 
-        let result = extract_grpc_auth_headers(&metadata);
+        let result = extract_grpc_auth_headers(&metadata.into_headers());
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.status_code, 400);
-        assert!(err.message.contains("x-dataset-id"));
+        assert_eq!(err.message, "Invalid x-dataset-id metadata");
     }
 
     #[test]
@@ -366,7 +326,7 @@ mod tests {
         );
         metadata.insert("x-tenant-id", MetadataValue::from_static("acme"));
 
-        let (api_key, _, _) = extract_grpc_auth_headers(&metadata).unwrap();
+        let (api_key, _, _) = extract_grpc_auth_headers(&metadata.into_headers()).unwrap();
         assert_eq!(api_key, "test-api-key-123");
     }
 
@@ -379,7 +339,7 @@ mod tests {
         );
         metadata.insert("x-tenant-id", MetadataValue::from_static("  acme  "));
 
-        let (_, tenant_id, _) = extract_grpc_auth_headers(&metadata).unwrap();
+        let (_, tenant_id, _) = extract_grpc_auth_headers(&metadata.into_headers()).unwrap();
         assert_eq!(tenant_id, "acme");
     }
 
@@ -392,7 +352,7 @@ mod tests {
         );
         metadata.insert("x-tenant-id", MetadataValue::from_static("acme"));
 
-        let result = extract_grpc_auth_headers(&metadata);
+        let result = extract_grpc_auth_headers(&metadata.into_headers());
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.status_code, 400);

@@ -20,37 +20,51 @@ use std::sync::Arc;
 fn extract_auth_headers(
     headers: &HeaderMap,
 ) -> Result<(String, String, Option<String>), AuthError> {
-    // Extract Authorization header. Absent credentials are 401
-    // (unauthenticated), not 400; malformed ones stay 400.
-    let auth_header = headers
-        .get("authorization")
-        .ok_or_else(|| AuthError::unauthorized("Missing Authorization header"))?
-        .to_str()
-        .map_err(|_| AuthError::bad_request("Invalid Authorization header"))?;
+    extract_credentials(headers, HeaderSource::Http)
+}
 
-    let api_key = parse_bearer_token(auth_header)?;
+pub(super) enum HeaderSource {
+    Http,
+    Grpc,
+}
 
-    // Extract and validate X-Tenant-ID header
-    let tenant_id_raw = headers
-        .get("x-tenant-id")
-        .ok_or_else(|| AuthError::unauthorized("Missing X-Tenant-ID header"))?
-        .to_str()
-        .map_err(|_| AuthError::bad_request("Invalid X-Tenant-ID header"))?;
-
-    let tenant_id = validate_tenant_id(tenant_id_raw)?;
-
-    // Extract and validate optional X-Dataset-ID header. A non-UTF-8 value
-    // is a malformed header (400), not "the header is absent" (which would
-    // silently ignore it and fall back to the tenant's default dataset).
-    let dataset_id = match headers.get("x-dataset-id") {
-        Some(value) => {
+/// Both layers see HTTP headers before tonic builds its metadata map.
+/// Keep the protocol-specific error text and validate in request order.
+pub(super) fn extract_credentials(
+    headers: &HeaderMap,
+    source: HeaderSource,
+) -> Result<(String, String, Option<String>), AuthError> {
+    let (auth, tenant, dataset) = match source {
+        HeaderSource::Http => (
+            "Authorization header",
+            "X-Tenant-ID header",
+            "X-Dataset-ID header",
+        ),
+        HeaderSource::Grpc => (
+            "authorization metadata",
+            "x-tenant-id metadata",
+            "x-dataset-id metadata",
+        ),
+    };
+    let required = |name: &'static str, label: &str| {
+        headers
+            .get(name)
+            .ok_or_else(|| AuthError::unauthorized(format!("Missing {label}")))?
+            .to_str()
+            .map_err(|_| AuthError::bad_request(format!("Invalid {label}")))
+    };
+    let api_key = parse_bearer_token(required("authorization", auth)?)?;
+    let tenant_id = validate_tenant_id(required("x-tenant-id", tenant)?)?;
+    // A malformed dataset must never fall back to the tenant default.
+    let dataset_id = headers
+        .get("x-dataset-id")
+        .map(|value| {
             let id = value
                 .to_str()
-                .map_err(|_| AuthError::bad_request("Invalid X-Dataset-ID header"))?;
-            Some(validate_dataset_id(id)?)
-        }
-        None => None,
-    };
+                .map_err(|_| AuthError::bad_request(format!("Invalid {dataset}")))?;
+            validate_dataset_id(id)
+        })
+        .transpose()?;
 
     Ok((api_key, tenant_id, dataset_id))
 }
