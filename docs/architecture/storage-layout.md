@@ -1005,6 +1005,20 @@ Each WAL segment consists of three files:
 | `.data`  | Framed records                  | `[SDBR magic][u32 len][u32 crc32][Arrow IPC stream]` per entry; entries address the record header by offset |
 | `.index` | Binary                          | 8-byte count + 16-byte UUIDs of processed entries                                                           |
 
+#### Processed-entry checkpoints
+
+Each affected segment publishes one checkpoint per batch. A blocking task
+holds the segment lock while it writes the complete UUID list to a sibling
+`.index.tmp` file, syncs the file and atomically renames it over `.index`.
+On Unix it also syncs the containing directory. Only then does it mark the
+entries processed in memory. Cancelling a waiting request cannot release
+the lock while the task is still publishing.
+
+Recovery reads only the published index. If a crash leaves the previous
+checkpoint in place, the writer checks the remaining entries against the
+latest Iceberg commit marker before inserting more rows. This works because
+the writer checkpoints each committed batch before replacing that marker.
+
 #### Record Framing (format v1)
 
 Every record in both files is self-describing and checksummed
