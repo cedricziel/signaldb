@@ -153,3 +153,7 @@ one metric evaluator. Label names map as in
 name, and any other label a resource or point attribute, so matchers, `by`/
 `without`, `on`/`ignoring` and `label_replace`/`label_join` work on every
 label.
+
+Label and series discovery accepts an inclusive window. The `start` and `end`
+parameters can mix RFC3339 timestamps and Unix seconds. Equal bounds select
+a single instant. Invalid timestamps and reversed windows return `400 bad_data`.

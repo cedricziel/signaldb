@@ -139,6 +139,12 @@ curl -sG http://localhost:3000/prometheus/api/v1/series \
   --data-urlencode 'match[]=http_requests_total' ...
 ```
 
+All three endpoints search an inclusive time window. Pass `start` and `end` as
+Unix seconds or RFC3339 timestamps. SignalDB defaults `end` to now and `start` to
+one hour before the resolved `end` to limit the cost of discovery scans. To
+find older series, set `start` explicitly. An invalid timestamp or a `start`
+later than `end` returns HTTP 400 with `errorType` set to `bad_data`.
+
 All three endpoints accept repeated `match[]` parameters. A series matches if it
 satisfies any selector. For example, `match[]=reqs{code="500"}` on
 `/label/job/values` lists only jobs with matching samples in the window.
