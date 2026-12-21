@@ -46,9 +46,12 @@ service:
       exporters: [otlp]
 ```
 
-An export is acknowledged only after it is durably written to the
-profiles write-ahead log; a rejected export is safe to retry. Accepted
-requests are logged at `DEBUG` (`Handling OTLP profiles request`), like the
+The acceptor acknowledges an export only after flushing it to the profiles
+write-ahead log. If the writer is unavailable after that flush, SignalDB
+retries delivery. Retry an `UNAVAILABLE` response with backoff and correct
+invalid requests before resending them.
+
+Requests are logged at `DEBUG` (`Handling OTLP profiles request`), like the
 other signals' per-request lines, so an idle-looking `INFO` log is normal.
 
 The acceptor's [attribute limits](sending-otlp.md#attribute-limits) also

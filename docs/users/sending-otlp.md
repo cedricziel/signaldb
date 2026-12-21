@@ -17,12 +17,13 @@ sources:
 
 # Send OTLP data to SignalDB
 
-Goal: point an OpenTelemetry SDK or Collector at SignalDB so traces, logs,
-and metrics are ingested.
+Goal: point an OpenTelemetry SDK or Collector at SignalDB to ingest traces, logs,
+metrics, and [profiles](profiles.md).
 
 SignalDB accepts OTLP over **gRPC on port 4317** and **HTTP on port
-4318** for all three signals. The OTLP/HTTP endpoints are
-`POST /v1/traces`, `POST /v1/logs`, and `POST /v1/metrics` (protobuf and
+4318** for all four signals. The OTLP/HTTP endpoints are
+`POST /v1/traces`, `POST /v1/logs`, `POST /v1/metrics`, and
+`POST /v1development/profiles` (protobuf and
 JSON bodies, authenticated) — see
 [OTLP/HTTP support](#otlphttp-support) below. Port 4318 also serves
 [Prometheus remote_write](prometheus-remote-write.md).
@@ -42,7 +43,7 @@ In monolithic mode, wait for `All services started successfully` before sending 
 
 ### 1. Choose the endpoint
 
-Both protocols support all three signals. gRPC:
+Both protocols support all four signals. gRPC:
 
 ```text
 http://<acceptor-host>:4317
@@ -54,6 +55,7 @@ OTLP/HTTP:
 http://<acceptor-host>:4318/v1/traces
 http://<acceptor-host>:4318/v1/logs
 http://<acceptor-host>:4318/v1/metrics
+http://<acceptor-host>:4318/v1development/profiles
 ```
 
 `<acceptor-host>` above is a placeholder — for a real deployment, ask the

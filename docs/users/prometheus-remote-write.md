@@ -72,7 +72,12 @@ signaldb-cli query --sql "SELECT * FROM metrics WHERE metric_type = 'gauge' LIMI
   --api-key sk-acme-prod-key-123 --tenant-id acme
 ```
 
-Retries are safe. When Prometheus resends a write it already sent (say its
+The acceptor converts and serializes every metric partition before writing
+any of them. A conversion error (`400`) leaves the write-ahead log unchanged.
+A storage failure (`503`) can occur after some partitions are durable, so
+Prometheus should retry the whole request.
+
+When Prometheus resends a write it already sent (say its
 remote-write timeout fired while SignalDB was still answering), a
 byte-identical resend within `[writer].ingest_dedup_window` (default 1 hour)
 is acknowledged without storing the samples a second time, whichever acceptor
