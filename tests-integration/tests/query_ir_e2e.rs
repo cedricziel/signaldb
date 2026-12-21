@@ -3572,9 +3572,9 @@ async fn span_links_and_kind_read_back() {
     assert_eq!(rows[1][0], "op");
     assert!(rows[1][2].is_null(), "a span without links: {body}");
 
-    // Use the same projection and full history window as a bare CLI lookup.
+    // Use the same range-free trace envelope as a bare CLI lookup.
     let id = hex::encode([1_u8; 16]);
-    let document = signaldb_sdk::trace_view::trace_document(&id, "0", "now");
+    let document = signaldb_sdk::trace_view::bare_trace_document(&id);
     let (status, body) = post_ir(&app, document).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let response = serde_json::from_value(body).unwrap();

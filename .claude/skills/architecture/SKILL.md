@@ -33,7 +33,7 @@ The monolith shares the router's service catalog across all registrations.
 Each service keeps its own heartbeat. The Iceberg catalog is separate.
 
 For the native Query IR (`POST /api/v1/query`), read
-`docs/users/querying-ir.md` (document shape, pipeline stages, envelopes,
+`docs/users/querying-ir.md` (document shape, single trace lookup without a range, pipeline stages, envelopes,
 multi-query formulas, pagination) and
 `docs/architecture/flight-communication.md`'s "Query IR Execution Notes"
 (the `query_ir` Flight ticket and `src/querier/src/query/ir_planner.rs`

@@ -241,16 +241,18 @@ posting list grows.
   adds a scan without saving much. A later refinement could skip the index
   when `traces` has fewer files than shards. It is not part of this change.
 
-## Open Questions
+## Approved decisions
 
-1. **Query IR surface.** IR documents require `range`, so first-party
-   surfaces (Explore UI, MCP `get_trace`, CLI) cannot ask for a bare-id
-   lookup today. Proposed: allow `range` to be omitted when the pipeline's
-   only filter is `trace_id = <literal>` and the result is `trace`, and route
-   that to the indexed lookup. The alternative is to keep IR range-bound and
-   only accelerate the Tempo path. This needs Cedric's call, because it
-   changes the IR contract.
-2. **Default on or off.** Proposed: off until the D3 bench passes, then on.
-3. **Shard count.** Proposed: 16 by default, with partition-spec evolution
-   to 256 as the documented scaling step. Should this be a config knob or
-   operator-run spec evolution?
+1. **Query IR and Tempo.** Support trace lookup without time hints on both
+   surfaces. In Query IR only a trace result over traces with one literal
+   trace ID equality may omit the range. Other query shapes still require
+   a range. Explore, MCP and the CLI use this form. A disabled or incomplete
+   index must never cause a missing span.
+2. **Default.** Keep indexing off until sustained ingest throughput with
+   indexing is at least 90% of the baseline. Three optimized prototype
+   measurements in #2470 showed a median loss of 37.35%, above the 10%
+   threshold. Recheck after optimizing the write path.
+3. **Sharding.** Start with 16 shards. Operators can evolve the Iceberg
+   partition spec from the first hex digit to the first two (256 shards).
+   Existing files retain their original spec until rewritten. Readers must
+   include both generations during migration. There is no shard-count knob.

@@ -77,10 +77,10 @@ impl MapArgs {
             from: "traces".to_string(),
             ir_version: 8,
             pipeline: Vec::new(),
-            range: QueryRange {
+            range: Some(QueryRange {
                 from: self.from.clone(),
                 to: self.to.clone(),
-            },
+            }),
             result: "graph".to_string(),
             trace_id: self.trace_id.clone(),
             step: None,

@@ -206,21 +206,25 @@ in one event hour. The indexed arm derives the sorted, distinct ID/hour
 pairs and commits the bloom-filtered companion table before each trace
 commit. Timing includes both commits and excludes fixture setup and final
 manifest checks. The checks require 10,240 live spans and, for the indexed
-arm, 2,560 live postings.
+arm, 2,560 live postings. The indexed arm uses `[trace_index].enabled` in
+the production writer. This includes fresh catalog reads, verification of
+the index snapshot and staging the span files concurrently with the index
+append. The original prototype ran the two writes sequentially and did
+not verify the index append until the end of each iteration.
 
 The pinned Iceberg Arrow writer implements truncation only for integers.
-The prototype materializes the first hex digit as a third column and uses
+The production writer materializes the first hex digit as a third column and uses
 identity partitioning. That adds some encoding cost compared with native
 string truncation. It verifies all 16 files are written per cycle.
 It measures the file and commit overhead of this fan-out, without measuring
 prefix pruning, WAL processing or remote storage latency.
 
 Compare the central Criterion throughput estimates in spans per second.
-The proposed 10% limit requires `index_first / spans_only >= 0.90`.
+The 10% default-on limit requires `index_first / spans_only >= 0.90`.
 For elapsed time per commit cycle, divide each iteration time by ten.
 
-Three optimized runs on a shared x86-64 builder measured a median paired
-throughput loss of **37.35%**, above the proposed limit. Each run used ten
+Three optimized runs of the original prototype on a shared x86-64 builder measured a median paired
+throughput loss of **37.35%**, above the limit. Each run used ten
 samples per arm, spans alone first, with three seconds of warm-up and a
 ten-second measurement target. The bench profile used optimization level 2,
 16 codegen units and LTO disabled to fit the builder. Repeat on representative
@@ -231,6 +235,19 @@ storage before deciding whether to enable the index by default.
 | 1 | 222,346 | 139,289 | 37.35% |
 | 2 | 222,286 | 139,013 | 37.46% |
 | 3 | 223,345 | 141,674 | 36.57% |
+
+The production writer measured a **58.25% median paired throughput loss**
+using the same profile and sample settings on a heavily shared builder.
+Load varied substantially even within a run. In run 3, the indexed arm's
+throughput interval spanned 18,903 to 60,841 spans/s. These results do
+not establish a performance difference from the prototype. All three
+paired estimates exceed the 10% limit, so the index stays off by default.
+
+| Run | Spans alone (spans/s) | Index first (spans/s) | Throughput loss |
+| --- | ---: | ---: | ---: |
+| 1 | 40,218 | 16,791 | 58.25% |
+| 2 | 44,265 | 23,765 | 46.31% |
+| 3 | 124,235 | 23,938 | 80.73% |
 
 ## Declared sort orders: what the benchmark shows
 

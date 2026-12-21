@@ -2051,6 +2051,7 @@ mod tests {
                 logical_schema_version: "test".to_string(),
             },
             traces: schemas_map,
+            trace_index: HashMap::new(),
             logs: HashMap::new(),
             metrics: HashMap::new(),
             metric_exemplars: HashMap::new(),

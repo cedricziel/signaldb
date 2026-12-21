@@ -27,18 +27,41 @@ async fn whoami() -> Response {
 }
 
 /// A minimal Tempo/Loki-shaped body per path, just enough for the SDK's
-/// response types to deserialize. On `/api/v1/query`, a `rows` document
-/// (`get_trace`) gets one span; anything else the `search_trace_groups`
-/// table body.
+/// response types to deserialize. Bare trace lookups return grouped spans,
+/// bounded lookups return rows, and trace searches return a table.
 async fn behaviour(uri: axum::http::Uri, body: axum::body::Bytes) -> Response {
     let body = if uri.path().starts_with("/tempo/api/search") {
         serde_json::json!({"metrics": {}, "traces": []})
     } else if uri.path().starts_with("/api/v1/query") {
         let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-        if request["result"] == "rows" {
+        if request["result"] == "trace" {
+            assert!(request.get("range").is_none());
+            assert_eq!(
+                request["pipeline"][0]["where"],
+                serde_json::json!({
+                    "field": "trace_id", "op": "eq", "value": "abc123"
+                })
+            );
+            serde_json::json!({
+                "result": "trace",
+                "window": {"start_ns": i64::MIN, "end_ns": i64::MAX},
+                "traces": [{
+                    "trace_id": "abc123",
+                    "spans": [{
+                        "trace_id": "abc123", "span_id": "span1",
+                        "parent_span_id": "feedfacefeedface", "is_root": false,
+                        "span_name": "GET /", "service_name": "api",
+                        "status_code": "ok", "span_kind": "Server",
+                        "start_time_unix_nano": 0, "duration_nanos": 10_000_000_i64
+                    }]
+                }]
+            })
+        } else if request["result"] == "rows" {
+            assert_eq!(request["range"]["from"], "10000000000");
+            assert_eq!(request["range"]["to"], "20000000000");
             serde_json::json!({
                 "result": "rows",
-                "window": {"start_ns": 0, "end_ns": 1},
+                "window": {"start_ns": 10_000_000_000_i64, "end_ns": 20_000_000_000_i64},
                 "columns": [
                     {"name": "span_id", "type": "utf8"},
                     {"name": "parent_span_id", "type": "utf8"},
@@ -56,7 +79,7 @@ async fn behaviour(uri: axum::http::Uri, body: axum::body::Bytes) -> Response {
                 ],
                 "rows": [[
                     "span1", "feedfacefeedface", "GET /", "api", "ok", null,
-                    0, 10_000_000_i64, "Server", "{}", "{}", "{}", null,
+                    10_000_000_000_i64, 10_000_000_i64, "Server", "{}", "{}", "{}", null,
                 ]],
             })
         } else {
@@ -260,6 +283,25 @@ async fn get_trace_carries_a_ui_link_when_ui_base_url_is_configured() {
     assert_eq!(
         result["_links"]["ui"],
         "https://ui.example.com/traces/abc123?tenant=acme&dataset=production"
+    );
+}
+
+#[tokio::test]
+async fn get_trace_with_time_hints_reads_the_bounded_rows_response() {
+    let mut session = McpSession::open(app_with_ui_base_url(None).await).await;
+    let reply = session
+        .call_tool(
+            "get_trace",
+            serde_json::json!({
+                "trace_id":"abc123","tenant":"acme","dataset":"production","start":10,"end":20
+            }),
+        )
+        .await;
+    let result = tool_result_json(&reply);
+    assert_eq!(result["rootServiceName"], "api");
+    assert_eq!(
+        result["spanSets"][0]["spans"][0]["startTimeUnixNano"],
+        "10000000000"
     );
 }
 

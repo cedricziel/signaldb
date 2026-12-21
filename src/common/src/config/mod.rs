@@ -2222,6 +2222,27 @@ impl From<IcebergConfig> for SchemaConfig {
     }
 }
 
+/// Optional trace-ID posting lists. Shard count belongs to the table spec.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TraceIndexConfig {
+    pub enabled: bool,
+    #[serde(with = "humantime_serde")]
+    pub hot_window: Duration,
+    #[serde(with = "humantime_serde")]
+    pub refresh_interval: Duration,
+}
+
+impl Default for TraceIndexConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hot_window: Duration::from_secs(7200),
+            refresh_interval: Duration::from_secs(60),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Configuration {
     /// Database configuration (used for internal storage)
@@ -2252,6 +2273,8 @@ pub struct Configuration {
     /// Querier resource limits
     #[serde(default)]
     pub querier: QuerierConfig,
+    #[serde(default)]
+    pub trace_index: TraceIndexConfig,
     /// Writer commit-coalescing policy
     #[serde(default)]
     pub writer: WriterConfig,
@@ -2705,6 +2728,7 @@ impl Default for Configuration {
             profiling: ProfilingConfig::default(),
             compactor: CompactorConfig::default(),
             querier: QuerierConfig::default(),
+            trace_index: TraceIndexConfig::default(),
             writer: WriterConfig::default(),
             acceptor: AcceptorConfig::default(),
             mcp: McpConfig::default(),
@@ -3153,6 +3177,10 @@ impl Configuration {
             // Support both single-underscore (legacy) and double-underscore (new) env vars
             // Single underscore for simple configs: SIGNALDB_DATABASE_DSN
             .merge(Env::prefixed("SIGNALDB_").split("_"))
+            .merge(
+                Env::prefixed("SIGNALDB_TRACE_INDEX_")
+                    .map(|key| format!("trace_index.{key}").into()),
+            )
             // Double underscore for fields with underscores: SIGNALDB__COMPACTOR__TICK_INTERVAL
             .merge(Env::prefixed("SIGNALDB__").split("__"));
 
@@ -4135,6 +4163,41 @@ mod tests {
         assert_eq!(config.database.dsn, "sqlite://.data/signaldb.db");
         assert!(config.discovery.is_some());
         assert_eq!(config.discovery.unwrap().dsn, "sqlite::memory:");
+    }
+
+    #[test]
+    fn trace_index_stays_opt_in_until_ingest_gate_passes() {
+        let config = Configuration::default();
+        assert!(!config.trace_index.enabled);
+        assert_eq!(config.trace_index.hot_window.as_secs(), 7200);
+        assert_eq!(config.trace_index.refresh_interval.as_secs(), 60);
+        figment::Jail::expect_with(|_| {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(
+                file.path(),
+                "[trace_index]\nenabled = true\nhot_window = '3h'\nrefresh_interval = '20s'",
+            )
+            .unwrap();
+            let config = Configuration::load_from_path(file.path()).unwrap();
+            assert!(config.trace_index.enabled);
+            assert_eq!(config.trace_index.hot_window.as_secs(), 10800);
+            assert_eq!(config.trace_index.refresh_interval.as_secs(), 20);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn trace_index_environment_overrides() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("SIGNALDB_TRACE_INDEX_ENABLED", "true");
+            jail.set_env("SIGNALDB_TRACE_INDEX_HOT_WINDOW", "5h");
+            jail.set_env("SIGNALDB_TRACE_INDEX_REFRESH_INTERVAL", "30s");
+            let config = Configuration::load().unwrap();
+            assert!(config.trace_index.enabled);
+            assert_eq!(config.trace_index.hot_window.as_secs(), 18_000);
+            assert_eq!(config.trace_index.refresh_interval.as_secs(), 30);
+            Ok(())
+        });
     }
 
     #[test]

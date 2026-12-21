@@ -183,10 +183,10 @@ impl QueryArgs {
     }
 
     async fn run_get_trace(&self, trace_id: &str) -> anyhow::Result<()> {
-        use signaldb_sdk::trace_view::{tempo_trace_from_response, trace_document};
+        use signaldb_sdk::trace_view::{bare_trace_document, tempo_trace_from_response};
 
         // Bare IDs have no time hint. Keep older retained traces reachable.
-        let request = serde_json::from_value(trace_document(trace_id, "0", "now"))?;
+        let request = serde_json::from_value(bare_trace_document(trace_id))?;
         let response = submit_ir(
             &self.url,
             self.api_key.as_deref(),
@@ -451,7 +451,8 @@ where
                     eprintln!("tail cursor expired; restarting the tail");
                     pause(FOLLOW_POLL_INTERVAL).await;
                     if let Some(through) = delivered_through {
-                        request.range.from = through.saturating_add(1).to_string();
+                        request.range.as_mut().context("tail requires range")?.from =
+                            through.saturating_add(1).to_string();
                     }
                     if let Some(tail) = request.tail.as_mut() {
                         tail.cursor = None;
@@ -853,7 +854,7 @@ mod tests {
         let mut sent = Vec::new();
         let fetch = |request: QueryIrRequest| {
             let cursor = request.tail.clone().and_then(|t| t.cursor);
-            sent.push((cursor, request.range.from.clone()));
+            sent.push((cursor, request.range.as_ref().unwrap().from.clone()));
             let result = match sent.len() {
                 2..=6 => Err(errors.next().expect("error")),
                 n => {

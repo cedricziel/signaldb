@@ -173,10 +173,10 @@ fn lower_promql(expr: &Expr, params: &PromqlParams) -> Result<Document, LowerErr
     let mut document = Document {
         ir_version: IR_VERSION,
         from: pipe.from.to_string(),
-        range: Range {
+        range: Some(Range {
             from: start.into(),
             to: end.into(),
-        },
+        }),
         result: match pipe.shape {
             Shape::Series => ResultEnvelope::Series,
             Shape::Scalar => ResultEnvelope::Scalar,

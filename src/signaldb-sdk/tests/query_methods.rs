@@ -61,10 +61,10 @@ fn ir_request_round_trips_the_versioned_document() {
     let request = QueryIrRequest {
         ir_version: 1,
         from: "logs".to_string(),
-        range: QueryRange {
+        range: Some(QueryRange {
             from: "now-1h".to_string(),
             to: "now".to_string(),
-        },
+        }),
         result: "rows".to_string(),
         fields: None,
         focus: None,

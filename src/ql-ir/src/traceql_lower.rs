@@ -48,7 +48,7 @@ pub fn traceql_to_ir(query: &str, from: &str, to: &str) -> Result<Document, Lowe
     Ok(Document {
         ir_version: IR_VERSION,
         from: "traces".to_string(),
-        range: crate::ir_range(from, to),
+        range: Some(crate::ir_range(from, to)),
         result: ResultEnvelope::Rows,
         // No curated projection: the server's bounded default for `traces` is
         // what a Tempo-shaped caller wants, and naming columns here would

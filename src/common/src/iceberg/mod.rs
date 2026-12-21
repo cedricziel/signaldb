@@ -18,6 +18,7 @@ pub mod oldest_data;
 pub mod schemas;
 pub mod sort;
 pub mod table_manager;
+pub mod trace_index;
 
 /// Create an ObjectStoreBuilder from storage configuration
 pub(crate) fn create_object_store_builder_from_config(

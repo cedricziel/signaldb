@@ -83,6 +83,33 @@ If tenant creation returns HTTP 400 with `error` set to `validation_error`,
 check the response's `message` for the rejected field. Correct the request
 before waiting for the reconciler. It can only provision registered tenants.
 
+### Optional trace ID index
+
+Leave this off by default. The [ingest benchmark](../contributing/benchmarking.md)
+exceeded the 10% throughput loss budget. Enabling it provisions an extra
+Iceberg table and makes a successful index write a prerequisite for each
+trace commit.
+
+```toml
+[trace_index]
+enabled = false
+hot_window = "2h"
+refresh_interval = "1m"
+```
+
+The environment overrides are `SIGNALDB_TRACE_INDEX_ENABLED`,
+`SIGNALDB_TRACE_INDEX_HOT_WINDOW` and `SIGNALDB_TRACE_INDEX_REFRESH_INTERVAL`.
+Apply the same settings across services. Restart writers to change the
+deployment setting. Disabling it leaves existing index files in place.
+
+When enabled, ensuring `traces` also ensures `trace_index` in the same
+dataset. A new index starts unseeded. The initial coverage boundary rounds
+the activation time plus `refresh_interval` up to a whole UTC hour.
+Writers check the table's activation property on every commit. An empty
+`signaldb.trace_index.active_since` suspends index writes. An unavailable
+active index stalls trace commits until recovery or disablement. WAL replay
+can add duplicate postings, which are safe to read as a set.
+
 ## What a pass does
 
 1. Enumerate the tenant registry — config-defined tenants **and** tenants

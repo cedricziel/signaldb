@@ -56,6 +56,10 @@ pub struct QueryRange {
     pub to: String,
 }
 
+fn present_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<QueryRange>, D::Error> {
+    QueryRange::deserialize(d).map(Some)
+}
+
 /// A versioned Query IR request document.
 ///
 /// The `pipeline` stages are published as the IR's own stage grammar
@@ -72,7 +76,14 @@ pub struct QueryIrRequest {
     /// Scalar pseudo-source `time` or `constant`.
     #[schema(example = "logs")]
     pub from: String,
-    pub range: QueryRange,
+    /// Required except for a trace result with a single trace ID equality.
+    #[serde(
+        default,
+        deserialize_with = "present_range",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub range: Option<QueryRange>,
     /// Declared result envelope: `rows`, `series`, `table`, `heatmap`,
     /// (for the `profiles` source only) `flamegraph`, (for the `traces`
     /// source, irVersion 8+) `graph`, (irVersion 10+) `scalar`, or (for the
@@ -604,22 +615,50 @@ async fn query_ir_single(
     };
     let limits = &state.config().querier;
     let secret = state.config().auth.internal_service_key.as_deref();
+    let required_range = || {
+        req.range
+            .as_ref()
+            .ok_or_else(|| ApiError::bad_request("range is required"))
+    };
     let tailing = match &walked {
         Some(doc) if req.tail.is_some() => Some(super::query_tail::plan(
-            limits, secret, ctx, &document, doc, &req.range, now,
+            limits,
+            secret,
+            ctx,
+            &document,
+            doc,
+            required_range()?,
+            now,
         )?),
         _ => None,
     };
     let paging = match &walked {
         Some(doc) if tailing.is_none() => Some(super::query_paging::plan(
-            limits, secret, ctx, &document, doc, &req.range, now,
+            limits,
+            secret,
+            ctx,
+            &document,
+            doc,
+            required_range()?,
+            now,
         )?),
         _ => None,
     };
     let window = match (&tailing, &paging) {
         (Some(tailing), _) => tailing.window,
         (_, Some(paging)) => paging.window,
-        _ => resolve_window(&req.range, now)?,
+        _ => match &req.range {
+            Some(range) => resolve_window(range, now)?,
+            None => {
+                let doc: common::query_ir::Document = serde_json::from_value(document.clone())
+                    .map_err(|e| ApiError::bad_request(format!("invalid IR document: {e}")))?;
+                common::query_ir::check_structure(&doc).map_err(super::query_paging::ir_error)?;
+                ResolvedWindow {
+                    start_ns: i64::MIN,
+                    end_ns: i64::MAX,
+                }
+            }
+        },
     };
 
     // An introspection document is answered here, from the registry and the
@@ -703,13 +742,19 @@ async fn query_ir_single(
     response
         .warnings
         .extend(correlate_warnings(&correlate_report));
-    annotate_retention(
-        &mut response,
-        &state.config().compactor.retention,
-        ctx,
-        &req.from,
-        now,
-    );
+    if req.range.is_some() {
+        annotate_retention(
+            &mut response,
+            &state.config().compactor.retention,
+            ctx,
+            &req.from,
+            now,
+        );
+    } else {
+        // There is no range.from to warn about on a bare lookup.
+        response.retention =
+            QueryRetention::resolve(&state.config().compactor.retention, ctx, &req.from, now);
+    }
     Ok(axum::Json(response))
 }
 
@@ -934,7 +979,12 @@ async fn execute_inner_series_query(
     req: &QueryIrRequest,
     now_ns: i64,
 ) -> Result<(ResolvedWindow, Vec<common::query_ir::EvalSeries>), ApiError> {
-    let window = resolve_window(&req.range, now_ns)?;
+    let window = resolve_window(
+        req.range
+            .as_ref()
+            .ok_or_else(|| ApiError::bad_request("range is required"))?,
+        now_ns,
+    )?;
     let ticket = query_ir_ticket(ctx, req, now_ns)?;
     let (batches, _correlate_report) = execute_ticket(state, ticket).await?;
     let series = to_series(&batches)?;
@@ -3297,10 +3347,10 @@ mod tests {
             QueryIrRequest {
                 ir_version: 1,
                 from: "traces".to_string(),
-                range: QueryRange {
+                range: Some(QueryRange {
                     from: "now-1h".to_string(),
                     to: "now".to_string(),
-                },
+                }),
                 result: "series".to_string(),
                 fields: None,
                 pipeline: Vec::new(),
@@ -3319,10 +3369,10 @@ mod tests {
             QueryIrRequest {
                 ir_version: 1,
                 from: "logs".to_string(),
-                range: QueryRange {
+                range: Some(QueryRange {
                     from: "now-1h".to_string(),
                     to: "now".to_string(),
-                },
+                }),
                 result: "series".to_string(),
                 fields: None,
                 pipeline: Vec::new(),
@@ -3358,10 +3408,10 @@ mod tests {
             QueryIrRequest {
                 ir_version: 1,
                 from: "traces".to_string(),
-                range: QueryRange {
+                range: Some(QueryRange {
                     from: "now-1h".to_string(),
                     to: "now".to_string(),
-                },
+                }),
                 result: "series".to_string(),
                 fields: None,
                 pipeline: vec![serde_json::json!({

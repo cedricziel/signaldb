@@ -2,15 +2,15 @@
 
 pub(crate) use signaldb_sdk::trace_view::trace_from_response;
 
-/// Build the Query IR document `get_trace` submits: every span of one trace,
-/// defaulting to the last 30 days when no `start`/`end` hint is given (a
-/// trace opened by pasting its ID may be much older than any short default
-/// window).
+/// Preserve caller hints and search all retained hours when both are absent.
 pub(crate) fn trace_document(
     trace_id: &str,
     start: Option<i64>,
     end: Option<i64>,
 ) -> serde_json::Value {
+    if start.is_none() && end.is_none() {
+        return signaldb_sdk::trace_view::bare_trace_document(trace_id);
+    }
     let (range_from, range_to) = crate::server::range_bounds_ns(start, end, "now-30d");
     signaldb_sdk::trace_view::trace_document(trace_id, &range_from, &range_to)
 }
@@ -20,12 +20,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trace_document_defaults_to_the_last_30_days() {
+    fn trace_document_omits_range_without_hints() {
         let doc = trace_document("abc123", None, None);
-        assert_eq!(doc["range"]["from"], "now-30d");
-        assert_eq!(doc["range"]["to"], "now");
+        assert!(doc.get("range").is_none());
         assert_eq!(doc["from"], "traces");
-        assert_eq!(doc["result"], "rows");
+        assert_eq!(doc["result"], "trace");
     }
 
     #[test]
