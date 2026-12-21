@@ -693,8 +693,7 @@ fn claims_error(e: ClaimsVerificationError) -> ExchangeError {
 /// The ID-token algorithms the verifier accepts: whatever discovery
 /// advertises, minus `none` and HS*. `openidconnect` otherwise allows RS256
 /// only, which rejects every login from an IdP that signs with ES256, PS256 or
-/// EdDSA. HS* stays out because `openidconnect` 4.1.0 panics on an HMAC
-/// signature of the wrong length instead of returning an error.
+/// EdDSA. Keep HS* excluded so verification uses the provider's public keys.
 fn allowed_id_token_algs(advertised: &[CoreJwsSigningAlgorithm]) -> Vec<CoreJwsSigningAlgorithm> {
     use CoreJwsSigningAlgorithm::{HmacSha256, HmacSha384, HmacSha512, None as NoneAlg};
     let algs: Vec<_> = advertised

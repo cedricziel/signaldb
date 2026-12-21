@@ -266,7 +266,8 @@ rand = "0.10"
 # OIDC relying-party flow (change: oidc-login): discovery, JWKS, PKCE, ID
 # token validation. `reqwest` selects the crate's async client (its own
 # vendored `reqwest`/`rustls-tls`, independent of the workspace's `reqwest`).
-openidconnect = { version = "4.0.1", default-features = false, features = ["reqwest", "rustls-tls"] }
+# Return to crates.io once openidconnect releases its rsa 0.10 migration.
+openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004", default-features = false, features = ["reqwest", "rustls-tls"] }
 # HMAC-signs the OIDC pending-login cookie (state/nonce/PKCE-verifier,
 # change: oidc-login); pairs with `sha2`.
 hmac = "0.13"
