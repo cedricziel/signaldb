@@ -34,6 +34,7 @@ pub struct CleanupStats {
 ///
 /// WAL paths follow the pattern: `.wal/{tenant}/{dataset}/{signal}/`
 pub struct WalManager {
+    flush_runtime: Option<tokio::runtime::Handle>,
     /// Cache of WAL instances keyed by (tenant_id, dataset_id, signal_type)
     wals: Arc<Mutex<HashMap<WalKey, Arc<Wal>>>>,
     /// The legacy drain-only WAL [`Self::adopt_root_segments`] found, if any.
@@ -96,6 +97,7 @@ impl WalManager {
         profiles_config: WalConfig,
     ) -> Self {
         Self {
+            flush_runtime: None,
             wals: Arc::new(Mutex::new(HashMap::new())),
             legacy_wal: Arc::new(Mutex::new(None)),
             init_guards: Arc::new(Mutex::new(HashMap::new())),
@@ -109,6 +111,12 @@ impl WalManager {
             profiles_config,
             role: "unknown",
         }
+    }
+
+    /// Keep in-flight segment writes alive when a listener runtime stops.
+    pub fn with_flush_runtime(mut self, runtime: tokio::runtime::Handle) -> Self {
+        self.flush_runtime = Some(runtime);
+        self
     }
 
     /// Create a WalManager that uses the same base configuration for every
@@ -271,7 +279,7 @@ impl WalManager {
         let mut config = self.traces_config.clone();
         config.tenant_id = "default".to_string();
         config.dataset_id = "default".to_string();
-        let wal = Wal::new(config)
+        let wal = Wal::new_on(config, self.flush_runtime.clone())
             .await?
             .with_gauge_attribution(self.role, "_legacy");
         *legacy_wal = Some(Arc::new(wal));
@@ -384,7 +392,7 @@ impl WalManager {
         let wal_config = base_config.for_tenant_dataset(tenant_id, dataset_id, signal_type);
 
         // Initialize WAL
-        let mut wal = match Wal::new(wal_config).await {
+        let mut wal = match Wal::new_on(wal_config, self.flush_runtime.clone()).await {
             Ok(wal) => wal.with_gauge_attribution(self.role, signal_type),
             Err(e) => return Err(e),
         };

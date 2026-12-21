@@ -21,6 +21,10 @@ connection-pooling + round-robin discovery mechanics (the acceptor→writer
 forward uses rendezvous hashing on `ingest_id` instead; see
 `docs/architecture/flight-communication.md`).
 
+Bind all monolith listeners before registering peers. For services owned
+by a shared Flight transport, `stop_registration()` stops the heartbeat
+and removes the catalog row even while other tasks hold transport clones.
+
 Open `WriterIdentity` on the resolved writer WAL root before recovery. Pass it
 to `ServiceBootstrap::writer` for standalone startup or to the router's
 `register_writer_peer` in the monolith. Never hash a replacement writer's

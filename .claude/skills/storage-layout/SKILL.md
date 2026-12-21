@@ -26,6 +26,9 @@ and compression, the WAL directory/segment layout, and live-table schema
 evolution (including why the legacy → typed hop is a drop-and-recreate, not an
 evolution).
 
+Keep the monolith WAL flush runtime alive until both listener groups stop
+and the final flush completes.
+
 Read `docs/operations/wal-persistence.md` for WAL directory/segment layout,
 record framing, entry structure, replay behavior (including retries on I/O errors,
 corrupted-record handling, the pre-#932 single-WAL adoption, and `dead-letter/` artifact kinds),

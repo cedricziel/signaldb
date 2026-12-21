@@ -45,6 +45,10 @@ the sync again and can only succeed once the original delivery is durable.
 After restart, duplicate detection depends on the entries still present on
 that writer's volume and the configured deduplication window.
 
+In monolithic mode, in-flight segment writes continue on the supervisor
+runtime when a listener exceeds its graceful shutdown deadline. The
+acceptor and writer both flush after the listener groups stop.
+
 ### Service WAL Usage
 
 Each service keeps its WAL in a per-service subdirectory of the configured base directory (`[wal].wal_dir`, default `.data/wal`):
