@@ -697,6 +697,12 @@ mod tests {
                 .any(|v| v.as_str() == Some("password_enabled")),
             "LoginConfigResponse.password_enabled must be required: {required:?}"
         );
+        assert!(
+            required
+                .iter()
+                .any(|v| v.as_str() == Some("oidc_providers")),
+            "LoginConfigResponse.oidc_providers must be required: {required:?}"
+        );
     }
 
     /// The UI's login and logout reach the router through the generated

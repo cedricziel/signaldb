@@ -3670,6 +3670,91 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
             .unwrap()
             .to_string();
         assert_eq!(body["oidc"]["name"], expected_name);
+        assert_eq!(
+            body["oidc_providers"],
+            serde_json::json!([{
+                "id": DEFAULT_OIDC_PROVIDER_ID,
+                "name": expected_name,
+                "start_url": format!("/ui/session/oidc/{DEFAULT_OIDC_PROVIDER_ID}/start"),
+            }])
+        );
+        assert_eq!(body["oidc"], body["oidc_providers"][0]);
+    }
+
+    async fn probe_body(state: RouterAppState) -> serde_json::Value {
+        let response = create_router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/ui/session/config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn login_config_probe_lists_every_available_provider_in_config_order() {
+        let corp = MockServer::start().await;
+        let partner = MockServer::start().await;
+        mount_discovery_and_jwks(&corp, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        mount_discovery_and_jwks(&partner, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        let state = two_provider_state(
+            &corp,
+            &partner,
+            "corp-secret",
+            "partner-secret",
+            PublicEndpointsConfig::default(),
+        )
+        .await;
+
+        let body = probe_body(state).await;
+        let host = |server: &MockServer| {
+            Url::parse(&server.uri())
+                .unwrap()
+                .host_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            body["oidc_providers"],
+            serde_json::json!([
+                {"id": "corp", "name": host(&corp), "start_url": "/ui/session/oidc/corp/start"},
+                {"id": "partner", "name": host(&partner), "start_url": "/ui/session/oidc/partner/start"},
+            ])
+        );
+        assert_eq!(body["oidc"], body["oidc_providers"][0]);
+    }
+
+    #[tokio::test]
+    async fn login_config_probe_omits_unreachable_providers() {
+        let down = MockServer::start().await;
+        let up = MockServer::start().await;
+        mount_discovery_and_jwks(&up, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        let state = test_state(Some(list_config(vec![
+            provider("down", down.uri(), "down-secret"),
+            provider("up", up.uri(), "up-secret"),
+        ])))
+        .await;
+        wait_for_provider(&state, "up").await;
+
+        let body = probe_body(state).await;
+        let providers = body["oidc_providers"].as_array().unwrap();
+        assert_eq!(providers.len(), 1, "{body}");
+        assert_eq!(providers[0]["id"], "up");
+        assert_eq!(body["oidc"], body["oidc_providers"][0]);
+    }
+
+    #[tokio::test]
+    async fn login_config_probe_lists_no_providers_without_oidc() {
+        let body = probe_body(test_state(None).await).await;
+        assert_eq!(body["oidc_providers"], serde_json::json!([]));
+        assert_eq!(body["oidc"], serde_json::Value::Null);
     }
 
     /// Signs out a seeded session of the given kind against a provider
