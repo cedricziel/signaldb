@@ -209,7 +209,7 @@ describe("UserMenu", () => {
     }
   });
 
-  it("ignores a second Sign out click while the first is in flight", async () => {
+  it("ignores further Sign out clicks while the first is in flight, even after reopening the menu", async () => {
     let deleteCalls = 0;
     let resolveDelete = () => {};
     const fn = vi.fn().mockImplementation(async () => {
@@ -234,6 +234,15 @@ describe("UserMenu", () => {
       await userEvent.click(signOut);
       expect(signOut).toBeDisabled();
       await userEvent.click(signOut);
+      expect(deleteCalls).toBe(1);
+
+      // Closing and reopening the menu must not re-arm the button.
+      await userEvent.keyboard("{Escape}");
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /jane doe/i }));
+      const reopened = screen.getByRole("button", { name: "Sign out" });
+      expect(reopened).toBeDisabled();
+      await userEvent.click(reopened);
       expect(deleteCalls).toBe(1);
       resolveDelete();
     } finally {

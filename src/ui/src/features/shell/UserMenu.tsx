@@ -31,6 +31,11 @@ export function UserMenu({
   expanded = true,
 }: Props) {
   const [open, setOpen] = useState(false);
+  // Held here, not in the popover, so closing and reopening the menu
+  // mid-request can't reset it: a second click would get a 204 for the
+  // already-revoked session and navigate to /login over the first click's
+  // provider logout.
+  const [signingOut, setSigningOut] = useState(false);
   const toggle = () => setOpen((prev) => !prev);
   const close = () => setOpen(false);
 
@@ -75,7 +80,13 @@ export function UserMenu({
         </button>
       )}
       {open && (
-        <UserMenuPopover who={who} role={role} onClose={close} />
+        <UserMenuPopover
+          who={who}
+          role={role}
+          onClose={close}
+          signingOut={signingOut}
+          setSigningOut={setSigningOut}
+        />
       )}
     </span>
   );
@@ -85,16 +96,21 @@ interface PopoverProps {
   who: WhoamiIdentityResponse;
   role: string | undefined;
   onClose: () => void;
+  signingOut: boolean;
+  setSigningOut: (signingOut: boolean) => void;
 }
 
-function UserMenuPopover({ who, role, onClose }: PopoverProps) {
+function UserMenuPopover({
+  who,
+  role,
+  onClose,
+  signingOut,
+  setSigningOut,
+}: PopoverProps) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const backdropRef = useRef<HTMLSpanElement>(null);
   const [signOutError, setSignOutError] = useState<string | null>(null);
-  // A second click would get a 204 for the already-revoked session and
-  // navigate to /login over the first click's provider logout.
-  const [signingOut, setSigningOut] = useState(false);
   const [isDark, setIsDark] = useState(isDarkTheme());
 
   // Close on backdrop click or Escape
