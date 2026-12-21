@@ -969,7 +969,15 @@ inside `do_put` and live WALs fail segment rotation mid-flush.
 
 Closing is what actually frees the resources: the flush task holds clones of
 the WAL's buffer and segments, so dropping the `Arc<Wal>` alone stops nothing.
-`Wal::close` aborts the task, flushes once, and closes the segment files.
+`Wal::close` stops the timer, waits for any in-flight batch, flushes the
+remaining queue, and closes the segment files.
+
+Foreground requests and the timer share one flush lock per WAL. The task
+writing a batch owns the lock through `fsync`, so cancelling the caller
+leaves the write running. The batch stays queued until sync succeeds.
+A cursor tracks how many entries have already been appended, allowing a
+retry to resume after a write error or repeat a failed sync without
+appending the same entries twice.
 
 Eviction takes the same per-key init guard `get_wal` takes and holds it across
 check-remove-close, so a concurrent write cannot open a second instance over a

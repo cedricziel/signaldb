@@ -125,6 +125,8 @@ pub struct WalSegment {
     /// segments accept appends; legacy segments are read-only survivors that
     /// compaction rewrites into v1.
     format: SegmentFormat,
+    #[cfg(test)]
+    fail_sync: bool,
 }
 
 impl WalSegment {
@@ -171,6 +173,8 @@ impl WalSegment {
         );
 
         Ok(Self {
+            #[cfg(test)]
+            fail_sync: false,
             id: segment_id,
             path,
             data_path,
@@ -383,6 +387,8 @@ impl WalSegment {
         );
 
         Ok(Self {
+            #[cfg(test)]
+            fail_sync: false,
             id: segment_id,
             path,
             data_path,
@@ -694,6 +700,10 @@ impl WalSegment {
     /// The data file is synced before the entry log: an entry record that
     /// survives a crash must never point at data that did not.
     pub async fn sync(&self) -> Result<()> {
+        #[cfg(test)]
+        if self.fail_sync {
+            anyhow::bail!("injected segment sync failure");
+        }
         if let Some(ref data_file) = self.data_file {
             data_file
                 .sync_all()
@@ -710,19 +720,21 @@ impl WalSegment {
 
     /// Close the segment files, syncing them to disk first
     pub async fn close(&mut self) -> Result<()> {
-        if let Some(mut data_file) = self.data_file.take() {
+        if let Some(data_file) = &mut self.data_file {
             data_file.flush().await?;
             data_file
                 .sync_all()
                 .await
                 .context("Failed to fsync WAL data file on close")?;
         }
-        if let Some(mut file) = self.file.take() {
+        if let Some(file) = &mut self.file {
             file.flush().await?;
             file.sync_all()
                 .await
                 .context("Failed to fsync WAL segment file on close")?;
         }
+        self.data_file = None;
+        self.file = None;
         Ok(())
     }
 
@@ -906,8 +918,15 @@ impl Default for WalConfig {
     }
 }
 
-/// Type alias for WAL buffer entries (entry_id, operation, data, optional_metadata)
-type WalBuffer = Arc<RwLock<VecDeque<(Uuid, WalOperation, Bytes, Option<String>)>>>;
+type BufferedEntry = (Uuid, WalOperation, Bytes, Option<String>);
+
+#[derive(Default)]
+struct WalBuffer {
+    pending: RwLock<VecDeque<BufferedEntry>>,
+    // The lock serializes flushes through fsync. Keep the written prefix
+    // queued until then so a retry resumes without appending it twice.
+    written: Arc<Mutex<usize>>,
+}
 
 /// Seconds since the Unix epoch. A clock before the epoch yields 0 rather
 /// than a panic — this is called on the write path.
@@ -974,7 +993,7 @@ pub struct Wal {
     config: WalConfig,
     current_segment: Arc<Mutex<WalSegment>>,
     next_segment_id: Arc<Mutex<u64>>,
-    buffer: WalBuffer,
+    buffer: Arc<WalBuffer>,
     /// Handle to the background flush task, behind a lock because
     /// [`Wal::close`] must stop it through a shared `Arc<Wal>` — the only
     /// shape the manager ever hands out.
@@ -1151,7 +1170,7 @@ impl Wal {
             config: config.clone(),
             current_segment,
             next_segment_id: Arc::new(Mutex::new(next_id)),
-            buffer: Arc::new(RwLock::new(VecDeque::new())),
+            buffer: Arc::default(),
             flush_handle: std::sync::Mutex::new(None),
             segments: Arc::new(Mutex::new(all_segments)),
             last_append: std::sync::atomic::AtomicU64::new(unix_now_secs()),
@@ -1541,10 +1560,7 @@ impl Wal {
             loop {
                 interval.tick().await;
 
-                let should_flush = {
-                    let buffer = buffer.read().await;
-                    buffer.len() >= config.max_buffer_entries || !buffer.is_empty()
-                };
+                let should_flush = !buffer.pending.read().await.is_empty();
 
                 if should_flush
                     && let Err(e) = Self::flush_buffer(
@@ -1591,29 +1607,30 @@ impl Wal {
         self.flush_recovered_seed().await;
 
         let entry_id = Uuid::new_v4();
+        let operation_name = format!("{operation:?}");
+        // A failed flush leaves the batch queued. Apply backpressure before
+        // accepting more data if the disk stays unavailable.
+        let limit = self.config.max_buffer_entries.max(1);
+        let should_flush = loop {
+            let mut pending = self.buffer.pending.write().await;
+            if pending.len() < limit {
+                pending.push_back((entry_id, operation, data, metadata));
+                break pending.len() == limit;
+            }
+            drop(pending);
+            self.flush().await?;
+        };
         self.last_append
             .store(unix_now_secs(), std::sync::atomic::Ordering::Relaxed);
 
         {
             let metrics = crate::self_monitoring::app_metrics();
-            let attrs = [opentelemetry::KeyValue::new(
-                "operation",
-                format!("{operation:?}"),
-            )];
+            let attrs = [opentelemetry::KeyValue::new("operation", operation_name)];
             metrics.wal_entries_written.add(1, &attrs);
             metrics.wal_entries_pending.add(1, &self.gauge_attrs);
             self.belief
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-
-        // Add to buffer first for batching, checking the flush threshold
-        // under the same write-lock acquisition rather than re-locking to
-        // read the length back.
-        let should_flush = {
-            let mut buffer = self.buffer.write().await;
-            buffer.push_back((entry_id, operation, data, metadata));
-            buffer.len() >= self.config.max_buffer_entries
-        };
 
         if should_flush {
             Self::flush_buffer(
@@ -1631,25 +1648,53 @@ impl Wal {
 
     /// Flush buffered entries to WAL
     async fn flush_buffer(
-        buffer: &WalBuffer,
+        buffer: &Arc<WalBuffer>,
         current_segment: &Arc<Mutex<WalSegment>>,
         config: &WalConfig,
         next_segment_id: &Arc<Mutex<u64>>,
         segments: &Arc<Mutex<Vec<Arc<Mutex<WalSegment>>>>>,
     ) -> Result<()> {
-        let entries_to_flush = {
-            let mut buffer = buffer.write().await;
-            let mut entries = Vec::new();
-            while let Some(entry) = buffer.pop_front() {
-                entries.push(entry);
-            }
-            entries
-        };
-
-        if entries_to_flush.is_empty() {
+        let mut written = buffer.written.clone().lock_owned().await;
+        let count = buffer.pending.read().await.len();
+        if count == 0 {
             return Ok(());
         }
 
+        // Cancellation of a request or the background timer must not
+        // interrupt a segment rotation or release the barrier mid-write.
+        let buffer = buffer.clone();
+        let current_segment = current_segment.clone();
+        let next_segment_id = next_segment_id.clone();
+        let segments = segments.clone();
+        let config = config.clone();
+        tokio::spawn(async move {
+            Self::write_batch(
+                &buffer,
+                &mut written,
+                count,
+                &current_segment,
+                &config,
+                &next_segment_id,
+                &segments,
+            )
+            .await?;
+            buffer.pending.write().await.drain(..count);
+            *written = 0;
+            Ok(())
+        })
+        .await
+        .context("WAL flush task failed")?
+    }
+
+    async fn write_batch(
+        buffer: &WalBuffer,
+        written: &mut usize,
+        count: usize,
+        current_segment: &Mutex<WalSegment>,
+        config: &WalConfig,
+        next_segment_id: &Mutex<u64>,
+        segments: &Mutex<Vec<Arc<Mutex<WalSegment>>>>,
+    ) -> Result<()> {
         let mut segment = current_segment.lock().await;
 
         // Verify tenant/dataset isolation at runtime
@@ -1666,7 +1711,9 @@ impl Wal {
         let tenant_id = &config.tenant_id;
         let dataset_id = &config.dataset_id;
 
-        for (entry_id, operation, data, metadata) in entries_to_flush {
+        while *written < count {
+            let (entry_id, operation, data, metadata) =
+                buffer.pending.read().await[*written].clone();
             // Rotate when EITHER the entry-log or the payload data file would
             // exceed the segment size cap. The data file holds the payloads and
             // grows far faster than the log (which stores only fixed-size entry
@@ -1713,13 +1760,13 @@ impl Wal {
             segment
                 .append(entry_id, operation, &data, tenant_id, dataset_id, metadata)
                 .await?;
+            *written += 1;
         }
 
         // fsync once per flushed batch: callers treat a successful flush as
         // a durability guarantee (the acceptor ACKs OTLP exports on it), so
         // the entries must survive power loss, not just reach the page cache.
         segment.sync().await?;
-
         Ok(())
     }
 
@@ -1766,7 +1813,7 @@ impl Wal {
     /// closed, since [`Self::close`] flushes them into a segment belonging to
     /// an instance no eviction-driven drain loop iterates again.
     pub async fn buffered_entry_count(&self) -> usize {
-        self.buffer.read().await.len()
+        self.buffer.pending.read().await.len()
     }
 
     /// Force this WAL's last-append timestamp, for deterministic
@@ -1847,8 +1894,7 @@ impl Wal {
             handle.abort();
         }
 
-        // Flush after aborting, so the abort cannot land mid-write and the
-        // buffered entries are made durable exactly once, here.
+        // Join any batch started by the timer before closing its files.
         self.flush().await?;
 
         let segments = self.segments.lock().await;
@@ -2197,6 +2243,126 @@ mod tests {
     use datafusion::arrow::record_batch::RecordBatch;
     use std::sync::Arc;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn concurrent_flush_waits_for_a_cancelled_callers_batch() {
+        let dir = TempDir::new().unwrap();
+        let config = WalConfig::with_defaults(dir.path().into());
+        let wal = Wal::new(config.clone()).await.unwrap();
+        let id = wal
+            .append(
+                WalOperation::WriteLogs,
+                Bytes::from_static(b"payload"),
+                None,
+            )
+            .await
+            .unwrap();
+        let segment = wal.current_segment.lock().await;
+        {
+            let first = wal.flush();
+            tokio::pin!(first);
+            assert!(futures::poll!(&mut first).is_pending());
+            let second = wal.flush();
+            tokio::pin!(second);
+            assert!(futures::poll!(&mut second).is_pending());
+        }
+        drop(segment);
+        wal.flush().await.unwrap();
+        drop(wal);
+        let reopened = Wal::new(config).await.unwrap();
+        let entries = reopened.get_unprocessed_entries().await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, id);
+        assert_eq!(
+            reopened.read_entry_data(&entries[0]).await.unwrap(),
+            &b"payload"[..]
+        );
+    }
+
+    #[tokio::test]
+    async fn close_waits_for_the_background_flush_after_stopping_the_timer() {
+        let dir = TempDir::new().unwrap();
+        let config = WalConfig::with_defaults(dir.path().into());
+        let mut wal = Wal::new(config.clone()).await.unwrap();
+        let id = wal
+            .append(
+                WalOperation::WriteLogs,
+                Bytes::from_static(b"payload"),
+                None,
+            )
+            .await
+            .unwrap();
+        let segment = wal.current_segment.clone().lock_owned().await;
+        wal.start_background_flush();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while wal.buffer.written.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("timer should start its first flush");
+        {
+            let close = wal.close();
+            tokio::pin!(close);
+            assert!(futures::poll!(&mut close).is_pending());
+            drop(segment);
+            close.await.unwrap();
+        }
+        let reopened = Wal::new(config).await.unwrap();
+        let entries = reopened.get_unprocessed_entries().await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, id);
+    }
+
+    #[tokio::test]
+    async fn failed_sync_is_retried_without_duplicate_appends() {
+        let dir = TempDir::new().unwrap();
+        let wal = Wal::new(WalConfig::with_defaults(dir.path().into()))
+            .await
+            .unwrap();
+        let id = wal
+            .append(
+                WalOperation::WriteLogs,
+                Bytes::from_static(b"payload"),
+                None,
+            )
+            .await
+            .unwrap();
+        wal.current_segment.lock().await.fail_sync = true;
+        let (first, second) = tokio::join!(wal.flush(), wal.flush());
+        assert!(first.is_err());
+        assert!(second.is_err());
+        wal.current_segment.lock().await.fail_sync = false;
+        wal.flush().await.unwrap();
+        let entries = wal.get_unprocessed_entries().await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, id);
+    }
+
+    #[tokio::test]
+    async fn failed_threshold_flush_bounds_the_queue_until_recovery() {
+        let dir = TempDir::new().unwrap();
+        let wal = Wal::new(rotating_config(dir.path())).await.unwrap();
+        wal.current_segment.lock().await.fail_sync = true;
+        for _ in 0..3 {
+            assert!(
+                wal.append(WalOperation::WriteLogs, Bytes::from_static(b"first"), None)
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(wal.buffered_entry_count().await, 1);
+        wal.current_segment.lock().await.fail_sync = false;
+        wal.append(WalOperation::WriteLogs, Bytes::from_static(b"second"), None)
+            .await
+            .unwrap();
+        let entries = wal.get_unprocessed_entries().await.unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            wal.read_entry_data(&entries[1]).await.unwrap(),
+            &b"second"[..]
+        );
+    }
 
     #[test]
     fn wal_operation_signal_names_are_stable() {
