@@ -4,30 +4,26 @@ use std::process::Command;
 #[test]
 fn old_trace_lookup_preserves_tempo_json_and_includes_linked_span_details() {
     let mut server = mockito::Server::new();
-    let columns = [
-        "span_id",
-        "span_name",
-        "service_name",
-        "start_time_unix_nano",
-        "duration_nanos",
-        "span_kind",
-        "status_code",
-        "status_message",
-        "span_attributes",
-        "span_events",
-        "span_links",
-    ]
-    .map(|name| json!({"name": name, "type": "utf8"}));
     let response = json!({
-        "result": "rows",
-        "window": {"start_ns": 0, "end_ns": 1700000000000000000i64},
-        "columns": columns,
-        "rows": [[
-            "1", "GET /", "api", "946684800000000000", "5000000",
-            "Server", "ERROR", "upstream unavailable", {"http.status_code": 503},
-            [{"name":"exception","timestamp_unix_nano":"946684800000000001","attributes":{"retry":true}}],
-            [{"trace_id":"abc456","span_id":"2","attributes":{"reason":"retry"}}]
-        ]]
+        "result": "trace",
+        "window": {"start_ns": i64::MIN, "end_ns": i64::MAX},
+        "traces": [{
+            "trace_id": "abc123",
+            "spans": [{
+                "trace_id": "abc123",
+                "span_id": "1",
+                "span_name": "GET /",
+                "service_name": "api",
+                "start_time_unix_nano": "946684800000000000",
+                "duration_nanos": "5000000",
+                "span_kind": "Server",
+                "status_code": "ERROR",
+                "status_message": "upstream unavailable",
+                "span_attributes": {"http.status_code": 503},
+                "span_events": [{"name":"exception","timestamp_unix_nano":"946684800000000001","attributes":{"retry":true}}],
+                "span_links": [{"trace_id":"abc456","span_id":"2","attributes":{"reason":"retry"}}]
+            }]
+        }]
     });
     let request = server
         .mock("POST", "/api/v1/query")
@@ -35,10 +31,13 @@ fn old_trace_lookup_preserves_tempo_json_and_includes_linked_span_details() {
         .match_header("x-tenant-id", "acme")
         .match_header("x-dataset-id", "prod")
         .match_body(mockito::Matcher::PartialJson(json!({
-            "from": "traces", "result": "rows",
-            "range": {"from":"0","to":"now"},
+            "irVersion": 12, "from": "traces", "result": "trace",
             "pipeline": [{"where":{"field":"trace_id","op":"eq","value":"abc123"}}],
         })))
+        .match_request(|request| {
+            let body: Value = serde_json::from_slice(request.body().unwrap()).unwrap();
+            body.get("range").is_none()
+        })
         .with_header("content-type", "application/json")
         .with_body(response.to_string())
         .create();

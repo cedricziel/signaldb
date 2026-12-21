@@ -1,7 +1,7 @@
 //! # The IR document shape
 //!
 //! ```text
-//!   Document = { irVersion, from: Source, range, result, fields?, baseline?, pipeline: [Stage], page?, tail? }
+//!   Document = { irVersion, from: Source, range?, result, fields?, baseline?, pipeline: [Stage], page?, tail? }
 //! ```
 //!
 //! `from` is a **document-level field** (not a pipeline stage) that selects the
@@ -79,7 +79,13 @@ pub struct Document {
     pub ir_version: i64,
     /// The registered source name (resolved against the source registry).
     pub from: String,
-    pub range: Range,
+    /// May be omitted only for a single-trace lookup. Explicit null is invalid.
+    #[serde(
+        default,
+        deserialize_with = "present_range",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub range: Option<Range>,
     pub result: ResultEnvelope,
     /// Curated projection for `rows`/`table` (logical field names). When
     /// omitted, the server applies a bounded default set — never `SELECT *`.
@@ -120,7 +126,34 @@ pub struct Document {
     pub tail: Option<Tail>,
 }
 
+fn present_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Range>, D::Error> {
+    Range::deserialize(d).map(Some)
+}
+
 impl Document {
+    /// The only shape allowed to search all retained spans without a range.
+    pub fn bare_trace_id(&self) -> Option<&str> {
+        use super::predicate::{ComparisonOp, Predicate};
+        if self.range.is_some()
+            || self.result != ResultEnvelope::Trace
+            || self.from != "traces"
+            || self.page.is_some()
+            || self.tail.is_some()
+        {
+            return None;
+        }
+        let [Stage::Where(Predicate::Leaf(leaf))] = &self.pipeline[..] else {
+            return None;
+        };
+        if !matches!(leaf.field.as_str(), "trace_id" | "trace.id") || leaf.op != ComparisonOp::Eq {
+            return None;
+        }
+        leaf.value
+            .as_ref()?
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+    }
+
     /// The lowest `irVersion` that can carry this document's features.
     ///
     /// A builder should declare *this* rather than the server's maximum, so a

@@ -1053,9 +1053,8 @@ function TraceDetail({ state, update }: Props) {
           <>
             <h3>Trace not found</h3>
             <p>
-              <code>{state.trace}</code> wasn&rsquo;t found in the selected time
-              window or the last 30 days. Trace storage is scoped by time — if
-              you know roughly when it happened, widen the range and try again.
+              No retained spans were found for <code>{state.trace}</code> in
+              this dataset.
             </p>
           </>
         ) : (

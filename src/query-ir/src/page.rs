@@ -278,7 +278,13 @@ pub fn check(doc: &Document) -> Result<(), IrError> {
         );
     }
     if tail {
-        if doc.range.to.as_str().map(str::trim) != Some("now") {
+        if doc
+            .range
+            .as_ref()
+            .and_then(|r| r.to.as_str())
+            .map(str::trim)
+            != Some("now")
+        {
             return reject(
                 "range.to".to_string(),
                 "a tail follows the clock, so range.to must be `now`".to_string(),
