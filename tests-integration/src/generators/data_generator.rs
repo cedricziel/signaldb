@@ -270,7 +270,7 @@ fn create_trace_batch(
 /// caller-supplied ids, one span per id. Every other column is synthesized
 /// per row index as in [`create_trace_batch`]. The span timestamps are spread
 /// evenly across `[start_ts, end_ts]`.
-fn create_trace_batch_with_ids(
+pub fn create_trace_batch_with_ids(
     start_ts: i64,
     end_ts: i64,
     trace_id_values: &[String],

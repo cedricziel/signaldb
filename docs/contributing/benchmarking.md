@@ -73,7 +73,7 @@ interval and startup time make it unsuitable for measuring query latency.
 | `tests-integration` | `querier_read_paths`          | Trace lookup by id (unbounded, time-windowed, via a point index, and with/without the Parquet footer cache) and the trace-groups listing over a seeded Iceberg table; `recent_first_topk` times `ORDER BY timestamp DESC LIMIT n` over sequential files in every attestation state and prints what each scan opened and pruned (see [Declared sort orders](#declared-sort-orders-what-the-benchmark-shows)) |
 | `tests-integration` | `querier_service_read_paths` | The real querier (`QuerierFlightService::do_get` with router ticket formats): bloom-pruned `find_trace` with and without a time hint, `search_traces`, a PromQL range query (lowered to the Query IR) and a LogQL line filter through the actual engines |
 | `tests-integration` | `compaction`                  | `CompactionExecutor::execute_candidate` rewriting a set of small files                                                                            |
-| `tests-integration` | `trace_index_scaling`         | Point lookup against a prefix-sharded, bloom-filtered Parquet index at 10k → 1M traces                                                            |
+| `tests-integration` | `trace_index_scaling`         | Point lookup against a prefix-sharded Parquet index at 10k → 1M traces, [cold trace lookup](#cold-trace-lookup) and [index ingest cost](#index-ingest-cost)                                                            |
 
 The inputs come from shared fixtures: `common::testing::sample_trace_request`
 and friends for OTLP payloads, and `tests_integration::generators` for seeded
@@ -151,6 +151,86 @@ An `alert-threshold` of 150% flags a benchmark whose mean is 1.5× the
 previous run in the job summary. It does not fail the workflow yet: shared
 runners are noisy, and the threshold needs a few weeks of observed variance
 before it becomes a gate.
+
+## Cold trace lookup
+
+```bash
+cargo bench -p tests-integration --features benchmarks --bench trace_index_scaling -- cold_trace_lookup
+```
+
+This prototype compares timestamp-first and trace-ID-first layouts of the
+same 30 days of local Parquet data. Each hour has one file with four row
+groups of 64 spans. Every iteration starts a fresh DataFusion session with
+an explicit schema and planning-time statistics collection disabled. The
+OS page cache can stay warm. Timings include planning and the index query
+where applicable. The scan reports printed before timing cover span files
+only.
+
+The full scan visits all 720 hours. The indexed lookup reads the matching
+one of 16 prefix shards, combining a sorted base file and an append file
+with a replayed posting and a late posting. It scans the listed hours plus
+the two newest hours. One target hour overlaps that window, so four span
+files should be reached. All four cases must return the same three exact
+timestamps, including the hour found only in the append file.
+
+On DataFusion 56 the deterministic fixture produced these span scan counts.
+
+| Physical order | Lookup | Files reached | Groups skipped by statistics | Additional groups skipped by bloom filters | Groups left after both |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Timestamp first | Full | 720 | 0 | 2,799 | 81 of 2,880 |
+| Trace ID first | Full | 720 | 2,177 | 681 | 22 of 2,880 |
+| Timestamp first | Indexed | 4 | 0 | 12 | 4 of 16 |
+| Trace ID first | Indexed | 4 | 12 | 1 | 3 of 16 |
+
+Statistics run before bloom filters. In the full scan, sorting by ID lets
+statistics reject 2,177 groups early. Bloom filters already reject most
+nonmatching groups in timestamp order, so the net difference after both
+filters is 59 groups. With the index it is just one group. Only the index
+reduces the number of span files reached in this fixture.
+
+The prototype uses Hive directories
+to model partition pruning. It leaves the Iceberg sort order and the
+recent-first benchmark unchanged. It measures neither Iceberg commit cost
+nor the ingest threshold for enabling an index by default.
+
+## Index ingest cost
+
+```bash
+cargo bench -p tests-integration --features benchmarks --bench trace_index_scaling -- trace_index_ingest
+```
+
+Each iteration starts with empty tables in an in-memory Iceberg catalog.
+Both arms send ten successive commits of 1,024 spans through the trace
+writer. Each commit contains four spans per trace for 256 distinct trace IDs
+in one event hour. The indexed arm derives the sorted, distinct ID/hour
+pairs and commits the bloom-filtered companion table before each trace
+commit. Timing includes both commits and excludes fixture setup and final
+manifest checks. The checks require 10,240 live spans and, for the indexed
+arm, 2,560 live postings.
+
+The pinned Iceberg Arrow writer implements truncation only for integers.
+The prototype materializes the first hex digit as a third column and uses
+identity partitioning. That adds some encoding cost compared with native
+string truncation. It verifies all 16 files are written per cycle.
+It measures the file and commit overhead of this fan-out, without measuring
+prefix pruning, WAL processing or remote storage latency.
+
+Compare the central Criterion throughput estimates in spans per second.
+The proposed 10% limit requires `index_first / spans_only >= 0.90`.
+For elapsed time per commit cycle, divide each iteration time by ten.
+
+Three optimized runs on a shared x86-64 builder measured a median paired
+throughput loss of **37.35%**, above the proposed limit. Each run used ten
+samples per arm, spans alone first, with three seconds of warm-up and a
+ten-second measurement target. The bench profile used optimization level 2,
+16 codegen units and LTO disabled to fit the builder. Repeat on representative
+storage before deciding whether to enable the index by default.
+
+| Run | Spans alone (spans/s) | Index first (spans/s) | Throughput loss |
+| --- | ---: | ---: | ---: |
+| 1 | 222,346 | 139,289 | 37.35% |
+| 2 | 222,286 | 139,013 | 37.46% |
+| 3 | 223,345 | 141,674 | 36.57% |
 
 ## Declared sort orders: what the benchmark shows
 
