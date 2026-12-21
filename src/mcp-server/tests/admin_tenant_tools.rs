@@ -177,6 +177,15 @@ async fn tenant_manage_tools_name_the_scope_and_drop_the_human_session_caveat() 
             description.contains("tenant:manage"),
             "{name} must name the tenant:manage scope: {description}"
         );
+        if matches!(
+            *name,
+            "tenant_list_datasets" | "tenant_create_dataset" | "tenant_delete_dataset"
+        ) {
+            assert!(
+                description.contains("dataset:manage:<name>"),
+                "{name} must name the dataset grant: {description}"
+            );
+        }
         for stale in [
             "human-authenticated",
             "plain API key is denied",

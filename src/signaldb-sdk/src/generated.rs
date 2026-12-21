@@ -4426,6 +4426,9 @@ pub mod types {
     ///`MembershipResponse`
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
     pub struct MembershipResponse {
+        ///Explicit dataset:manage:<name> scopes on this membership.
+        #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+        pub dataset_grants: ::std::vec::Vec<::std::string::String>,
         pub email: ::std::string::String,
         /**`"local"` (granted via this API/CLI/MCP) or `"oidc_mapping"` (synced
         from an OIDC group claim, change: oidc-login). A local and a mapped
@@ -6273,6 +6276,9 @@ pub mod types {
     ///`UpsertMembershipRequest`
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
     pub struct UpsertMembershipRequest {
+        ///Replace dataset:manage:<name> scopes. Omit to preserve or send [] to clear.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub dataset_grants: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
         pub email: ::std::string::String,
         pub role: MembershipRole,
     }
@@ -17384,6 +17390,10 @@ pub mod types {
         }
         #[derive(Clone, Debug)]
         pub struct MembershipResponse {
+            dataset_grants: ::std::result::Result<
+                ::std::vec::Vec<::std::string::String>,
+                ::std::string::String,
+            >,
             email: ::std::result::Result<::std::string::String, ::std::string::String>,
             granted_by: ::std::result::Result<::std::string::String, ::std::string::String>,
             role: ::std::result::Result<super::MembershipRole, ::std::string::String>,
@@ -17392,6 +17402,7 @@ pub mod types {
         impl ::std::default::Default for MembershipResponse {
             fn default() -> Self {
                 Self {
+                    dataset_grants: Ok(Default::default()),
                     email: Err("no value supplied for email".to_string()),
                     granted_by: Err("no value supplied for granted_by".to_string()),
                     role: Err("no value supplied for role".to_string()),
@@ -17400,6 +17411,16 @@ pub mod types {
             }
         }
         impl MembershipResponse {
+            pub fn dataset_grants<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::vec::Vec<::std::string::String>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.dataset_grants = value.try_into().map_err(|e| {
+                    format!("error converting supplied value for dataset_grants: {e}")
+                });
+                self
+            }
             pub fn email<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<::std::string::String>,
@@ -17447,6 +17468,7 @@ pub mod types {
                 value: MembershipResponse,
             ) -> ::std::result::Result<Self, super::error::ConversionError> {
                 Ok(Self {
+                    dataset_grants: value.dataset_grants?,
                     email: value.email?,
                     granted_by: value.granted_by?,
                     role: value.role?,
@@ -17457,6 +17479,7 @@ pub mod types {
         impl ::std::convert::From<super::MembershipResponse> for MembershipResponse {
             fn from(value: super::MembershipResponse) -> Self {
                 Self {
+                    dataset_grants: Ok(value.dataset_grants),
                     email: Ok(value.email),
                     granted_by: Ok(value.granted_by),
                     role: Ok(value.role),
@@ -24084,18 +24107,35 @@ pub mod types {
         }
         #[derive(Clone, Debug)]
         pub struct UpsertMembershipRequest {
+            dataset_grants: ::std::result::Result<
+                ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+                ::std::string::String,
+            >,
             email: ::std::result::Result<::std::string::String, ::std::string::String>,
             role: ::std::result::Result<super::MembershipRole, ::std::string::String>,
         }
         impl ::std::default::Default for UpsertMembershipRequest {
             fn default() -> Self {
                 Self {
+                    dataset_grants: Ok(Default::default()),
                     email: Err("no value supplied for email".to_string()),
                     role: Err("no value supplied for role".to_string()),
                 }
             }
         }
         impl UpsertMembershipRequest {
+            pub fn dataset_grants<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<
+                        ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+                    >,
+                T::Error: ::std::fmt::Display,
+            {
+                self.dataset_grants = value.try_into().map_err(|e| {
+                    format!("error converting supplied value for dataset_grants: {e}")
+                });
+                self
+            }
             pub fn email<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<::std::string::String>,
@@ -24123,6 +24163,7 @@ pub mod types {
                 value: UpsertMembershipRequest,
             ) -> ::std::result::Result<Self, super::error::ConversionError> {
                 Ok(Self {
+                    dataset_grants: value.dataset_grants?,
                     email: value.email?,
                     role: value.role?,
                 })
@@ -24131,6 +24172,7 @@ pub mod types {
         impl ::std::convert::From<super::UpsertMembershipRequest> for UpsertMembershipRequest {
             fn from(value: super::UpsertMembershipRequest) -> Self {
                 Self {
+                    dataset_grants: Ok(value.dataset_grants),
                     email: Ok(value.email),
                     role: Ok(value.role),
                 }
@@ -31127,6 +31169,9 @@ pub mod builder {
                     ResponseValue::from_response(response).await?,
                 )),
                 409u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                422u16 => Err(Error::ErrorResponse(
                     ResponseValue::from_response(response).await?,
                 )),
                 429u16 => Err(Error::ErrorResponse(

@@ -18,6 +18,7 @@ import { QueryError } from "../../components/QueryError";
 import { toErrorMessage } from "../../api/http";
 import { ConfirmButton } from "../../components/ConfirmButton";
 import { Dialog } from "../../components/Dialog";
+import { DatasetGrants, datasetGrants } from "./DatasetGrants";
 import "./management.css";
 
 /** `ManagedTables["tables"]`'s element type. */
@@ -192,6 +193,9 @@ export function ManagementPanel({ who, onClose, onTenantCreated }: Props) {
                 <div>
                   <strong>{membership.email}</strong>
                   <span>{membership.role}</span>
+                  {membership.dataset_grants?.length ? (
+                    <span>{membership.dataset_grants.join(", ")}</span>
+                  ) : null}
                   <span>{grantSourceLabel(membership.granted_by)}</span>
                 </div>
                 {membership.user_id !== who.user?.id &&
@@ -223,7 +227,17 @@ export function ManagementPanel({ who, onClose, onTenantCreated }: Props) {
             event.preventDefault();
             const form = event.currentTarget;
             const data = new FormData(form);
+            const grants = datasetGrants(data);
+            if (data.has("clearGrants") && grants.length) {
+              setError("Enter dataset names or clear the grants, not both.");
+              return;
+            }
             upsertMembership(tenant, {
+              dataset_grants: data.has("clearGrants")
+                ? []
+                : grants.length
+                  ? grants
+                  : undefined,
               email: String(data.get("email") ?? "").trim(),
               role: String(data.get("role")) as "admin" | "member" | "viewer",
             })
@@ -245,6 +259,11 @@ export function ManagementPanel({ who, onClose, onTenantCreated }: Props) {
             <option value="member">Member</option>
             <option value="admin">Admin</option>
           </select>
+          <DatasetGrants />
+          <label>
+            <input type="checkbox" name="clearGrants" />
+            Clear dataset grants
+          </label>
           <button className="btn btn-primary">Add or update member</button>
         </form>
       </section>

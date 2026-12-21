@@ -86,6 +86,9 @@ skill's domain, not this one. The `[auth]` TOML surface lives in
   the key's **explicit** scopes, deliberately not
   `has_scope_or_unrestricted`. Human sessions never satisfy it; they go
   through membership roles.
+- Dataset creation, deletion and listing use `authz::dataset_management`.
+  Only explicit `dataset:manage:<name>` grants on keys or local memberships
+  supplement tenant administration. Keep `dataset_ids` restrictions separate.
 - `github-installations` handlers take a `TenantContextExtractor`, so they are
   excluded from the admin-key bypass (`is_admin_key_bypass_path` in
   `src/router/src/lib.rs`); routing the admin key to them 500s.

@@ -179,7 +179,14 @@ plain tenant API key, exactly like the query tools above:
 | `tenant_list_table_schemas`    | List the tenant's configured table schema types (distinct from `tenant_list_tables`, which lists what is actually provisioned).              |
 | `list_available_table_schemas` | List every table schema type SignalDB knows how to provision, regardless of tenant configuration.                                            |
 
-**Datasets, API keys, memberships, and schema** (management API) — need a
+For dataset management alone, pass `dataset:manage:staging` in the
+`scopes` of `tenant_create_api_key` or `tenant_update_api_key`, or in
+`dataset_grants` of `tenant_upsert_membership`. The respective list tools
+show these grants. Send `dataset_grants: []` to clear a member's grants.
+With only this grant, `tenant_list_datasets` shows just `staging` when it
+exists and creation and deletion are limited to that name.
+
+**Tenant-wide management** (datasets, API keys, memberships, and schema) needs a
 management credential: either a human session (a browser session cookie, or
 an OAuth access token — see [Claude.ai and ChatGPT](#claudeai-and-chatgpt-oauth-connector)
 below) holding the tenant-admin role or the instance-admin flag, or an API

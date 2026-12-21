@@ -982,6 +982,24 @@ pub async fn whoami(
         None => (None, Vec::new()),
     };
 
+    // A management-only key has no independent data access. Keep discovery
+    // consistent with the named datasets it can administer. Mixed keys and
+    // users retain the visibility of their independent scopes and roles.
+    let managed_names = ctx
+        .api_key_scopes
+        .as_deref()
+        .filter(|scopes| ctx.user_id.is_none() && !scopes.is_empty())
+        .and_then(|scopes| {
+            scopes
+                .iter()
+                .map(|s| common::auth::validation::managed_dataset(s).map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        });
+    let visible = ctx
+        .api_key_dataset_ids
+        .as_deref()
+        .or(managed_names.as_deref());
+
     // Config-defined tenants first (mirrors Authenticator precedence).
     if let Some(tc) = state
         .config()
@@ -1022,11 +1040,8 @@ pub async fn whoami(
                 return error_response(500, "Failed to resolve datasets".to_string());
             }
         }
-        let (datasets, default_dataset) = apply_dataset_restriction(
-            datasets,
-            default_dataset,
-            ctx.api_key_dataset_ids.as_deref(),
-        );
+        let (datasets, default_dataset) =
+            apply_dataset_restriction(datasets, default_dataset, visible);
         let response = WhoamiIdentityResponse {
             user,
             memberships,
@@ -1072,11 +1087,8 @@ pub async fn whoami(
             id: d.name,
         })
         .collect();
-    let (datasets, default_dataset) = apply_dataset_restriction(
-        datasets,
-        tenant.default_dataset,
-        ctx.api_key_dataset_ids.as_deref(),
-    );
+    let (datasets, default_dataset) =
+        apply_dataset_restriction(datasets, tenant.default_dataset, visible);
     let response = WhoamiIdentityResponse {
         user,
         memberships,

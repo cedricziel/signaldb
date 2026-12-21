@@ -281,6 +281,7 @@ The vocabulary is shared:
 | `processors:write`                                              | Creating, replacing, and deleting telemetry processors (tenant admin)                                                      |
 | `evals:read`                                                    | Listing and reading eval sets (see [Eval sets](eval-sets.md))                                                              |
 | `evals:write`                                                   | Creating, replacing, deleting, and appending to eval sets (tenant admin)                                                   |
+| `dataset:manage:<name>`                                         | List, create and delete the named dataset in this tenant                                                                  |
 | `tenant:manage`                                                 | The [tenant management API](#tenant-management-api) for the key's own tenant: datasets, API keys, memberships, schema view |
 
 Keys may additionally be restricted to a **set** of datasets within their
@@ -300,8 +301,8 @@ single-dataset restriction has no such precondition and behaves exactly as
 before this feature existed.
 
 Keys defined in `signaldb.toml` (and keys that predate scopes) carry no scope
-list and remain unrestricted for ingest, query, and schema access — with one
-deliberate exception: `tenant:manage` is **explicit only**. A legacy unscoped
+list and remain unrestricted for ingest, query, and schema access.
+Both `tenant:manage` and `dataset:manage:<name>` require explicit grants. A legacy unscoped
 key never gains tenant management, because those keys were minted before
 management existed for keys and silently widening them would be a security
 surprise. `tenant:manage` is also never grantable through OAuth consent (like
@@ -504,7 +505,7 @@ credential than any valid tenant key.
 the inside: its datasets, API keys, user memberships, and the registered
 logical/physical schema. Every request acts on the tenant of the caller's
 context; the path `tenant_id` must match it (`403` otherwise), so a caller can
-never reach another tenant. It accepts either of two credentials:
+never reach another tenant. Two kinds of credential can manage the whole tenant.
 
 - a **human principal** — a browser session cookie or an OAuth access token —
   holding the tenant-admin role in that tenant or the instance-admin flag
@@ -519,6 +520,37 @@ refused for **every** management-API operation, regardless of scope or
 role: a narrower, dataset-scoped grant does not get a workaround path to
 widen itself by creating or updating other credentials. Use an unrestricted
 credential for management operations.
+
+**Delegate management of specific datasets**
+
+A tenant administrator can grant `dataset:manage:staging` to an API key
+or a local member. This permits listing, creating and deleting `staging`
+in that tenant. The management list includes only granted names that exist.
+Creating or deleting another name returns `403`. The usual protections for
+default and configuration-backed datasets still apply. Grants match exact,
+case-sensitive names and remain in effect across deletion and recreation.
+Remove the grant before reusing a name for a different purpose.
+
+```sh
+signaldb-cli tenant api-key create --scope dataset:manage:staging
+signaldb-cli tenant membership set dev@example.org --role viewer \
+  --dataset-grant dataset:manage:staging
+signaldb-cli tenant membership list
+signaldb-cli tenant membership set dev@example.org --role viewer --clear-dataset-grants
+```
+
+Repeat `--scope` or `--dataset-grant` for several names. API keys store
+grants in `scopes`. The memberships API accepts and returns `dataset_grants`,
+an array such as `["dataset:manage:staging"]`. Supplying the array replaces
+the local grants, omitting it preserves them, and `[]` clears them. An SSO
+group role can coexist with these local grants. In the UI, enter comma-separated
+names under **Manage datasets by name** on the API key or membership form.
+For a management-only key, deselect the default ingestion scopes.
+
+These grants add management rights to existing roles and scopes. They
+grant no telemetry permissions or authority over other credentials. Use
+separate credentials for restricted data access and dataset administration.
+Tenant and instance administrators retain their existing privileges.
 
 Tenant _creation_ (`POST /api/v1/tenants`) stays instance-admin-only;
 API-key automation creates tenants through the admin API

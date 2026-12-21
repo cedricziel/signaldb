@@ -56,6 +56,13 @@ impl From<ValidationError> for AuthError {
     }
 }
 
+/// Return the exact dataset name from a well-formed management grant.
+/// Reject surrounding whitespace rather than accepting a different name.
+pub fn managed_dataset(scope: &str) -> Option<&str> {
+    let name = scope.strip_prefix("dataset:manage:")?;
+    (validate_id(name).ok()? == name).then_some(name)
+}
+
 /// Validate an API-key scope list against the shared vocabulary
 /// [`API_KEY_SCOPES`](super::API_KEY_SCOPES).
 ///
@@ -68,10 +75,9 @@ pub fn validate_scopes(scopes: &[String]) -> Result<(), ValidationError> {
     if scopes.is_empty() {
         return Err(ValidationError::NoScopes);
     }
-    match scopes
-        .iter()
-        .find(|scope| !super::API_KEY_SCOPES.contains(&scope.as_str()))
-    {
+    match scopes.iter().find(|scope| {
+        !super::API_KEY_SCOPES.contains(&scope.as_str()) && managed_dataset(scope).is_none()
+    }) {
         Some(scope) => Err(ValidationError::UnknownScope {
             scope: scope.clone(),
         }),

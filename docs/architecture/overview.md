@@ -464,7 +464,10 @@ same run id and file is deduplicated by the writer's ingest-id check. See
 The tenant management API (`/api/v1/*`, `endpoints/management.rs`)
 accepts a human principal (session or OAuth) with the tenant-admin role or
 instance-admin flag, or an API key carrying the explicit `tenant:manage` scope
-(`TenantContext::can_manage_via_key`); legacy unscoped keys stay out. Tenant
+(`TenantContext::can_manage_via_key`); legacy unscoped keys stay out.
+Dataset handlers also accept an exact `dataset:manage:<name>` scope from
+a key or local membership in the same tenant. The listing uses the same
+authorization decision as creation and deletion. Tenant
 creation, and attaching an existing GitHub App installation to a tenant
 (`endpoints/github.rs`'s `attach_github_installation` — it has no OAuth
 `code` to verify installation ownership with), remain instance-admin-only

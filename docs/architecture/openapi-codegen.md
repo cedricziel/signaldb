@@ -43,8 +43,9 @@ flowchart LR
 - **DTOs** live in [`signaldb-api`](../../src/signaldb-api/src/schemas.rs) as
   hand-written structs deriving `utoipa::ToSchema` (the instance-admin
   tenant/user DTOs under `/api/v1`) and, for the management
-  surface (tenant-admin session, `tenant:manage` key, or the break-glass
-  admin key with no tenant), in `src/router/src/endpoints/management.rs`.
+  surface, in `src/router/src/endpoints/management.rs`. Membership requests
+  can replace `dataset_grants`. The generated clients distinguish an omitted
+  field (preserve) from an empty array (clear).
   Field names and serde attributes define the JSON wire format; `ToSchema`
   makes each struct an OpenAPI component. `TenantResponse`,
   `ListTenantsResponse`, and `CreateTenantRequest` are handler-local structs

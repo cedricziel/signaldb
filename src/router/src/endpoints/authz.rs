@@ -110,3 +110,82 @@ pub(crate) async fn authorize_tenant_or_admin_key(
         }
     }
 }
+
+/// Dataset operations may use a narrower grant than tenant administration.
+/// A named grant can authorize creation before the dataset exists.
+pub(crate) enum DatasetManagement {
+    All,
+    Named(Vec<String>),
+}
+
+impl DatasetManagement {
+    pub(crate) fn allows(&self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Named(names) => names.iter().any(|allowed| allowed == name),
+        }
+    }
+}
+
+pub(crate) async fn dataset_management(
+    state: &RouterAppState,
+    headers: &HeaderMap,
+    ctx: Option<&TenantContext>,
+    tenant_id: &str,
+) -> Result<DatasetManagement, Box<Response>> {
+    let Some(ctx) = ctx else {
+        authorize_tenant_or_admin_key(state, headers, None, tenant_id).await?;
+        return Ok(DatasetManagement::All);
+    };
+    let denied = match authorize_tenant(ctx, tenant_id) {
+        Ok(()) => return Ok(DatasetManagement::All),
+        Err((status, message)) => Box::new(error(status, message)),
+    };
+    if ctx.tenant_id != tenant_id || ctx.api_key_dataset_ids.is_some() {
+        return Err(denied);
+    }
+    let scopes = match &ctx.user_id {
+        None => ctx.api_key_scopes.clone().unwrap_or_default(),
+        Some(user_id) => state
+            .catalog()
+            .get_tenant_membership(user_id, tenant_id)
+            .await
+            .map_err(|err| {
+                tracing::error!(%err, tenant_id, "dataset grant lookup failed");
+                Box::new(error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Unable to verify dataset grants",
+                ))
+            })?
+            .map(|m| m.dataset_grants)
+            .unwrap_or_default(),
+    };
+    let names: Vec<_> = scopes
+        .iter()
+        .filter_map(|s| common::auth::validation::managed_dataset(s).map(str::to_owned))
+        .collect();
+    if names.is_empty() {
+        return Err(denied);
+    }
+    Ok(DatasetManagement::Named(names))
+}
+
+pub(crate) async fn authorize_dataset(
+    state: &RouterAppState,
+    headers: &HeaderMap,
+    ctx: Option<&TenantContext>,
+    tenant_id: &str,
+    name: &str,
+) -> Result<(), Box<Response>> {
+    if dataset_management(state, headers, ctx, tenant_id)
+        .await?
+        .allows(name)
+    {
+        Ok(())
+    } else {
+        Err(Box::new(error(
+            StatusCode::FORBIDDEN,
+            "Dataset management grant required",
+        )))
+    }
+}

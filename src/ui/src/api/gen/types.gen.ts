@@ -2243,6 +2243,10 @@ export type ManageUpdateApiKeyRequest = {
 };
 
 export type MembershipResponse = {
+    /**
+     * Explicit dataset:manage:<name> scopes on this membership.
+     */
+    dataset_grants?: Array<string>;
     email: string;
     /**
      * `"local"` (granted via this API/CLI/MCP) or `"oidc_mapping"` (synced
@@ -3374,6 +3378,10 @@ export type UploadSummary = {
 };
 
 export type UpsertMembershipRequest = {
+    /**
+     * Replace dataset:manage:<name> scopes. Omit to preserve or send [] to clear.
+     */
+    dataset_grants?: Array<string> | null;
     email: string;
     role: MembershipRole;
 };
@@ -6246,7 +6254,7 @@ export type ListDatasetsErrors = {
      */
     401: ManageError;
     /**
-     * Tenant administrator role or tenant:manage scope required, and the tenant must match the caller
+     * Tenant administration or matching dataset:manage:<name> grant required within this tenant
      */
     403: ManageError;
     /**
@@ -6315,7 +6323,7 @@ export type CreateDatasetErrors = {
      */
     401: ManageError;
     /**
-     * Tenant administrator role or tenant:manage scope required, and the tenant must match the caller
+     * Tenant administration or matching dataset:manage:<name> grant required within this tenant
      */
     403: ManageError;
     /**
@@ -6384,7 +6392,7 @@ export type DeleteDatasetErrors = {
      */
     401: ManageError;
     /**
-     * Tenant administrator role or tenant:manage scope required, and the tenant must match the caller
+     * Tenant administration or matching dataset:manage:<name> grant required within this tenant
      */
     403: ManageError;
     /**
@@ -6801,6 +6809,10 @@ export type UpsertMembershipErrors = {
      * Last administrator cannot be demoted
      */
     409: ManageError;
+    /**
+     * Invalid dataset grant
+     */
+    422: ManageError;
     /**
      * The JSON envelope every [`ApiError`] responds with: `status` is
      * always `"error"`, `errorType` a stable low-cardinality code, `error` a

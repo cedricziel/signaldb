@@ -56,7 +56,8 @@ export type ApiKeyScope =
   | SchemaScope
   | ProcessorScope
   | EvalScope
-  | ManagementScope;
+  | ManagementScope
+  | `dataset:manage:${string}`;
 
 /** Scope picker groups with one-line descriptions, in display order. */
 export const SCOPE_GROUPS: ReadonlyArray<{
@@ -233,10 +234,17 @@ export const listMemberships = async (
 
 export const upsertMembership = async (
   tenant: string,
-  input: { email: string; role: ManagedMembership["role"] },
+  input: {
+    email: string;
+    role: ManagedMembership["role"];
+    dataset_grants?: string[];
+  },
 ): Promise<ManagedMembership> =>
   unwrap(
-    await generatedUpsertMembership({ path: { tenant_id: tenant }, body: input }),
+    await generatedUpsertMembership({
+      path: { tenant_id: tenant },
+      body: input,
+    }),
   );
 
 export const getSchema = async (): Promise<ManagedSchema> =>

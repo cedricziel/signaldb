@@ -404,7 +404,7 @@ struct CreateApiKeyParams {
     /// `metrics:write`, `logs:write`, `traces:write`, `profiles:write`,
     /// `traces:read`, `logs:read`, `metrics:read`, `profiles:read`,
     /// `schema:read`, `schema:write`, `processors:read`, `processors:write`,
-    /// `evals:read`, `evals:write`, `tenant:manage` (manage the key's own
+    /// `evals:read`, `evals:write`, `dataset:manage:<name>`, `tenant:manage` (manage the key's own
     /// tenant — datasets, API keys, memberships, schema — through the
     /// management API; explicit only, never implied by an unscoped key).
     scopes: Vec<String>,
@@ -1591,7 +1591,7 @@ struct TenantCreateApiKeyParams {
     /// `metrics:write`, `logs:write`, `traces:write`, `profiles:write`,
     /// `traces:read`, `logs:read`, `metrics:read`, `profiles:read`,
     /// `schema:read`, `schema:write`, `processors:read`, `processors:write`,
-    /// `evals:read`, `evals:write`, `tenant:manage` (manage this tenant's
+    /// `evals:read`, `evals:write`, `dataset:manage:<name>`, `tenant:manage` (manage this tenant's
     /// datasets, API keys, memberships, and schema view; explicit only).
     scopes: Vec<String>,
     /// Dataset set the key is restricted to (non-empty; a bare empty array
@@ -1668,6 +1668,8 @@ struct TenantUpsertMembershipParams {
     email: String,
     /// Role to grant.
     role: TenantMembershipRole,
+    /// Replace the member's dataset:manage:<name> grants. Omit to keep or send [] to clear.
+    dataset_grants: Option<Vec<String>>,
 }
 
 /// Parameters for `tenant_remove_membership`.
@@ -3804,7 +3806,7 @@ impl McpServer {
     // spec's "Unauthorized management call is denied cleanly" scenario. ----
 
     #[tool(
-        description = "List the caller's own tenant's datasets (management API; tenant-admin session or an API key carrying `tenant:manage`).",
+        description = "List the caller's own tenant's datasets (requires tenant admin, `tenant:manage`, or a matching `dataset:manage:<name>` grant).",
         annotations(read_only_hint = true)
     )]
     async fn tenant_list_datasets(
@@ -3824,7 +3826,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Create a dataset for the caller's own tenant (management API; tenant-admin session or an API key carrying `tenant:manage`)."
+        description = "Create a dataset for the caller's own tenant (requires tenant admin, `tenant:manage`, or a matching `dataset:manage:<name>` grant)."
     )]
     async fn tenant_create_dataset(
         &self,
@@ -3844,7 +3846,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Delete a dataset from the caller's own tenant, by name (management API; tenant-admin session or an API key carrying `tenant:manage`). Requires `confirm` equal to `dataset_name`.",
+        description = "Delete a dataset from the caller's own tenant, by name (requires tenant admin, `tenant:manage`, or a matching `dataset:manage:<name>` grant). Requires `confirm` equal to `dataset_name`.",
         annotations(destructive_hint = true, read_only_hint = false)
     )]
     async fn tenant_delete_dataset(
@@ -4009,6 +4011,7 @@ impl McpServer {
             .tenant_id(&p.tenant_id)
             .body(signaldb_sdk::types::UpsertMembershipRequest {
                 email: p.email,
+                dataset_grants: p.dataset_grants,
                 role,
             })
             .send()
@@ -9488,6 +9491,34 @@ mod tests {
             body["dataset_ids"],
             serde_json::json!(["production", "staging"])
         );
+    }
+
+    #[tokio::test]
+    async fn membership_tool_forwards_and_displays_dataset_grants() {
+        let (base_url, router) = mock_capturing_router(
+            "PUT /api/v1/tenants/acme/memberships",
+            200,
+            r#"{"user_id":"u1","email":"dev@example.com","role":"viewer","granted_by":"local","dataset_grants":["dataset:manage:staging"]}"#,
+        ).await;
+        let server = McpServer::new(base_url, std::time::Duration::from_secs(1));
+        let result = server
+            .tenant_upsert_membership(
+                Parameters(TenantUpsertMembershipParams {
+                    tenant_id: "acme".into(),
+                    email: "dev@example.com".into(),
+                    role: TenantMembershipRole::Viewer,
+                    dataset_grants: Some(vec!["dataset:manage:staging".into()]),
+                }),
+                Extension(valid_parts()),
+            )
+            .await
+            .unwrap();
+        let body = captured_json_body(&router.await.unwrap());
+        assert_eq!(
+            body["dataset_grants"],
+            serde_json::json!(["dataset:manage:staging"])
+        );
+        assert_eq!(text_json(&result)["dataset_grants"], body["dataset_grants"]);
     }
 
     #[tokio::test]

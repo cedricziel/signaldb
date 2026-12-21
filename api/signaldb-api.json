@@ -3171,7 +3171,7 @@
             }
           },
           "403": {
-            "description": "Tenant administrator role or tenant:manage scope required, and the tenant must match the caller",
+            "description": "Tenant administration or matching dataset:manage:<name> grant required within this tenant",
             "content": {
               "application/json": {
                 "schema": {
@@ -3261,7 +3261,7 @@
             }
           },
           "403": {
-            "description": "Tenant administrator role or tenant:manage scope required, and the tenant must match the caller",
+            "description": "Tenant administration or matching dataset:manage:<name> grant required within this tenant",
             "content": {
               "application/json": {
                 "schema": {
@@ -3335,7 +3335,7 @@
             }
           },
           "403": {
-            "description": "Tenant administrator role or tenant:manage scope required, and the tenant must match the caller",
+            "description": "Tenant administration or matching dataset:manage:<name> grant required within this tenant",
             "content": {
               "application/json": {
                 "schema": {
@@ -3818,6 +3818,16 @@
           },
           "409": {
             "description": "Last administrator cannot be demoted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManageError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid dataset grant",
             "content": {
               "application/json": {
                 "schema": {
@@ -11014,6 +11024,13 @@
           "granted_by"
         ],
         "properties": {
+          "dataset_grants": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Explicit dataset:manage:<name> scopes on this membership."
+          },
           "email": {
             "type": "string"
           },
@@ -13236,6 +13253,16 @@
           "role"
         ],
         "properties": {
+          "dataset_grants": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Replace dataset:manage:<name> scopes. Omit to preserve or send [] to clear."
+          },
           "email": {
             "type": "string"
           },

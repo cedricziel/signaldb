@@ -7,7 +7,9 @@
 //! no tenant at all (see [`crate::endpoints::authz`]).
 
 use crate::RouterAppState;
-use crate::endpoints::authz::authorize_tenant_or_admin_key;
+use crate::endpoints::authz::{
+    authorize_dataset, authorize_tenant_or_admin_key, dataset_management,
+};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -160,7 +162,7 @@ pub(crate) struct DatasetResponse {
         (status = 429, response = crate::endpoints::api_error::RateLimited),
         (status = 200, description = "List of datasets", body = [DatasetResponse]),
         (status = 401, description = "Missing or invalid credentials", body = ManageError),
-        (status = 403, description = "Tenant administrator role or tenant:manage scope required, and the tenant must match the caller", body = ManageError),
+        (status = 403, description = "Tenant administration or matching dataset:manage:<name> grant required within this tenant", body = ManageError),
         (status = 500, description = "Internal error", body = ManageError),
     )
 )]
@@ -170,16 +172,16 @@ pub(crate) async fn list_datasets(
     ctx: Option<axum::Extension<TenantContext>>,
     Path(tenant_id): Path<String>,
 ) -> Response {
-    if let Err(response) =
-        authorize_tenant_or_admin_key(&state, &headers, ctx.as_ref().map(|e| &e.0), &tenant_id)
-            .await
-    {
-        return *response;
-    }
+    let access =
+        match dataset_management(&state, &headers, ctx.as_ref().map(|e| &e.0), &tenant_id).await {
+            Ok(access) => access,
+            Err(response) => return *response,
+        };
     match state.catalog().get_datasets(&tenant_id).await {
         Ok(datasets) => Json(
             datasets
                 .into_iter()
+                .filter(|dataset| access.allows(&dataset.name))
                 .map(|dataset| DatasetResponse {
                     id: dataset.id,
                     name: dataset.name,
@@ -213,7 +215,7 @@ pub(crate) struct CreateDatasetRequest {
         (status = 201, description = "Dataset created", body = DatasetResponse),
         (status = 400, description = "Validation error", body = ManageError),
         (status = 401, description = "Missing or invalid credentials", body = ManageError),
-        (status = 403, description = "Tenant administrator role or tenant:manage scope required, and the tenant must match the caller", body = ManageError),
+        (status = 403, description = "Tenant administration or matching dataset:manage:<name> grant required within this tenant", body = ManageError),
         (status = 409, description = "Unable to create dataset", body = ManageError),
     )
 )]
@@ -224,9 +226,14 @@ pub(crate) async fn create_dataset(
     Path(tenant_id): Path<String>,
     Json(request): Json<CreateDatasetRequest>,
 ) -> Response {
-    if let Err(response) =
-        authorize_tenant_or_admin_key(&state, &headers, ctx.as_ref().map(|e| &e.0), &tenant_id)
-            .await
+    if let Err(response) = authorize_dataset(
+        &state,
+        &headers,
+        ctx.as_ref().map(|e| &e.0),
+        &tenant_id,
+        request.name.trim(),
+    )
+    .await
     {
         return *response;
     }
@@ -268,7 +275,7 @@ pub(crate) async fn create_dataset(
         (status = 429, response = crate::endpoints::api_error::RateLimited),
         (status = 204, description = "Dataset deleted"),
         (status = 401, description = "Missing or invalid credentials", body = ManageError),
-        (status = 403, description = "Tenant administrator role or tenant:manage scope required, and the tenant must match the caller", body = ManageError),
+        (status = 403, description = "Tenant administration or matching dataset:manage:<name> grant required within this tenant", body = ManageError),
         (status = 404, description = "Dataset not found", body = ManageError),
         (status = 409, description = "Dataset cannot be deleted", body = ManageError),
         (status = 500, description = "Internal error", body = ManageError),
@@ -280,9 +287,14 @@ pub(crate) async fn delete_dataset(
     ctx: Option<axum::Extension<TenantContext>>,
     Path((tenant_id, dataset_name)): Path<(String, String)>,
 ) -> Response {
-    if let Err(response) =
-        authorize_tenant_or_admin_key(&state, &headers, ctx.as_ref().map(|e| &e.0), &tenant_id)
-            .await
+    if let Err(response) = authorize_dataset(
+        &state,
+        &headers,
+        ctx.as_ref().map(|e| &e.0),
+        &tenant_id,
+        &dataset_name,
+    )
+    .await
     {
         return *response;
     }
@@ -814,6 +826,9 @@ pub(crate) async fn revoke_api_key(
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct MembershipResponse {
+    /// Explicit dataset:manage:<name> scopes on this membership.
+    #[serde(default)]
+    dataset_grants: Vec<String>,
     user_id: String,
     email: String,
     role: MembershipRole,
@@ -879,6 +894,7 @@ pub(crate) async fn list_memberships(
             user_id: user.id,
             email: user.email,
             role: membership.role,
+            dataset_grants: membership.dataset_grants,
             granted_by: membership.granted_by.to_string(),
         });
     }
@@ -887,6 +903,8 @@ pub(crate) async fn list_memberships(
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct UpsertMembershipRequest {
+    /// Replace dataset:manage:<name> scopes. Omit to preserve or send [] to clear.
+    dataset_grants: Option<Vec<String>>,
     email: String,
     role: MembershipRole,
 }
@@ -906,6 +924,7 @@ pub(crate) struct UpsertMembershipRequest {
         (status = 403, description = "Tenant administrator role or tenant:manage scope required, and the tenant must match the caller", body = ManageError),
         (status = 404, description = "User or tenant not found", body = ManageError),
         (status = 409, description = "Last administrator cannot be demoted", body = ManageError),
+        (status = 422, description = "Invalid dataset grant", body = ManageError),
         (status = 500, description = "Internal error", body = ManageError),
     )
 )]
@@ -921,6 +940,16 @@ pub(crate) async fn upsert_membership(
             .await
     {
         return *response;
+    }
+    if request.dataset_grants.as_ref().is_some_and(|grants| {
+        grants
+            .iter()
+            .any(|grant| common::auth::validation::managed_dataset(grant).is_none())
+    }) {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Expected dataset:manage:<name> grants",
+        );
     }
     let actor_user_id = ctx.as_ref().and_then(|e| e.0.user_id.clone());
     let user = match state.catalog().get_user_by_email(&request.email).await {
@@ -954,15 +983,21 @@ pub(crate) async fn upsert_membership(
     }
     match state
         .catalog()
-        .upsert_tenant_membership(&user.id, &tenant_id, request.role)
+        .upsert_membership_with_grants(
+            &user.id,
+            &tenant_id,
+            request.role,
+            request.dataset_grants.as_deref(),
+        )
         .await
     {
-        Ok(()) => {
+        Ok(dataset_grants) => {
             tracing::info!(actor_user_id = ?actor_user_id, tenant_id, target_user_id = user.id, role = %request.role, "membership updated via UX");
             Json(MembershipResponse {
                 user_id: user.id,
                 email: user.email,
                 role: request.role,
+                dataset_grants,
                 granted_by: GrantSource::Local.to_string(),
             })
             .into_response()
@@ -1067,6 +1102,7 @@ mod last_remaining_admin_tests {
             tenant_id: "acme".to_string(),
             role,
             granted_by,
+            dataset_grants: Vec::new(),
             created_at: chrono::Utc::now(),
         }
     }
@@ -1172,6 +1208,8 @@ mod key_scope_authorization_tests {
             .unwrap();
     }
 
+    const MEMBER_SESSION: &str = "sdbs_member-session";
+
     async fn test_app() -> axum::Router {
         let catalog = Catalog::new("sqlite::memory:").await.unwrap();
         let config = Configuration {
@@ -1199,6 +1237,19 @@ mod key_scope_authorization_tests {
             .upsert_tenant_membership(&user.id, "acme", MembershipRole::Member)
             .await
             .unwrap();
+        catalog
+            .upsert_tenant_membership(&user.id, "globex", MembershipRole::Member)
+            .await
+            .unwrap();
+        catalog
+            .create_user_session(
+                &user.id,
+                &common::auth::hash_session_token(MEMBER_SESSION),
+                chrono::Utc::now() + chrono::Duration::hours(1),
+                common::catalog::SessionOrigin::Unspecified,
+            )
+            .await
+            .unwrap();
         let admin = catalog
             .create_user("admin@example.com", Some("Admin"), Some(&hash), false)
             .await
@@ -1220,8 +1271,12 @@ mod key_scope_authorization_tests {
         let mut builder = Request::builder()
             .method(method)
             .uri(uri)
-            .header("authorization", format!("Bearer {key}"))
             .header("x-tenant-id", "acme");
+        builder = if key == MEMBER_SESSION {
+            builder.header("cookie", format!("{}={key}", common::auth::SESSION_COOKIE))
+        } else {
+            builder.header("authorization", format!("Bearer {key}"))
+        };
         let body = match body {
             Some(value) => {
                 builder = builder.header("content-type", "application/json");
@@ -1244,6 +1299,224 @@ mod key_scope_authorization_tests {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null)
         };
         (status, json)
+    }
+
+    #[tokio::test]
+    async fn dataset_grant_limits_key_to_one_name_and_tenant() {
+        let app = test_app().await;
+        let datasets = "/api/v1/tenants/acme/datasets";
+        let keys = "/api/v1/tenants/acme/api-keys";
+        for invalid in [
+            "dataset:manage:*",
+            "dataset:manage:",
+            "dataset:manage: staging",
+            "dataset:admin:staging",
+        ] {
+            assert_eq!(
+                call(
+                    &app,
+                    MANAGE_KEY,
+                    Method::POST,
+                    keys,
+                    Some(json!({"scopes":[invalid]}))
+                )
+                .await
+                .0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+        let (status, created) = call(
+            &app,
+            MANAGE_KEY,
+            Method::POST,
+            keys,
+            Some(json!({"scopes":["dataset:manage:staging"]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let key = created["key"].as_str().unwrap();
+        assert_eq!(
+            call(
+                &app,
+                key,
+                Method::POST,
+                datasets,
+                Some(json!({"name":"staging"}))
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+        let (status, listed) = call(&app, key, Method::GET, datasets, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["name"], "staging");
+        let (status, identity) = call(&app, key, Method::GET, "/api/v1/whoami", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(identity["datasets"].as_array().unwrap().len(), 1);
+        assert_eq!(identity["datasets"][0]["id"], "staging");
+        assert_eq!(
+            call(
+                &app,
+                key,
+                Method::POST,
+                datasets,
+                Some(json!({"name":"staging2"}))
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        for (method, path) in [
+            (Method::DELETE, "/api/v1/tenants/acme/datasets/production"),
+            (Method::DELETE, "/api/v1/tenants/globex/datasets/staging"),
+            (Method::GET, "/api/v1/tenants/globex/datasets"),
+            (Method::GET, keys),
+            (Method::GET, "/api/v1/tenants/acme/memberships"),
+        ] {
+            assert_eq!(
+                call(&app, key, method, path, None).await.0,
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            call(
+                &app,
+                key,
+                Method::DELETE,
+                &format!("{datasets}/staging"),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        let path = format!("{keys}/{}", created["id"].as_str().unwrap());
+        assert_eq!(
+            call(
+                &app,
+                MANAGE_KEY,
+                Method::PATCH,
+                &path,
+                Some(json!({"scopes":["logs:write"]}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&app, key, Method::GET, datasets, None).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn local_membership_grants_are_tenant_bound_and_revocable() {
+        let app = test_app().await;
+        let memberships = "/api/v1/tenants/acme/memberships";
+        let datasets = "/api/v1/tenants/acme/datasets";
+        let mut body = json!({"email":"member@example.com","role":"viewer","dataset_grants":["tenant:manage"]});
+        assert_eq!(
+            call(
+                &app,
+                MANAGE_KEY,
+                Method::PUT,
+                memberships,
+                Some(body.clone())
+            )
+            .await
+            .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        body["dataset_grants"] = json!(["dataset:manage:staging"]);
+        let (status, updated) = call(
+            &app,
+            MANAGE_KEY,
+            Method::PUT,
+            memberships,
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(updated["dataset_grants"], body["dataset_grants"]);
+        let (_, members) = call(&app, MANAGE_KEY, Method::GET, memberships, None).await;
+        assert!(members.as_array().unwrap().contains(&updated));
+        assert_eq!(
+            call(
+                &app,
+                MEMBER_SESSION,
+                Method::POST,
+                datasets,
+                Some(json!({"name":"staging"}))
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            call(&app, MEMBER_SESSION, Method::GET, datasets, None)
+                .await
+                .1
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            call(
+                &app,
+                MEMBER_SESSION,
+                Method::DELETE,
+                &format!("{datasets}/production"),
+                None
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(
+                &app,
+                MEMBER_SESSION,
+                Method::GET,
+                "/api/v1/tenants/globex/datasets",
+                None
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        // A valid session in both tenants must still resolve grants separately.
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/tenants/globex/datasets")
+                    .header("x-tenant-id", "globex")
+                    .header(
+                        "cookie",
+                        format!("{}={MEMBER_SESSION}", common::auth::SESSION_COOKIE),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        body["dataset_grants"] = json!([]);
+        assert_eq!(
+            call(&app, MANAGE_KEY, Method::PUT, memberships, Some(body))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&app, MEMBER_SESSION, Method::GET, datasets, None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
     }
 
     #[tokio::test]

@@ -47,7 +47,7 @@ use signaldb_sdk::types::ListTablesResponse;
 pub enum TenantSelfAction {
     /// Show the authenticated tenant (id, name, default dataset)
     Show(ConnectArgs),
-    /// List, create, or delete the tenant's datasets (needs `tenant:manage`)
+    /// List, create, or delete the tenant's datasets (tenant:manage or dataset:manage:<name>)
     Dataset {
         #[command(subcommand)]
         action: DatasetAction,
@@ -251,7 +251,8 @@ pub enum ApiKeyAction {
         /// Scope the key carries (repeatable, at least one): metrics:write,
         /// logs:write, traces:write, profiles:write, traces:read, logs:read,
         /// metrics:read, profiles:read, schema:read, schema:write,
-        /// tenant:manage (manage this tenant's datasets, keys, and members)
+        /// tenant:manage (manage this tenant's datasets, keys, and members),
+        /// dataset:manage:<name> (manage one named dataset)
         #[arg(long = "scope", required = true, value_name = "SCOPE")]
         scopes: Vec<String>,
         /// Restrict the key to these datasets of the tenant (repeatable);
@@ -436,6 +437,12 @@ pub enum MembershipAction {
         /// Role: admin, member, or viewer
         #[arg(long)]
         role: MembershipRole,
+        /// Replace management grants (repeat dataset:manage:<name> for each dataset)
+        #[arg(long = "dataset-grant", value_name = "SCOPE")]
+        dataset_grants: Option<Vec<String>>,
+        /// Remove all explicit dataset management grants
+        #[arg(long, conflicts_with = "dataset_grants")]
+        clear_dataset_grants: bool,
         #[command(flatten)]
         connect: ConnectArgs,
     },
@@ -466,6 +473,8 @@ impl MembershipAction {
             MembershipAction::Set {
                 email,
                 role,
+                dataset_grants,
+                clear_dataset_grants,
                 connect,
             } => {
                 let tenant_id = require_tenant_id(&connect)?;
@@ -473,7 +482,15 @@ impl MembershipAction {
                     .build_client()?
                     .upsert_membership()
                     .tenant_id(tenant_id)
-                    .body(UpsertMembershipRequest { email, role })
+                    .body(UpsertMembershipRequest {
+                        email,
+                        role,
+                        dataset_grants: if clear_dataset_grants {
+                            Some(Vec::new())
+                        } else {
+                            dataset_grants
+                        },
+                    })
                     .send()
                     .await;
                 print_json_response(v.map(|r| r.into_inner()), "upsert_membership")
@@ -947,6 +964,8 @@ mod tests {
                 "bob@example.com",
                 "--role",
                 "member",
+                "--dataset-grant",
+                "dataset:manage:staging",
             ],
             vec!["tenant", "membership", "remove", "user-1", "--yes"],
             vec!["tenant", "schema", "get"],
@@ -1273,7 +1292,8 @@ mod tests {
             .mock("PUT", "/api/v1/tenants/acme/memberships")
             .match_body(mockito::Matcher::Json(serde_json::json!({
                 "email": "bob@example.com",
-                "role": "member"
+                "role": "member",
+                "dataset_grants": ["dataset:manage:staging"]
             })))
             .with_status(200)
             .with_header("content-type", "application/json")
@@ -1343,6 +1363,8 @@ mod tests {
         MembershipAction::Set {
             email: "bob@example.com".into(),
             role: MembershipRole::Member,
+            dataset_grants: Some(vec!["dataset:manage:staging".into()]),
+            clear_dataset_grants: false,
             connect: connect(),
         }
         .run()

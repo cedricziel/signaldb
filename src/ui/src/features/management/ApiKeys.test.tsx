@@ -371,35 +371,45 @@ describe("ApiKeys page", () => {
     expect(management).toHaveTextContent(/datasets, keys, and members/i);
   });
 
-  it("creates a key with the tenant:manage scope", async () => {
-    const fetchMock = stubFetchRoutes([
-      { match: "/api/v1/whoami", body: WHOAMI_ADMIN },
-      { match: API_KEYS_PATH, method: "GET", body: [] },
-      { match: API_KEYS_PATH, method: "POST", body: { key: "sdbk_manage" } },
-    ]);
-    renderApiKeys();
-    await waitFor(() =>
-      expect(screen.getByText("Create API key")).toBeInTheDocument(),
-    );
+  it.each(["tenant:manage", "dataset:manage:staging"])(
+    "creates a key with only %s",
+    async (grant) => {
+      const fetchMock = stubFetchRoutes([
+        { match: "/api/v1/whoami", body: WHOAMI_ADMIN },
+        { match: API_KEYS_PATH, method: "GET", body: [] },
+        { match: API_KEYS_PATH, method: "POST", body: { key: "sdbk_manage" } },
+      ]);
+      renderApiKeys();
+      await waitFor(() =>
+        expect(screen.getByText("Create API key")).toBeInTheDocument(),
+      );
 
-    // Deselect the default ingestion scopes, pick only tenant:manage.
-    for (const scope of [
-      "metrics:write",
-      "logs:write",
-      "traces:write",
-      "profiles:write",
-    ]) {
-      await userEvent.click(screen.getByLabelText(scope));
-    }
-    await userEvent.click(screen.getByLabelText("tenant:manage"));
-    await userEvent.click(screen.getByText("Create API key"));
+      // Select only the requested management grant.
+      for (const scope of [
+        "metrics:write",
+        "logs:write",
+        "traces:write",
+        "profiles:write",
+      ]) {
+        await userEvent.click(screen.getByLabelText(scope));
+      }
+      if (grant === "tenant:manage") {
+        await userEvent.click(screen.getByLabelText("tenant:manage"));
+      } else {
+        await userEvent.type(
+          screen.getByLabelText("Manage datasets by name"),
+          "staging",
+        );
+      }
+      await userEvent.click(screen.getByText("Create API key"));
 
-    await waitFor(() =>
-      expect(findFetchCall(fetchMock, "/api-keys", "POST")).toBeDefined(),
-    );
-    const post = findFetchCall(fetchMock, "/api-keys", "POST")!;
-    expect(await post.clone().json()).toEqual({ scopes: ["tenant:manage"] });
-  });
+      await waitFor(() =>
+        expect(findFetchCall(fetchMock, "/api-keys", "POST")).toBeDefined(),
+      );
+      const post = findFetchCall(fetchMock, "/api-keys", "POST")!;
+      expect(await post.clone().json()).toEqual({ scopes: [grant] });
+    },
+  );
 
   it("creates a key with schema scopes", async () => {
     const fetchMock = stubFetchRoutes([

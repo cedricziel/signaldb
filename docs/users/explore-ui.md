@@ -1343,6 +1343,13 @@ and **Edit scopes** on a live key changes them in place (via
 `PATCH /api/v1/tenants/{id}/api-keys/{key_id}`) without rotating
 the secret; the change applies to the key's next request.
 
+Use **Manage datasets by name** on the key form or in **Members** to
+delegate creation and deletion of specific datasets. Enter names separated
+by commas. Members keep their grants when you leave this field blank.
+Select **Clear dataset grants** to remove them. On the key form, clearing
+the names removes those scopes. A data access restriction disables management
+operations. See [Tenant management](authentication.md#tenant-management-api).
+
 Creating a key shows the secret once in a modal with a copy button;
 revoking is immediate and irreversible, and revoked keys cannot be edited.
 
