@@ -163,7 +163,7 @@ group claim to tenant memberships, re-applied at every login:
 ```toml
 [auth.oidc]
 # ...
-group_claim = "groups"   # the ID-token/userinfo claim carrying the user's groups
+group_claim = "groups"   # the claim carrying the user's groups (ID token, or userinfo as a fallback)
 
 [[auth.oidc.group_mappings]]
 group = "observability-admins"
@@ -198,6 +198,33 @@ How mapped memberships behave:
 
 `group_mappings` requires `group_claim` to be set — configuring mappings
 without it is a startup error.
+
+## Where SignalDB reads identity claims
+
+SignalDB reads `email`, `email_verified`, `name` and the configured
+`group_claim` from the ID token first. Some providers put some of these only
+in the userinfo response, most often groups. When the ID token lacks `email`,
+`email_verified` or the configured group claim, and the provider's discovery
+document advertises a `userinfo_endpoint`, SignalDB calls that endpoint with
+the access token from the login:
+
+- **The ID token wins.** Userinfo only fills claims the ID token lacks.
+  `email_verified` from userinfo counts only for the email userinfo itself
+  asserts.
+- **The response must be for the same user.** A userinfo `sub` that differs
+  from the ID token's refuses the login. A signed (JWT) userinfo response is
+  accepted only when its signature verifies against the provider's keys.
+- **A userinfo failure never revokes mapped memberships.** If the call fails
+  (network error, non-2xx status) while `group_claim` is set and the ID token
+  lacks it, the login is refused with the generic SSO error and memberships
+  stay as they were. Otherwise the login continues on the ID-token claims and
+  a warning is logged.
+- **No call when nothing is missing.** An ID token that carries all of those
+  claims never triggers a userinfo request.
+
+SignalDB requests the scopes `openid email profile`. If your provider releases
+groups only for an extra scope, add the group claim to the ID token or the
+userinfo response in the provider's client settings instead.
 
 ## Require re-authentication or MFA (optional)
 

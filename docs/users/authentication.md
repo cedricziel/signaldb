@@ -146,8 +146,9 @@ domains are allowed to self-provision this way.
 a password and your provider asserts the **same, verified** email, your first
 SSO login links the two: afterward either door (password or SSO) reaches the
 same account and the same memberships. SignalDB only links on a
-provider-asserted `email_verified: true`; an unverified email is treated as no
-match, so it can never take over an existing account.
+provider-asserted `email_verified: true`, read from the ID token or, when the
+ID token omits it, from the provider's userinfo endpoint. An unverified email
+is treated as no match, so it can never take over an existing account.
 
 **SSO-only accounts and the password form.** An account created via SSO has no
 password, so the email/password form will not log it in — submitting any

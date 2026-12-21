@@ -20,7 +20,8 @@ publish = false
 #     cargo hakari generate && cargo machete --with-metadata workspace-hack
 [package.metadata.cargo-machete]
 ignored = [
-    "arrow", "arrow-array", "arrow-schema", "async-compression", "aws-lc-rs", "axum",
+    "ahash", "arrow", "arrow-array", "arrow-schema", "async-compression", "aws-lc-rs",
+    "axum",
     "axum-core", "bigdecimal", "bitflags", "block-buffer", "cc", "chrono", "clap",
     "clap_builder",
     "compression-codecs", "crc32fast", "crypto-bigint",
@@ -35,21 +36,23 @@ ignored = [
     "getrandom-6f8ce4dd05d13bba", "getrandom-9fbad63c4bcf4a8f", "hashbrown",
     "hybrid-array", "hyper", "hyper-rustls", "hyper-util", "indexmap",
     "itertools-3575ec1268b04181", "itertools-582f2526e08bb6a0", "lazy_static", "libc",
-    "linux-raw-sys", "log", "md-5", "memchr", "mio", "num-bigint", "num-iter",
+    "linux-raw-sys", "log", "md-5", "memchr", "mio", "num", "num-bigint", "num-iter",
     "num-traits",
     "object_store", "once_cell", "opentelemetry", "opentelemetry-proto",
     "opentelemetry_sdk", "petgraph", "proc-macro2", "prost", "prost-types", "pyroscope",
     "quote", "rand", "regex",
     "regex-automata", "regex-syntax", "reqwest", "rmcp", "rustix", "rustls",
     "rustls-pki-types", "rustls-webpki", "serde", "serde_core", "serde_json",
-    "sha2-93f6ce9d446188ac", "sha2-a6292c17cd707f01", "simdutf8", "slab", "spin",
-    "sqlparser", "stable_deref_trait", "subtle", "syn-7b89eefb6aaa9bf3",
+    "sha2-93f6ce9d446188ac", "sha2-a6292c17cd707f01", "simdutf8", "slab", "smallvec",
+    "spin",
+    "sqlparser", "stable_deref_trait", "strum", "subtle", "syn-7b89eefb6aaa9bf3",
     "syn-f595c2ba2a3f28df", "sync_wrapper", "thiserror", "tikv-jemalloc-sys", "time",
-    "time-macros", "tokio", "tokio-rustls", "tokio-stream", "tokio-util", "tonic",
+    "time-macros", "tokio", "tokio-rustls", "tokio-stream", "tokio-util",
+    "toml_datetime", "toml_parser", "tonic",
     "tower",
     "tower-http", "tracing", "tracing-core", "tracing-log", "tracing-subscriber",
     "twox-hash", "url", "uuid", "winapi", "windows-sys-26f2e2773eea2a46",
-    "windows-sys-d4189bed749088b6", "zerocopy", "zeroize",
+    "windows-sys-d4189bed749088b6", "winnow", "zerocopy", "zeroize",
 ]
 
 # The parts of the file between the BEGIN HAKARI SECTION and END HAKARI SECTION comments
@@ -57,6 +60,7 @@ ignored = [
 
 ### BEGIN HAKARI SECTION
 [dependencies]
+ahash = { version = "0.8", features = ["serde"] }
 arrow = { version = "60", features = ["canonical_extension_types", "chrono-tz", "ipc_compression", "prettyprint"] }
 arrow-array = { version = "60", default-features = false, features = ["chrono-tz"] }
 arrow-schema = { version = "60", default-features = false, features = ["canonical_extension_types"] }
@@ -112,7 +116,8 @@ lazy_static = { version = "1", default-features = false, features = ["spin_no_st
 log = { version = "0.4", default-features = false, features = ["std"] }
 md-5 = { version = "0.11" }
 memchr = { version = "2" }
-num-bigint = { version = "0.4", default-features = false, features = ["serde", "std"] }
+num = { version = "0.4" }
+num-bigint = { version = "0.4", features = ["serde"] }
 num-iter = { version = "0.1", default-features = false, features = ["i128", "std"] }
 num-traits = { version = "0.2", features = ["i128", "libm"] }
 object_store = { version = "0.14", features = ["aws", "azure", "gcp"] }
@@ -127,19 +132,21 @@ prost-types = { version = "0.14" }
 quote = { version = "1" }
 rand = { version = "0.9" }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", features = ["blocking", "form", "json", "query", "stream"] }
 rmcp = { version = "3", features = ["client", "transport-io", "transport-streamable-http-server"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
-serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 sha2-93f6ce9d446188ac = { package = "sha2", version = "0.10", features = ["oid"] }
 sha2-a6292c17cd707f01 = { package = "sha2", version = "0.11", features = ["zeroize"] }
 slab = { version = "0.4" }
+smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
 spin = { version = "0.9" }
 sqlparser = { version = "0.63", features = ["visitor"] }
+strum = { version = "0.28", features = ["derive"] }
 subtle = { version = "2", features = ["const-generics"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }
@@ -149,6 +156,8 @@ time = { version = "0.3", features = ["local-offset", "macros", "serde-well-know
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "parking_lot", "process", "rt-multi-thread", "signal", "test-util"] }
 tokio-stream = { version = "0.1", features = ["fs", "net", "sync"] }
 tokio-util = { version = "0.7", features = ["codec", "io-util"] }
+toml_datetime = { version = "1", features = ["serde"] }
+toml_parser = { version = "1" }
 tonic = { version = "0.14", features = ["gzip", "zstd"] }
 tower = { version = "0.5", default-features = false, features = ["balance", "buffer", "limit", "load-shed", "log"] }
 tower-http = { version = "0.7", features = ["cors", "decompression-gzip", "decompression-zstd", "fs"] }
@@ -159,10 +168,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 twox-hash = { version = "2" }
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["js", "serde", "v1", "v4"] }
+winnow = { version = "1" }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [build-dependencies]
+ahash = { version = "0.8", features = ["serde"] }
 arrow = { version = "60", features = ["canonical_extension_types", "chrono-tz", "ipc_compression", "prettyprint"] }
 arrow-array = { version = "60", default-features = false, features = ["chrono-tz"] }
 arrow-schema = { version = "60", default-features = false, features = ["canonical_extension_types"] }
@@ -218,7 +229,8 @@ lazy_static = { version = "1", default-features = false, features = ["spin_no_st
 log = { version = "0.4", default-features = false, features = ["std"] }
 md-5 = { version = "0.11" }
 memchr = { version = "2" }
-num-bigint = { version = "0.4", default-features = false, features = ["serde", "std"] }
+num = { version = "0.4" }
+num-bigint = { version = "0.4", features = ["serde"] }
 num-iter = { version = "0.1", default-features = false, features = ["i128", "std"] }
 num-traits = { version = "0.2", features = ["i128", "libm"] }
 object_store = { version = "0.14", features = ["aws", "azure", "gcp"] }
@@ -233,19 +245,21 @@ prost-types = { version = "0.14" }
 quote = { version = "1" }
 rand = { version = "0.9" }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", features = ["blocking", "form", "json", "query", "stream"] }
 rmcp = { version = "3", features = ["client", "transport-io", "transport-streamable-http-server"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
-serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 sha2-93f6ce9d446188ac = { package = "sha2", version = "0.10", features = ["oid"] }
 sha2-a6292c17cd707f01 = { package = "sha2", version = "0.11", features = ["zeroize"] }
 slab = { version = "0.4" }
+smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
 spin = { version = "0.9" }
 sqlparser = { version = "0.63", features = ["visitor"] }
+strum = { version = "0.28", features = ["derive"] }
 subtle = { version = "2", features = ["const-generics"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }
@@ -256,6 +270,8 @@ time-macros = { version = "0.2", default-features = false, features = ["formatti
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "parking_lot", "process", "rt-multi-thread", "signal", "test-util"] }
 tokio-stream = { version = "0.1", features = ["fs", "net", "sync"] }
 tokio-util = { version = "0.7", features = ["codec", "io-util"] }
+toml_datetime = { version = "1", features = ["serde"] }
+toml_parser = { version = "1" }
 tonic = { version = "0.14", features = ["gzip", "zstd"] }
 tower = { version = "0.5", default-features = false, features = ["balance", "buffer", "limit", "load-shed", "log"] }
 tower-http = { version = "0.7", features = ["cors", "decompression-gzip", "decompression-zstd", "fs"] }
@@ -266,6 +282,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 twox-hash = { version = "2" }
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["js", "serde", "v1", "v4"] }
+winnow = { version = "1" }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 zeroize = { version = "1", features = ["derive"] }
 
