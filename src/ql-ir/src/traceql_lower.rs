@@ -66,6 +66,82 @@ pub fn traceql_to_ir(query: &str, from: &str, to: &str) -> Result<Document, Lowe
     })
 }
 
+/// Lower one spanset followed by a metrics function. A missing step reduces
+/// the entire window to one value. Duration quantiles are reported in seconds.
+pub fn traceql_metrics_to_ir(
+    query: &str,
+    start_ns: i64,
+    end_ns: i64,
+    step_ns: Option<i64>,
+) -> Result<Document, LowerError> {
+    use LowerError::InvalidTraceqlMetrics as Invalid;
+    use query_ir::{Agg, AggFn, Aggregate};
+
+    let width = end_ns
+        .checked_sub(start_ns)
+        .filter(|n| *n > 0)
+        .ok_or_else(|| Invalid("expected start < end".into()))?;
+    if step_ns.is_some_and(|step| step <= 0) {
+        return Err(Invalid("step must be positive".into()));
+    }
+    // Split at the final pipe so regex alternation inside a matcher survives.
+    let (selector, call) = query
+        .rsplit_once('|')
+        .ok_or_else(|| Invalid("expected a spanset followed by | and a metrics function".into()))?;
+    let (name, args) = call
+        .trim()
+        .strip_suffix(')')
+        .and_then(|s| s.split_once('('))
+        .ok_or_else(|| Invalid("expected a metrics function call".into()))?;
+    let mut doc = traceql_to_ir(selector.trim(), &start_ns.to_string(), &end_ns.to_string())?;
+    let mut agg = Agg {
+        func: AggFn::Count,
+        of: None,
+        arg: None,
+        divisor: None,
+        as_name: "value".into(),
+        scope: None,
+        across: None,
+        window: None,
+    };
+    match name.trim() {
+        "count_over_time" if args.trim().is_empty() => {}
+        "rate" if args.trim().is_empty() => {
+            agg.divisor = Some(step_ns.unwrap_or(width) as f64 / 1e9);
+        }
+        "quantile_over_time" => {
+            let q = args
+                .split_once(',')
+                .filter(|(field, _)| field.trim() == "duration")
+                .and_then(|(_, q)| q.trim().parse::<f64>().ok())
+                .filter(|q| (0.0..=1.0).contains(q))
+                .ok_or_else(|| {
+                    Invalid("expected quantile_over_time(duration, q) with q in [0, 1]".into())
+                })?;
+            agg.func = AggFn::Quantile;
+            agg.of = Some("duration".into());
+            agg.arg = Some(q);
+            agg.divisor = Some(1e9);
+        }
+        "count_over_time" | "rate" => {
+            return Err(Invalid(format!("{} takes no arguments", name.trim())));
+        }
+        other => return Err(Invalid(format!("unsupported metrics function '{other}'"))),
+    }
+    doc.ir_version = 5;
+    doc.result = if step_ns.is_some() {
+        ResultEnvelope::Series
+    } else {
+        ResultEnvelope::Table
+    };
+    doc.pipeline.push(Stage::Aggregate(Aggregate {
+        by: vec![],
+        aggs: vec![agg],
+        step: step_ns.map(|n| format!("{n}ns")),
+    }));
+    Ok(doc)
+}
+
 /// Lower one TraceQL condition to an IR equality leaf.
 ///
 /// Public so callers with a [`traceql::Condition`] but no TraceQL text of

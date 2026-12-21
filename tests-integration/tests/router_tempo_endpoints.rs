@@ -142,20 +142,23 @@ async fn setup_test_services() -> TestServices {
         tests_integration::test_helpers::writer_wal_config(&wal_config),
     ));
 
-    // Create CatalogManager for shared Iceberg catalog
-    let catalog_manager = Arc::new(
-        CatalogManager::new(config.clone())
-            .await
-            .expect("Failed to create CatalogManager"),
-    );
-
-    let writer_service = tests_integration::test_support::writer_service_with_type_authority(
-        catalog_manager.clone(),
-        writer_wal.clone(),
-        &common::config::WriterConfig::default(),
-    )
-    .await
-    .expect("failed to build writer service with type authority");
+    // Query IR needs the canonical attribute types committed by the writer.
+    let catalog = Catalog::new(&config.schema.catalog_uri).await.unwrap();
+    catalog.sync_config_tenants(&config.auth).await.unwrap();
+    let (catalog_manager, catalog) =
+        tests_integration::test_support::catalog_manager_with_tenant_source(
+            config.clone(),
+            catalog,
+        )
+        .await
+        .expect("catalog manager with tenant source");
+    let writer_service =
+        tests_integration::test_support::writer_service_with_type_authority_and_catalog(
+            catalog_manager.clone(),
+            writer_wal.clone(),
+            &common::config::WriterConfig::default(),
+            catalog,
+        );
 
     // Start background WAL processing
     let _writer_bg_handle = writer_service.start_background_processing();
@@ -975,39 +978,72 @@ async fn test_tag_discovery_reflects_custom_attributes() {
     println!("✅ Tag discovery over custom attributes test completed");
 }
 
-/// Test the new metrics query endpoints
+/// The fixture starts at second 1 and lasts one second.
 #[tokio::test]
 async fn test_tempo_metrics_endpoints() {
-    println!("🚀 Testing Tempo metrics endpoints...");
+    let services = setup_test_services().await;
+    let router_state = create_router_state(&services).await;
 
-    let catalog = common::catalog::Catalog::new("sqlite::memory:")
-        .await
-        .unwrap();
-    let config = Configuration::default();
-    let state = RouterAppState::new(catalog, config);
-    let app: Router = tempo::router().with_state(state);
+    let authenticator = router_state.authenticator().clone();
+    let app: Router = tempo::router()
+        .with_state(router_state)
+        .layer(middleware::from_fn(move |req, next| {
+            auth_middleware(authenticator.clone(), req, next)
+        }));
 
-    // Test instant metrics query: TraceQL metrics are not implemented,
-    // and the endpoint must say so instead of fabricating series
-    // (issue #552).
-    let request = Request::builder()
-        .uri("/api/metrics/query?q={service.name='api'}|count()")
-        .body(Body::empty())
-        .unwrap();
+    send_test_trace(&services, "metrics-span").await;
+    wait_for_data_persistence(&services).await;
 
-    let response = app.clone().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-
-    // Test range metrics query
-    let request = Request::builder()
-        .uri("/api/metrics/query_range?q={status=error}|count()&step=60")
-        .body(Body::empty())
-        .unwrap();
-
-    let response = app.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-
-    println!("✅ Metrics endpoints test completed");
+    for (path, function, expected) in [
+        (
+            "query",
+            "count_over_time()",
+            serde_json::json!({"labels": [], "value": 1.0}),
+        ),
+        (
+            "query",
+            "rate()",
+            serde_json::json!({"labels": [], "value": 0.1}),
+        ),
+        (
+            "query_range",
+            "rate()",
+            serde_json::json!({"labels": [], "samples": [{"timestampMs": "1000", "value": 2.0}]}),
+        ),
+        (
+            "query_range",
+            "count_over_time()",
+            serde_json::json!({"labels": [], "samples": [{"timestampMs": "1000", "value": 1.0}]}),
+        ),
+        (
+            "query",
+            "quantile_over_time(duration,0.9)",
+            serde_json::json!({"labels": [], "value": 1.0}),
+        ),
+    ] {
+        let request = Request::builder()
+            .uri(format!("/api/metrics/{path}?start=0&end=10&step=500ms&q=%7Bname%3D%22metrics-span%22%7D%7C{function}"))
+            .header("Authorization", "Bearer test-key-123")
+            .header("X-Tenant-ID", "test-tenant")
+            .body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{function}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            result["series"],
+            serde_json::json!([expected]),
+            "{function}"
+        );
+    }
 }
 
 /// Test V2 trace endpoint

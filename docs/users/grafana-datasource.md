@@ -42,9 +42,9 @@ Goal: view SignalDB data in Grafana. There are two options:
 
 4. Save & test.
 
-Trace-by-ID lookup, trace search, and tag autocomplete work within the
-limits listed in the [Tempo API reference](tempo-api-reference.md) — in
-particular, TraceQL metrics queries return 501.
+Trace-by-ID lookup, trace search, tag autocomplete and
+[TraceQL metrics](tempo-api-reference.md#traceql-metrics) are supported.
+Metrics queries can count spans, calculate rates and estimate duration quantiles.
 
 ### Logs: built-in Loki datasource
 
@@ -113,6 +113,6 @@ analysis use [SQL over Flight](querying-sql.md).
 | Symptom                                           | Cause                                                       | Fix                                                                 |
 | ------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------- |
 | Tempo datasource "Save & test" fails with 400/401 | Auth headers missing or wrong                               | Set `Authorization` and `X-Tenant-ID` headers on the datasource     |
-| Tempo metrics/TraceQL-metrics panels show errors  | Endpoints return 501                                        | Not implemented — see [Tempo API reference](tempo-api-reference.md) |
+| Tempo metrics/TraceQL-metrics panels show errors  | Unsupported function or grouping                            | Check [supported metrics](tempo-api-reference.md#traceql-metrics) |
 | Native plugin panels are always empty             | Router answers the plugin's tickets with empty placeholders | Expected today; use the Tempo datasource or SQL instead             |
 | Plugin not loading in Grafana                     | Unsigned plugin blocked                                     | Add it to `allow_loading_unsigned_plugins`                          |
