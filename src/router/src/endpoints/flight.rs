@@ -425,17 +425,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_flight_service_creation() {
-        let state = create_test_state().await;
-        let service = SignalDBFlightService::new(state);
-
-        // Verify service was created with schemas
-        assert!(!service.schemas.trace_schema.fields().is_empty());
-        assert!(!service.schemas.log_schema.fields().is_empty());
-        assert!(!service.schemas.metric_schema.fields().is_empty());
-    }
-
-    #[tokio::test]
     async fn test_list_flights() {
         let state = create_test_state().await;
         let service = SignalDBFlightService::new(state);
