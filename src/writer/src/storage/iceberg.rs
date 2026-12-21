@@ -241,6 +241,7 @@ impl LabelColumnReconciliation {
 /// race (issue #538), so any commit path that trusts `commit()`'s return
 /// value can silently lose data -- do not add one.
 pub struct IcebergTableWriter {
+    trace_index: Option<Identifier>,
     catalog: Arc<dyn IcebergRustCatalog>,
     table: Table,
     tenant_id: String,
@@ -296,7 +297,16 @@ impl IcebergTableWriter {
             .get_tenant_schema_config(&tenant_id)
             .materialized_labels;
 
+        let trace_index = (table_name == "traces" && catalog_manager.config().trace_index.enabled)
+            .then(|| {
+                catalog_manager.build_table_identifier(
+                    &tenant_id,
+                    &dataset_id,
+                    common::iceberg::trace_index::TABLE,
+                )
+            });
         Ok(Self {
+            trace_index,
             catalog,
             table,
             tenant_id,
@@ -389,6 +399,55 @@ impl IcebergTableWriter {
     /// Get table metadata
     pub fn table_metadata(&self) -> &iceberg_rust::spec::table_metadata::TableMetadata {
         self.table.metadata()
+    }
+
+    /// Publish postings before their spans. Verify the append on the live
+    /// branch because a lost catalog CAS can report success (#538).
+    async fn append_trace_index(&self, batches: &[RecordBatch]) -> Result<Option<String>> {
+        use common::iceberg::trace_index::{self, ACTIVE, SOURCE};
+        const TOKEN: &str = "signaldb.trace_index.append";
+        let Some(id) = &self.trace_index else {
+            return Ok(None);
+        };
+        let mut index = trace_index::load(self.catalog.clone(), id).await?;
+        let props = &index.metadata().properties;
+        if props.get(ACTIVE).is_none_or(String::is_empty) {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            props.get(SOURCE) == Some(&self.table.metadata().table_uuid.to_string()),
+            "trace index belongs to a different traces table"
+        );
+        let generation = index.metadata().table_uuid;
+        let batch = trace_index::postings(batches)?;
+        let files =
+            write_sorted_parquet_partitioned(&index, futures::stream::iter([Ok(batch)]), None)
+                .await?;
+        anyhow::ensure!(!files.is_empty(), "no trace index files produced");
+        let token = uuid::Uuid::new_v4().to_string();
+        index
+            .new_transaction(None)
+            .append_data(files)
+            .with_custom_summary(HashMap::from([(TOKEN.into(), token.clone())]))
+            .commit()
+            .await?;
+        let live = trace_index::load(self.catalog.clone(), id).await?;
+        let metadata = live.metadata();
+        anyhow::ensure!(
+            generation == metadata.table_uuid,
+            "trace index changed during append"
+        );
+        let mut current = metadata.current_snapshot(None)?;
+        while let Some(snapshot) = current {
+            if snapshot.summary().other.get(TOKEN) == Some(&token) {
+                return Ok(Some(generation.to_string()));
+            }
+            current = snapshot
+                .parent_snapshot_id()
+                .as_ref()
+                .and_then(|id| metadata.snapshots.get(id));
+        }
+        anyhow::bail!("trace index append missing from catalog")
     }
 
     /// Reload the table from the catalog, bypassing any cached handle,
@@ -751,18 +810,23 @@ impl IcebergTableWriter {
 
         let (batches, attest) = self.order_for_write(transformed, &target_schema);
 
-        let stream = futures::stream::iter(batches.into_iter().map(Ok));
-        let write = if attest {
-            write_sorted_parquet_partitioned(&self.table, stream, None).await
-        } else {
-            write_parquet_partitioned(&self.table, stream, None).await
+        let stage_spans = async {
+            let stream = futures::stream::iter(batches.clone().into_iter().map(Ok));
+            let write = if attest {
+                write_sorted_parquet_partitioned(&self.table, stream, None).await
+            } else {
+                write_parquet_partitioned(&self.table, stream, None).await
+            };
+            let files = write.map_err(|e| {
+                anyhow::anyhow!(
+                    "Failed to write Parquet files for Iceberg table {}: {e}",
+                    self.table.identifier()
+                )
+            })?;
+            Ok::<_, anyhow::Error>(files)
         };
-        let files = write.map_err(|e| {
-            anyhow::anyhow!(
-                "Failed to write Parquet files for Iceberg table {}: {e}",
-                self.table.identifier()
-            )
-        })?;
+        let (files, index_generation) =
+            tokio::try_join!(stage_spans, self.append_trace_index(&batches))?;
         if files.is_empty() {
             return Err(anyhow::anyhow!(
                 "write_parquet_partitioned produced no data files for {total_rows} rows"
@@ -778,13 +842,18 @@ impl IcebergTableWriter {
         let mut delay = self.retry_config.initial_delay;
         loop {
             attempt += 1;
-            let commit_result = self
+            let mut transaction = self
                 .table
                 .new_transaction(None)
                 .append_data(files.clone())
-                .update_properties(vec![(marker_key.clone(), marker_value.clone())])
-                .commit()
-                .await;
+                .update_properties(vec![(marker_key.clone(), marker_value.clone())]);
+            if let Some(generation) = &index_generation {
+                transaction = transaction.with_custom_summary(HashMap::from([(
+                    common::iceberg::trace_index::INDEXED.into(),
+                    generation.clone(),
+                )]));
+            }
+            let commit_result = transaction.commit().await;
 
             // The catalog is the source of truth for whether the commit
             // landed, regardless of what commit() returned.
@@ -2059,6 +2128,7 @@ mod tests {
         dataset_id: &str,
     ) -> IcebergTableWriter {
         IcebergTableWriter {
+            trace_index: None,
             catalog: catalog_manager.catalog(),
             table,
             tenant_id: tenant_id.to_string(),
@@ -2197,6 +2267,166 @@ mod tests {
             }
         }
         panic!("span_id {span_id_hex} not found in scanned batches");
+    }
+
+    async fn indexed_writer() -> Result<(CatalogManager, IcebergTableWriter, Identifier)> {
+        let mut config = Configuration::default();
+        config.schema.catalog_type = "memory".into();
+        config.schema.catalog_uri = "memory://".into();
+        config.storage.dsn = "memory://".into();
+        config.trace_index.enabled = true;
+        let manager = CatalogManager::new(config).await?;
+        let (authority, _) = test_type_authority().await;
+        let writer =
+            IcebergTableWriter::new(&manager, "acme".into(), "prod".into(), "traces".into())
+                .await?
+                .with_type_authority(authority);
+        let id =
+            manager.build_table_identifier("acme", "prod", common::iceberg::trace_index::TABLE);
+        Ok((manager, writer, id))
+    }
+
+    async fn row_count(table: &Table) -> usize {
+        scan_batches(table)
+            .await
+            .iter()
+            .map(RecordBatch::num_rows)
+            .sum()
+    }
+
+    #[tokio::test]
+    async fn trace_index_failure_blocks_spans_and_replay_indexes_distinct_pairs() -> Result<()> {
+        use common::iceberg::trace_index;
+        let (manager, mut writer, id) = indexed_writer().await?;
+        manager.catalog().drop_table(&id).await?;
+        let input = vec![
+            (uuid::Uuid::new_v4(), wire_trace_batch(1, vec![])),
+            (uuid::Uuid::new_v4(), wire_trace_batch(2, vec![])),
+        ];
+        assert!(
+            writer
+                .append_batches_with_marker("w", input.clone())
+                .await
+                .is_err()
+        );
+        assert!(writer.table.metadata().current_snapshot(None)?.is_none());
+        manager.ensure_table("acme", "prod", "traces").await?;
+        let outcome = writer.append_batches_with_marker("w", input).await?;
+        assert_eq!(outcome.committed.len(), 2, "{:?}", outcome.rejected);
+        let index = trace_index::load(manager.catalog(), &id).await?;
+        assert_eq!(row_count(&index).await, 1);
+        assert_eq!(row_count(&writer.table).await, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn trace_index_span_conflict_leaves_extra_postings_until_replay() -> Result<()> {
+        use common::iceberg::trace_index;
+        let (manager, mut writer, id) = indexed_writer().await?;
+        writer
+            .append_batches_with_marker(
+                "w",
+                vec![(uuid::Uuid::new_v4(), wire_trace_batch(1, vec![]))],
+            )
+            .await?;
+        let mut stale =
+            IcebergTableWriter::new(&manager, "acme".into(), "prod".into(), "traces".into())
+                .await?
+                .with_type_authority(writer.type_authority.clone().unwrap());
+        stale.retry_config.max_attempts = 1;
+        writer
+            .append_batches_with_marker(
+                "w",
+                vec![(uuid::Uuid::new_v4(), wire_trace_batch(2, vec![]))],
+            )
+            .await?;
+        let input = vec![(uuid::Uuid::new_v4(), wire_trace_batch(3, vec![]))];
+        assert!(
+            stale
+                .append_batches_with_marker("other", input.clone())
+                .await
+                .is_err()
+        );
+        let index = trace_index::load(manager.catalog(), &id).await?;
+        assert_eq!(row_count(&index).await, 3);
+        assert_eq!(row_count(&stale.table).await, 2);
+        stale.append_batches_with_marker("other", input).await?;
+        let index = trace_index::load(manager.catalog(), &id).await?;
+        assert_eq!(row_count(&index).await, 4);
+        assert_eq!(row_count(&stale.table).await, 3);
+        assert_eq!(
+            stale
+                .table
+                .metadata()
+                .current_snapshot(None)?
+                .unwrap()
+                .summary()
+                .other[trace_index::INDEXED],
+            index.metadata().table_uuid.to_string()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn trace_index_writer_observes_deactivation_and_fresh_activation() -> Result<()> {
+        use common::iceberg::trace_index::{self, ACTIVE, COVERED, INDEXED, SEEDED};
+        let (manager, mut writer, id) = indexed_writer().await?;
+        let mut index = trace_index::load(manager.catalog(), &id).await?;
+        let refresh = manager.config().trace_index.refresh_interval;
+        index
+            .new_transaction(None)
+            .update_properties(vec![
+                (SEEDED.into(), "true".into()),
+                (COVERED.into(), "123".into()),
+            ])
+            .commit()
+            .await?;
+        trace_index::set_active(&mut index, false, refresh).await?;
+        writer
+            .append_batches_with_marker(
+                "w",
+                vec![(uuid::Uuid::new_v4(), wire_trace_batch(1, vec![]))],
+            )
+            .await?;
+        assert!(
+            !writer
+                .table
+                .metadata()
+                .current_snapshot(None)?
+                .unwrap()
+                .summary()
+                .other
+                .contains_key(INDEXED)
+        );
+        assert!(
+            trace_index::load(manager.catalog(), &id)
+                .await?
+                .metadata()
+                .current_snapshot(None)?
+                .is_none()
+        );
+        trace_index::set_active(&mut index, true, refresh).await?;
+        let props = &index.metadata().properties;
+        assert!(!props[ACTIVE].is_empty());
+        assert_eq!(props[SEEDED], "false");
+        assert!(props[COVERED].is_empty());
+        writer
+            .append_batches_with_marker(
+                "w",
+                vec![(uuid::Uuid::new_v4(), wire_trace_batch(2, vec![]))],
+            )
+            .await?;
+        assert!(
+            writer
+                .table
+                .metadata()
+                .current_snapshot(None)?
+                .unwrap()
+                .summary()
+                .other
+                .contains_key(INDEXED)
+        );
+        Ok(())
     }
 
     #[tokio::test]

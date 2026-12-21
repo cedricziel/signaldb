@@ -388,6 +388,12 @@ max_buffer_size_bytes = 134217728     # 128MB
 # RLIMIT_NOFILE soft limit; on a raised limit use (soft_limit - 128) / 3.
 max_instances = 256
 
+[trace_index]
+# Opt in only. A 16-shard append currently exceeds the 10% ingest loss gate.
+enabled = false
+hot_window = "2h"
+refresh_interval = "1m"
+
 [querier]
 # Querier resource limits — bound what a single query (or tenant) can do
 # to the shared querier process.
