@@ -22,7 +22,7 @@ publish = false
 ignored = [
     "ahash", "arrow", "arrow-array", "arrow-schema", "async-compression", "aws-lc-rs",
     "axum",
-    "axum-core", "bigdecimal", "bitflags", "block-buffer", "cc", "chrono", "clap",
+    "axum-core", "base64ct", "bigdecimal", "bitflags", "block-buffer", "cc", "chrono", "clap",
     "clap_builder",
     "compression-codecs", "crc32fast", "crypto-bigint",
     "crypto-common-6f8ce4dd05d13bba", "crypto-common-c65f7effa3be6d31", "ctutils",
@@ -35,16 +35,15 @@ ignored = [
     "futures-io", "futures-sink", "futures-task", "futures-util",
     "getrandom-6f8ce4dd05d13bba", "getrandom-9fbad63c4bcf4a8f", "hashbrown",
     "hybrid-array", "hyper", "hyper-rustls", "hyper-util", "indexmap",
-    "itertools-3575ec1268b04181", "itertools-582f2526e08bb6a0", "lazy_static", "libc",
-    "linux-raw-sys", "log", "md-5", "memchr", "mio", "num", "num-bigint", "num-iter",
+    "itertools-3575ec1268b04181", "itertools-582f2526e08bb6a0", "libc",
+    "linux-raw-sys", "log", "md-5", "memchr", "mio", "num", "num-bigint",
     "num-traits",
     "object_store", "once_cell", "opentelemetry", "opentelemetry-proto",
     "opentelemetry_sdk", "petgraph", "proc-macro2", "prost", "prost-types", "pyroscope",
     "quote", "rand", "regex",
-    "regex-automata", "regex-syntax", "reqwest", "rmcp", "rustix", "rustls",
+    "regex-automata", "regex-syntax", "reqwest", "rmcp", "rsa", "rustix", "rustls",
     "rustls-pki-types", "rustls-webpki", "serde", "serde_core", "serde_json",
-    "sha2-93f6ce9d446188ac", "sha2-a6292c17cd707f01", "simdutf8", "slab", "smallvec",
-    "spin",
+    "sha2", "simdutf8", "slab", "smallvec",
     "sqlparser", "stable_deref_trait", "strum", "subtle", "syn-7b89eefb6aaa9bf3",
     "syn-f595c2ba2a3f28df", "sync_wrapper", "thiserror", "tikv-jemalloc-sys", "time",
     "time-macros", "tokio", "tokio-rustls", "tokio-stream", "tokio-util",
@@ -69,6 +68,7 @@ async-compression = { version = "0.4", default-features = false, features = ["bz
 aws-lc-rs = { version = "1" }
 axum = { version = "0.8" }
 axum-core = { version = "0.5", default-features = false, features = ["tracing"] }
+base64ct = { version = "1", default-features = false, features = ["std"] }
 bigdecimal = { version = "0.4", features = ["serde"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 block-buffer = { version = "0.12", default-features = false, features = ["zeroize"] }
@@ -91,7 +91,7 @@ datafusion-optimizer = { version = "56", default-features = false, features = ["
 datafusion-physical-expr = { version = "56", default-features = false, features = ["recursive_protection"] }
 datafusion-physical-optimizer = { version = "56", default-features = false, features = ["recursive_protection"] }
 deranged = { version = "0.5", features = ["serde"] }
-digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["mac", "oid", "std"] }
+digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["mac", "std"] }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid", "zeroize"] }
 either = { version = "1", features = ["use_std"] }
 figment = { version = "0.10", default-features = false, features = ["env", "test", "toml"] }
@@ -113,13 +113,11 @@ hyper-util = { version = "0.1", features = ["client-legacy", "server-auto", "ser
 indexmap = { version = "2", features = ["serde"] }
 itertools-3575ec1268b04181 = { package = "itertools", version = "0.15" }
 itertools-582f2526e08bb6a0 = { package = "itertools", version = "0.14" }
-lazy_static = { version = "1", default-features = false, features = ["spin_no_std"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 md-5 = { version = "0.11" }
 memchr = { version = "2" }
 num = { version = "0.4" }
 num-bigint = { version = "0.4", features = ["serde"] }
-num-iter = { version = "0.1", default-features = false, features = ["i128", "std"] }
 num-traits = { version = "0.2", features = ["i128", "libm"] }
 object_store = { version = "0.14", features = ["aws", "azure", "gcp"] }
 once_cell = { version = "1" }
@@ -137,15 +135,14 @@ regex-automata = { version = "0.4", default-features = false, features = ["dfa-b
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", features = ["blocking", "form", "json", "query", "stream"] }
 rmcp = { version = "3", features = ["client", "transport-io", "transport-streamable-http-server"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
-sha2-93f6ce9d446188ac = { package = "sha2", version = "0.10", features = ["oid"] }
-sha2-a6292c17cd707f01 = { package = "sha2", version = "0.11", features = ["zeroize"] }
+sha2 = { version = "0.11", features = ["zeroize"] }
 slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
-spin = { version = "0.9" }
 sqlparser = { version = "0.63", features = ["visitor"] }
 strum = { version = "0.28", features = ["derive"] }
 subtle = { version = "2", features = ["const-generics"] }
@@ -183,6 +180,7 @@ async-compression = { version = "0.4", default-features = false, features = ["bz
 aws-lc-rs = { version = "1" }
 axum = { version = "0.8" }
 axum-core = { version = "0.5", default-features = false, features = ["tracing"] }
+base64ct = { version = "1", default-features = false, features = ["std"] }
 bigdecimal = { version = "0.4", features = ["serde"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 block-buffer = { version = "0.12", default-features = false, features = ["zeroize"] }
@@ -205,7 +203,7 @@ datafusion-optimizer = { version = "56", default-features = false, features = ["
 datafusion-physical-expr = { version = "56", default-features = false, features = ["recursive_protection"] }
 datafusion-physical-optimizer = { version = "56", default-features = false, features = ["recursive_protection"] }
 deranged = { version = "0.5", features = ["serde"] }
-digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["mac", "oid", "std"] }
+digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["mac", "std"] }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid", "zeroize"] }
 either = { version = "1", features = ["use_std"] }
 figment = { version = "0.10", default-features = false, features = ["env", "test", "toml"] }
@@ -227,13 +225,11 @@ hyper-util = { version = "0.1", features = ["client-legacy", "server-auto", "ser
 indexmap = { version = "2", features = ["serde"] }
 itertools-3575ec1268b04181 = { package = "itertools", version = "0.15" }
 itertools-582f2526e08bb6a0 = { package = "itertools", version = "0.14" }
-lazy_static = { version = "1", default-features = false, features = ["spin_no_std"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 md-5 = { version = "0.11" }
 memchr = { version = "2" }
 num = { version = "0.4" }
 num-bigint = { version = "0.4", features = ["serde"] }
-num-iter = { version = "0.1", default-features = false, features = ["i128", "std"] }
 num-traits = { version = "0.2", features = ["i128", "libm"] }
 object_store = { version = "0.14", features = ["aws", "azure", "gcp"] }
 once_cell = { version = "1" }
@@ -251,15 +247,14 @@ regex-automata = { version = "0.4", default-features = false, features = ["dfa-b
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", features = ["blocking", "form", "json", "query", "stream"] }
 rmcp = { version = "3", features = ["client", "transport-io", "transport-streamable-http-server"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
-sha2-93f6ce9d446188ac = { package = "sha2", version = "0.10", features = ["oid"] }
-sha2-a6292c17cd707f01 = { package = "sha2", version = "0.11", features = ["zeroize"] }
+sha2 = { version = "0.11", features = ["zeroize"] }
 slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
-spin = { version = "0.9" }
 sqlparser = { version = "0.63", features = ["visitor"] }
 strum = { version = "0.28", features = ["derive"] }
 subtle = { version = "2", features = ["const-generics"] }
