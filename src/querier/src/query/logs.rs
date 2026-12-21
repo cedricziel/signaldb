@@ -2242,10 +2242,12 @@ mod tests {
             Some(serde_json::Map::from_iter([
                 ("namespace".to_string(), serde_json::json!("prod")),
                 ("status".to_string(), serde_json::json!(200)),
+                ("http.method".to_string(), serde_json::json!("GET")),
             ])),
             Some(serde_json::Map::from_iter([
                 ("namespace".to_string(), serde_json::json!("prod")),
                 ("status".to_string(), serde_json::json!(503)),
+                ("http.method".to_string(), serde_json::json!("POST")),
             ])),
             Some(serde_json::Map::from_iter([(
                 "namespace".to_string(),
@@ -2345,6 +2347,50 @@ mod tests {
         let status = fields.iter().find(|f| f.label == "status").unwrap();
         assert_eq!(status.field_type, "int");
         assert_eq!(status.cardinality, 2);
+    }
+
+    #[tokio::test]
+    async fn detected_dotted_key_round_trips_through_selection_and_grouping() {
+        let service = service_with_map_attrs();
+        let fields = service
+            .detected_fields(
+                &DetectedFieldsParams {
+                    query: None,
+                    start: 0,
+                    end: 1000,
+                    limit: 100,
+                },
+                "t",
+                "d",
+            )
+            .await
+            .unwrap();
+        let method = &fields
+            .iter()
+            .find(|f| f.label == "http.method")
+            .unwrap()
+            .label;
+        let selector = format!(r#"{{{method}="GET"}}"#);
+        assert_eq!(
+            rows(&service, &selector, Direction::Forward).await,
+            [(100, "a".to_string())]
+        );
+
+        let query = format!("sum by ({method}) (count_over_time({selector}[1000ns]))");
+        let batches = service
+            .query_metric(
+                &metric_params(&query, 1000),
+                "t",
+                "d",
+                &ScanStats::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
+        assert_eq!(
+            string_column(&batches[0], "http_method").unwrap().value(0),
+            "GET"
+        );
     }
 
     #[tokio::test]
