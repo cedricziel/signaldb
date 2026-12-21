@@ -666,6 +666,7 @@ mod tests {
                 &hash_session_token(&cookie),
                 Utc::now() + Duration::hours(1),
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -753,7 +754,13 @@ mod tests {
             .unwrap();
         let cookie = generate_session_token();
         catalog
-            .create_user_session(&user.id, &hash_session_token(&cookie), expires_at, None)
+            .create_user_session(
+                &user.id,
+                &hash_session_token(&cookie),
+                expires_at,
+                None,
+                None,
+            )
             .await
             .unwrap();
         let authenticator = Arc::new(Authenticator::new(auth_config, catalog));

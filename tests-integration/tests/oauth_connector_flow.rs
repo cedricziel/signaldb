@@ -63,6 +63,7 @@ async fn app_with_session() -> (axum::Router, Catalog, String) {
             &hash_session_token(&cookie),
             chrono::Utc::now() + chrono::Duration::hours(1),
             None,
+            None,
         )
         .await
         .unwrap();
