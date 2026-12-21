@@ -378,20 +378,16 @@ struct OrderedShape {
     name: &'static str,
     sql: String,
     expected_rows: usize,
-    /// Whether the attested scan's declared order satisfies the request, so
-    /// the plan carries no sort at all.
-    attested_elides_sort: bool,
+    /// Whether sort elision requires the recent-first optimizer rule.
+    needs_reverse_limit: bool,
 }
 
 const TOPK_LIMIT: usize = 20;
 
 /// The three ordered shapes, each answered differently by the engine:
 ///
-/// - `recent_first_topk` — the Explore UI's shape. DataFusion 54 pushes the
-///   sort down *inexactly*: files are reordered newest-first by statistics,
-///   row groups are read in reverse, and the TopK's dynamic filter prunes
-///   whole files once the heap is full. The sort stays; attestation is not
-///   what makes this fast.
+/// - `recent_first_topk` — the Explore UI's shape. The querier reads the
+///   tail of each attested partition and reverses the selected rows.
 /// - `oldest_first_topk` — the request matches the declared order, so an
 ///   attested scan declares it, the sort is elided, and the limit stops the
 ///   scan after the first file of each group without reaching the rest.
@@ -406,7 +402,7 @@ fn ordered_shapes(layout: &SequentialLayout) -> [OrderedShape; 3] {
                 "SELECT timestamp, trace_id FROM {table} ORDER BY timestamp DESC LIMIT {TOPK_LIMIT}"
             ),
             expected_rows: TOPK_LIMIT,
-            attested_elides_sort: false,
+            needs_reverse_limit: true,
         },
         OrderedShape {
             name: "oldest_first_topk",
@@ -414,13 +410,13 @@ fn ordered_shapes(layout: &SequentialLayout) -> [OrderedShape; 3] {
                 "SELECT timestamp, trace_id FROM {table} ORDER BY timestamp ASC LIMIT {TOPK_LIMIT}"
             ),
             expected_rows: TOPK_LIMIT,
-            attested_elides_sort: true,
+            needs_reverse_limit: false,
         },
         OrderedShape {
             name: "ordered_full_scan",
             sql: format!("SELECT timestamp, trace_id FROM {table} ORDER BY timestamp ASC"),
             expected_rows: layout.total_rows(),
-            attested_elides_sort: true,
+            needs_reverse_limit: false,
         },
     ]
 }
@@ -512,9 +508,11 @@ fn bench_declared_ordering(c: &mut Criterion) {
                 shape.name, arm.name
             );
             assert_eq!(
-                !report.sorts, shape.attested_elides_sort,
+                !report.sorts,
+                !shape.needs_reverse_limit || arm.name == "attested",
                 "{}/{}: sort elision changed: {report}",
-                shape.name, arm.name
+                shape.name,
+                arm.name
             );
         }
         assert!(

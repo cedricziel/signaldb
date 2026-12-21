@@ -63,7 +63,7 @@ For queries of the shape "time-range filter, order by time, limit n" on tables w
 - **WHEN** a `ORDER BY timestamp DESC LIMIT 20` query spans a range containing many attributed files
 - **THEN** scan metrics show files/row-groups skipped relative to a full-range scan
 
-The skipping comes from per-file statistics: the engine reads files newest-first and its TopK's dynamic filter prunes the rest, which is available to attributed and unattributed files alike. The engine does not yet elide a sort for the _reverse_ of a declared order, so this shape keeps its `SortExec` and the benchmark suite shows no difference against the undeclared baseline for it. The measured numbers live in `docs/contributing/benchmarking.md`.
+With statistics-based grouping enabled, a direct unfiltered scan with verified ascending timestamp order, compatible null placement and exact whole-file counts SHALL serve a descending timestamp limit of up to one batch by reversing the tail of each partition without a TopK sort. The scan SHALL omit older files once the selected suffix covers the limit. Other scans retain DataFusion's normal planning and dynamic pruning.
 
 #### Scenario: Oldest-first query stops at the first files
 

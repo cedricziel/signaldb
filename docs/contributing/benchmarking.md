@@ -184,15 +184,33 @@ off" is `[querier.datafusion].split_file_groups_by_statistics = false`. The
 pruned/read split of a TopK arm moves by one file between runs: the dynamic
 filter tightens as partitions race to fill the heap.
 
-What the mechanism columns say:
+### Recent-first limits after #1464
 
-- **Recent-first (`DESC`) gains nothing from attestation.** DataFusion 54
-  cannot serve the reverse of a declared order without a sort, so every arm
-  keeps a `SortExec: TopK`. What makes the shape cheap is the TopK's dynamic
-  filter: the scan reads files newest-first, fills the heap from the first
-  file per group, and prunes the other 56–59 files on statistics. That works
-  on any file with statistics, attested or not — which is why the unattested
-  arm is not slower.
+On DataFusion 56, the querier can reverse the tail of each ascending
+partition. These measurements use the same 60-file fixture on eight CPUs,
+with a warm in-memory store and Criterion's quick mode in the dev profile.
+Compare timings within this run only. The table above records the older
+release build on four CPUs.
+
+| `ORDER BY timestamp DESC LIMIT 20` | Files reached | Row groups read | Bytes scanned | Sort | Time |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Attested before the change | 60 | 4 | 23,641 | TopK | 50.8 ms |
+| Attested after the change | 8 | 8 | 47,284 | elided | 43.7 ms |
+| Attested with grouping disabled | 60 | 6 | 35,467 | TopK | 50.9 ms |
+| Unattested | 60 | 5 | 25,737 | TopK | 45.8 ms |
+
+The new plan reached one file per partition and avoided the TopK heap.
+It decoded more bytes in this run because the old dynamic filter could
+skip some partitions' data after finding newer rows elsewhere. The benchmark
+checks that all arms return identical keys. To reproduce the comparison, run
+the following on each revision.
+
+```bash
+cargo bench --profile dev -p tests-integration --features benchmarks --bench querier_read_paths -- declared_ordering/recent_first_topk --quick
+```
+
+### Other observations from the original release benchmark
+
 - **Oldest-first (`ASC`) is where attestation pays.** The request matches the
   declared order, so the attested scan declares it, the sort is elided, and
   the limit stops the scan after the first file of each group: 4 files reached

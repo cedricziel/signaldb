@@ -201,17 +201,14 @@ For rolling upgrades, deploy queriers first. They also accept the legacy
 `start:end` suffix on label tickets and the single `selector` field on series
 tickets.
 
-Whichever ticket a query arrives on, it executes in a session built by
-`querier::session_config_from` from `[querier.datafusion]`. Those options are
-not merely a tuning surface: `split_file_groups_by_statistics` is what allows an
-ordered scan over files that attest the table's
-[declared sort order](storage-layout.md#declared-sort-order) to skip a sort it
-would otherwise have to perform. Whether that ordering survives from the scan to
-the physical plan depends on the options and optimizer rules actually in force,
-so the function is public and the ordering tests plan against it rather than
-against a session of their own — a rule that quietly dropped the ordering would
-break no result, it would only make queries slow again. The same section also
-carries the query's scan shape (`batch_size`, `target_partitions`,
+The querier builds its DataFusion session with
+`querier::flight::session_context_with_limits`. It applies the options from
+`querier::session_config_from` and installs the physical optimizer rules.
+With `split_file_groups_by_statistics` enabled, the recent-first rule runs
+before DataFusion's sort pushdown. It uses a verified ascending scan to
+[serve small descending timestamp limits](../operations/query-ordering.md)
+without sorting. Tests that check this plan need the complete session.
+The `[querier.datafusion]` section also sets the query's scan shape (`batch_size`, `target_partitions`,
 `sort_spill_reservation_mb`) — the shared
 `common::datafusion_runtime::ScanShape` the compactor applies too, so a
 sort's unspillable per-batch reservation stays inside whatever memory pool

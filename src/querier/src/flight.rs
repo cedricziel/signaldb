@@ -824,17 +824,30 @@ pub fn session_context_with_limits(limits: &QuerierConfig) -> SessionContext {
         Ok(runtime_env) => {
             let runtime_env = Arc::new(runtime_env);
             let ctx = SessionContext::new_with_config_rt(session_config, Arc::clone(&runtime_env));
+            let mut builder = ctx.into_state_builder();
+            // The reverse limit needs the original ascending scan. PushdownSort
+            // may otherwise reorder files and row groups for an inexact TopK.
+            if limits.datafusion.split_file_groups_by_statistics
+                && let Some(optimizer) = builder.physical_optimizers()
+                && let Some(index) = optimizer
+                    .rules
+                    .iter()
+                    .position(|rule| rule.name() == "PushdownSort")
+            {
+                optimizer
+                    .rules
+                    .insert(index, Arc::new(crate::recent_first::RecentFirst));
+            }
             if limits.parquet_metadata_cache_mb == 0 {
                 tracing::warn!(
                     "Parquet footer caching is disabled ([querier].parquet_metadata_cache_mb = 0); \
                      every query re-reads every candidate file's footer"
                 );
-                return ctx;
+                return SessionContext::new_with_state(builder.build());
             }
             // Appending the rule leaves it last in the chain, so it sees the
             // scan after projection/limit/filter pushdown.
-            let state = ctx
-                .into_state_builder()
+            let state = builder
                 .with_physical_optimizer_rule(Arc::new(CacheParquetMetadata::new(runtime_env)))
                 .build();
             SessionContext::new_with_state(state)
