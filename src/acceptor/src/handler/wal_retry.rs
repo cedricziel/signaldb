@@ -14,19 +14,16 @@
 //! a minimum age (so it does not race in-flight hot-path forwards), and
 //! marks them processed on success so segment cleanup can reclaim disk.
 //!
-//! Entries whose payload cannot be read or deserialized are poison: they can
-//! never be forwarded. Deserialization is deterministic, so a poison entry is
-//! dead-lettered the first time it fails — its raw payload is preserved under
-//! `<wal_dir>/dead-letter/` and the entry is marked processed, freeing its
-//! segment. Forward failures are treated separately: they mean the writer is
-//! unavailable, not that the entry is bad.
+//! Storage access failures leave entries pending. Confirmed corruption and
+//! deterministic decode failures are retired on the first attempt. Only a
+//! readable payload can be preserved for later replay.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::error::format_error_chain;
 use common::flight::transport::InMemoryFlightTransport;
-use common::wal::{Wal, WalOperation, bytes_to_record_batch};
+use common::wal::{Wal, WalOperation, WalReadError, bytes_to_record_batch};
 use uuid::Uuid;
 
 use super::WalManager;
@@ -160,14 +157,14 @@ impl WalRetryConsumer {
                             continue;
                         }
                     },
-                    Err(e) => {
-                        tracing::warn!(
-                            entry_id = %entry.id,
-                            error = %e,
-                            "Failed to read WAL entry data; skipping"
-                        );
-                        self.record_unreadable_entry(&wal, entry.id, &e.to_string(), &mut stats)
+                    Err(WalReadError::Corrupt(reason)) => {
+                        self.record_unreadable_entry(&wal, entry.id, &reason, &mut stats)
                             .await;
+                        continue;
+                    }
+                    Err(e) => {
+                        tracing::warn!(entry_id = %entry.id, error = %e, "WAL read failed; leaving entry pending for retry");
+                        stats.failed += 1;
                         continue;
                     }
                 };
@@ -964,10 +961,7 @@ mod tests {
         }
     }
 
-    /// Append one valid batch with `metadata` to a WAL, run a retry pass
-    /// against a capturing writer, and return the entry id alongside the
-    /// `ingest_id` the writer received.
-    async fn ingest_id_forwarded_for(metadata: Option<String>) -> (Uuid, serde_json::Value) {
+    async fn capturing_transport() -> (Arc<InMemoryFlightTransport>, CapturingFlightService) {
         let catalog = common::catalog::Catalog::new_in_memory().await.unwrap();
 
         let captured = CapturingFlightService {
@@ -1000,6 +994,54 @@ mod tests {
         .unwrap();
         let flight_transport = Arc::new(InMemoryFlightTransport::new(acceptor_bootstrap));
 
+        (flight_transport, captured)
+    }
+
+    #[tokio::test]
+    async fn temporary_read_failure_retries_the_original_delivery() {
+        let dir = TempDir::new().unwrap();
+        let manager = Arc::new(test_manager(dir.path()));
+        let wal = manager
+            .get_wal("acme", "production", "traces")
+            .await
+            .unwrap();
+        let bytes = common::wal::record_batch_to_bytes(&sample_record_batch()).unwrap();
+        let id = wal
+            .append(WalOperation::WriteTraces, bytes, None)
+            .await
+            .unwrap();
+        wal.flush().await.unwrap();
+        let (transport, captured) = capturing_transport().await;
+        let mut consumer = WalRetryConsumer::new(manager, transport)
+            .with_timing(Duration::from_secs(1), Duration::ZERO);
+        let path = dir
+            .path()
+            .join("acme/production/traces/wal-0000000000.data");
+        let offline = path.with_extension("offline");
+        tokio::fs::rename(&path, &offline).await.unwrap();
+        assert_eq!(
+            consumer.run_once().await.unwrap(),
+            RetryStats {
+                failed: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(wal.get_unprocessed_entries().await.unwrap()[0].id, id);
+        assert!(captured.captured_metadata.lock().unwrap().is_none());
+
+        tokio::fs::rename(offline, path).await.unwrap();
+        assert_eq!(consumer.run_once().await.unwrap().retried, 1);
+        assert!(wal.get_unprocessed_entries().await.unwrap().is_empty());
+        let metadata = captured.captured_metadata.lock().unwrap().clone().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
+        assert_eq!(value["ingest_id"], id.to_string());
+    }
+
+    /// Append one valid batch with `metadata` to a WAL, run a retry pass
+    /// against a capturing writer, and return the entry id alongside the
+    /// `ingest_id` the writer received.
+    async fn ingest_id_forwarded_for(metadata: Option<String>) -> (Uuid, serde_json::Value) {
+        let (flight_transport, captured) = capturing_transport().await;
         let temp_dir = TempDir::new().unwrap();
         let manager = Arc::new(test_manager(temp_dir.path()));
         let wal = manager

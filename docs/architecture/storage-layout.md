@@ -1028,6 +1028,14 @@ against the entry before trusting the checksum. Any mismatch — wrong magic,
 length disagreement, or CRC failure — is reported as corruption of that one
 entry.
 
+**Read failures.** `WalReadError::Corrupt` covers invalid byte ranges and
+failed record integrity checks. An I/O error or missing entry leaves the
+delivery pending. The writer defers the affected WAL, tenant, dataset and
+table group for that pass so another commit cannot replace its replay
+marker. A forced flush covering the group reports failure. Other groups can
+still commit. Reopening a segment with pending entries requires its original
+data file.
+
 **Legacy segments.** Segments written before format v1 have no segment
 header and no record headers (`.log` = `[u64 len][bincode]`, `.data` = raw
 payloads). They are recognised by the missing magic and handled without an

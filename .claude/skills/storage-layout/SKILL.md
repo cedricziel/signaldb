@@ -27,8 +27,8 @@ evolution (including why the legacy → typed hop is a drop-and-recreate, not an
 evolution).
 
 Read `docs/operations/wal-persistence.md` for WAL directory/segment layout,
-record framing, entry structure, replay behavior (including corrupted-record
-handling, the pre-#932 single-WAL adoption, and `dead-letter/` artifact kinds),
+record framing, entry structure, replay behavior (including retries on I/O errors,
+corrupted-record handling, the pre-#932 single-WAL adoption, and `dead-letter/` artifact kinds),
 write-integrity guarantees, flush retries and backpressure, whole-segment reclamation, the instance cap,
 and deployment sizing/capacity planning.
 

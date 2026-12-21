@@ -21,6 +21,17 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom};
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
+/// Only a verified bounds or integrity failure permits permanent retirement.
+#[derive(Debug, thiserror::Error)]
+pub enum WalReadError {
+    #[error("{0}")]
+    Corrupt(String),
+    #[error("WAL payload I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("WAL entry {0} not found in any segment")]
+    Missing(Uuid),
+}
+
 /// WAL entry representing a single operation
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WalEntry {
@@ -343,12 +354,6 @@ impl WalSegment {
         }
 
         let size = buffer.len() as u64;
-        let data_size = if data_path.exists() {
-            tokio::fs::metadata(&data_path).await?.len()
-        } else {
-            0
-        };
-
         let entry_index = entries
             .iter()
             .enumerate()
@@ -375,14 +380,17 @@ impl WalSegment {
             size
         };
 
-        let data_file = Some(
-            OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .open(&data_path)
-                .await?,
-        );
+        // A missing file with pending payloads must not become an empty
+        // replacement that makes every recorded range appear corrupt.
+        let data_handle = OpenOptions::new()
+            .create(entries.iter().all(|entry| entry.processed))
+            .write(true)
+            .truncate(false)
+            .open(&data_path)
+            .await
+            .with_context(|| format!("Failed to open WAL data file {}", data_path.display()))?;
+        let data_size = data_handle.metadata().await?.len();
+        let data_file = Some(data_handle);
 
         Ok(Self {
             #[cfg(test)]
@@ -553,36 +561,35 @@ impl WalSegment {
     /// `signaldb.wal.corrupt_entries{record="data"}` is incremented, and an
     /// error is returned. Neighbouring records are unaffected: the caller
     /// retires this entry (see [`Wal::dead_letter_unreadable`]) and moves on.
-    pub async fn read_entry_data(&self, entry: &WalEntry) -> Result<Bytes> {
-        let data_len = tokio::fs::metadata(&self.data_path)
-            .await
-            .with_context(|| format!("Failed to stat WAL data file {}", self.data_path.display()))?
-            .len();
+    pub async fn read_entry_data(&self, entry: &WalEntry) -> Result<Bytes, WalReadError> {
+        let mut data_file = File::open(&self.data_path).await?;
+        let metadata = data_file.metadata().await?;
+        if !metadata.is_file() {
+            return Err(std::io::Error::other("WAL payload is not a regular file").into());
+        }
+        let data_len = metadata.len();
         let record_len = match self.format {
             SegmentFormat::Legacy => entry.data_size,
             SegmentFormat::V1 => entry
                 .data_size
                 .checked_add(DATA_RECORD_HEADER_LEN as u64)
-                .with_context(|| format!("WAL entry {} data size overflows u64", entry.id))?,
+                .ok_or_else(|| {
+                    WalReadError::Corrupt(format!("WAL entry {} data size overflows u64", entry.id))
+                })?,
         };
-        let end = entry.data_offset.checked_add(record_len).with_context(|| {
-            format!(
+        let end = entry.data_offset.checked_add(record_len).ok_or_else(|| {
+            WalReadError::Corrupt(format!(
                 "WAL entry {} data range overflows u64 (offset={}, size={})",
                 entry.id, entry.data_offset, entry.data_size
-            )
+            ))
         })?;
         if end > data_len {
-            anyhow::bail!(
+            return Err(WalReadError::Corrupt(format!(
                 "WAL entry {} data out of bounds: [{}, {}) exceeds data file length {} (segment {})",
-                entry.id,
-                entry.data_offset,
-                end,
-                data_len,
-                self.id
-            );
+                entry.id, entry.data_offset, end, data_len, self.id
+            )));
         }
 
-        let mut data_file = File::open(&self.data_path).await?;
         data_file.seek(SeekFrom::Start(entry.data_offset)).await?;
 
         let mut buffer = vec![0u8; record_len as usize];
@@ -626,12 +633,10 @@ impl WalSegment {
                         "Failed to quarantine corrupt WAL data record bytes"
                     );
                 }
-                Err(anyhow::anyhow!(
+                Err(WalReadError::Corrupt(format!(
                     "WAL entry {} data record corrupt at offset {} (segment {}): {e}",
-                    entry.id,
-                    entry.data_offset,
-                    self.id
-                ))
+                    entry.id, entry.data_offset, self.id
+                )))
             }
         }
     }
@@ -1841,7 +1846,7 @@ impl Wal {
     /// each segment's own data file) and reads from there.
     ///
     /// Resolve the offset from the segment index using only the supplied ID.
-    pub async fn read_entry_data(&self, entry: &WalEntry) -> Result<Bytes> {
+    pub async fn read_entry_data(&self, entry: &WalEntry) -> Result<Bytes, WalReadError> {
         let segments = self.segments.lock().await;
         for segment_arc in segments.iter() {
             let segment = segment_arc.lock().await;
@@ -1849,11 +1854,7 @@ impl Wal {
                 return segment.read_entry_data(authoritative).await;
             }
         }
-        anyhow::bail!(
-            "WAL entry {} not found in any of {} segments",
-            entry.id,
-            segments.len()
-        )
+        Err(WalReadError::Missing(entry.id))
     }
 
     /// Stop this WAL's background flush task, flush what is buffered, and
@@ -2262,6 +2263,35 @@ mod tests {
             "flush is not a signal an entry can be replayed as"
         );
         assert!(WalOperation::from_signal("bogus").is_none());
+    }
+
+    #[tokio::test]
+    async fn reopening_a_wal_never_replaces_a_missing_pending_payload() {
+        let dir = TempDir::new().unwrap();
+        let config = rotating_config(dir.path());
+        let wal = Wal::new(config.clone()).await.unwrap();
+        let id = wal
+            .append(
+                WalOperation::WriteLogs,
+                Bytes::from_static(b"pending"),
+                None,
+            )
+            .await
+            .unwrap();
+        drop(wal);
+        let path = dir.path().join("wal-0000000000.data");
+        let offline = path.with_extension("offline");
+        tokio::fs::rename(&path, &offline).await.unwrap();
+        assert!(Wal::new(config.clone()).await.is_err());
+        assert!(!path.exists());
+        tokio::fs::rename(offline, path).await.unwrap();
+        let reopened = Wal::new(config).await.unwrap();
+        let entries = reopened.get_unprocessed_entries().await.unwrap();
+        assert_eq!(entries[0].id, id);
+        assert_eq!(
+            reopened.read_entry_data(&entries[0]).await.unwrap(),
+            &b"pending"[..]
+        );
     }
 
     #[tokio::test]
