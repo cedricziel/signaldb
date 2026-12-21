@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797652488278,
+  "lastUpdate": 1797826395657,
   "repoUrl": "https://github.com/cedricziel/signaldb",
   "entries": {
     "Criterion": [
@@ -46655,6 +46655,454 @@ window.BENCHMARK_DATA = {
             "name": "trace_index_scaling/1000000",
             "value": 604345,
             "range": "± 10418",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Cedric Ziel",
+            "username": "cedricziel",
+            "email": "mail@cedric-ziel.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0f65fa9dcafdb3a27a25d835e904363b4e925fcf",
+          "message": "fix(deps): repair main after the DataFusion 56 / arrow 60 dependabot merges (#2363)\n\n* fix(deps): realign FDAP stack to DataFusion 56 / arrow 60 / parquet 60\n\nBump workspace pins (datafusion 56.0.0, sqlx 0.9.1, object_store 0.14) and\nswitch the iceberg git deps from the fork rev 2ad81c0 to upstream JanKaul\nrev 3bba30db, so arrow/parquet/datafusion resolve to a single version line\nand parquet is patched for RUSTSEC-2026-0595. Regenerate workspace-hack via\ncargo hakari generate.\n\nUpstream JanKaul's SQL catalog still requires sqlx ^0.8, whose sqlx-sqlite\n0.8.6 pins libsqlite3-sys at the vulnerable 0.30.1 (RUSTSEC-2026-0459);\nno upgrade path exists while that git dep holds, so add a reasoned deny\nexception until the catalog moves to sqlx 0.9+.\n\nAdapt call sites to arrow-flight 60's reference-only batches_to_flight_data\nbound, and wrap snapshot_id in Some per the upstream iceberg schema change.\n\n* fix(deps): pin iceberg to a fork branch that keeps SignalDB's contracts\n\nUpstream JanKaul/iceberg-rust 3bba30db maps Iceberg `string` to Arrow\n`Utf8View` (#411), lacks the sqlx 0.9 upgrade, and its partition pruning\nturns `ts < x` into `hour(ts) < hour(x)`, which DataFusion 56 now triggers\nfor any range ending mid-microsecond and drops the current hour.\n\nPin cedricziel/iceberg-rust `signaldb/df56-utf8` (297fd36): upstream\n3bba30db plus a revert of #411, the sqlx 0.9 upgrade and the pruning fix.\nlibsqlite3-sys resolves to 0.40, so the RUSTSEC-2026-0459 exception and the\nunused git sources are dropped from deny.toml.\n\n\n* fix(deps): cap rmcp below 3.11\n\nrmcp 3.16 strips SEP-2549 cache hints for every peer that negotiates over\n`initialize`, so the mcp-server cache-hint tests fail. Keep 3.10 until\nthose tests are reworked for the new negotiation.\n\n\n* fix(compactor): compare manifest locations by object-store key\n\niceberg-rust now records data files as `{bucket}/{key}`, so with an empty\nbucket a manifest says `/t/d/x.parquet` while the listing reports\n`t/d/x.parquet`. Orphan detection compared the raw strings and flagged\nlive files as orphans. LiveFileSet now fingerprints the object-store key a\nlocation names, shared with the tests as `compactor::iceberg::object_key`.\n\n\n* test(querier): collect IR planner test output into one batch\n\nDataFusion 56 spreads small aggregate results over several batches, so\nassertions on `batches[0]` saw only some groups depending on partitioning.\n\n\n* test(querier): fit the correlate memory budget to DataFusion 56\n\nDataFusion 56's hash join reserves about 14 MB for this test's build side,\npast the old 16 MB budget. 24 MB still fails if the join output is\nbuffered.\n\n\n* chore(codegen): regenerate SDK and Tempo protos for bumped generators\n\nprogenitor 0.16.1 makes `Client::new` return a Result, so the SDK tests\nunwrap it; tonic-build 0.14.11 adds a clippy allow.\n\n\n* build(deps): refresh workspace-hack cargo-machete ignore list\n\nThe regenerated workspace-hack gained cc, getrandom, reqwest, simdutf8 and\nother entries that cargo-machete reported as unused. Rebuild the ignore\nlist from the crate's current dependencies.\n\n\n---------\n\nCo-authored-by: Cedric Ziel <418970+cedricziel@users.noreply.github.com>",
+          "timestamp": "2026-12-20T11:56:19Z",
+          "url": "https://github.com/cedricziel/signaldb/commit/0f65fa9dcafdb3a27a25d835e904363b4e925fcf"
+        },
+        "date": 1797826394268,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "acceptor_ingest/otlp_decode_and_convert",
+            "value": 950414,
+            "range": "± 22699",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest/otlp_convert_only",
+            "value": 565131,
+            "range": "± 22503",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "wal/record_batch_roundtrip",
+            "value": 378053,
+            "range": "± 7784",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest_logs/otlp_decode_and_convert",
+            "value": 736377,
+            "range": "± 13045",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest_logs/otlp_convert_only",
+            "value": 329552,
+            "range": "± 8129",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest_metrics/otlp_decode_and_convert",
+            "value": 923113,
+            "range": "± 25619",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest_metrics/otlp_convert_only",
+            "value": 586708,
+            "range": "± 9810",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/evaluator",
+            "value": 11698012,
+            "range": "± 1183183",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/ancestry",
+            "value": 3808377,
+            "range": "± 271314",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/decode(a)",
+            "value": 1679649,
+            "range": "± 185881",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/decode(b)",
+            "value": 1985531,
+            "range": "± 117478",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/materialize",
+            "value": 185290,
+            "range": "± 65659",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/evaluator",
+            "value": 1519757,
+            "range": "± 165966",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/ancestry",
+            "value": 21827964,
+            "range": "± 2162409",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/decode(a)",
+            "value": 701010,
+            "range": "± 106336",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/decode(b)",
+            "value": 20843385,
+            "range": "± 2315179",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/materialize",
+            "value": 49827365,
+            "range": "± 1705277",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/evaluator",
+            "value": 10169518,
+            "range": "± 515213",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/ancestry",
+            "value": 7829464,
+            "range": "± 368216",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/decode(a)",
+            "value": 3035835,
+            "range": "± 224804",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/decode(b)",
+            "value": 3363970,
+            "range": "± 735656",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/materialize",
+            "value": 332472,
+            "range": "± 15458",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/evaluator",
+            "value": 12223730,
+            "range": "± 7010898",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/ancestry",
+            "value": 15046855,
+            "range": "± 6012736",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/decode(a)",
+            "value": 4275687,
+            "range": "± 908227",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/decode(b)",
+            "value": 10176308,
+            "range": "± 6901197",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/materialize",
+            "value": 14696005,
+            "range": "± 1111588",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "single_batch_writes/100_rows_0.1MB",
+            "value": 1837913,
+            "range": "± 96394",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "single_batch_writes/1000_rows_0.5MB",
+            "value": 3278598,
+            "range": "± 198151",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "single_batch_writes/10000_rows_5.3MB",
+            "value": 15892558,
+            "range": "± 626884",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "single_batch_writes/100000_rows_46.7MB",
+            "value": 147497231,
+            "range": "± 9134701",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "multi_batch_writes/2_batches_2000_rows",
+            "value": 5045052,
+            "range": "± 280467",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "multi_batch_writes/5_batches_5000_rows",
+            "value": 10063348,
+            "range": "± 679918",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "multi_batch_writes/10_batches_10000_rows",
+            "value": 17610611,
+            "range": "± 598568",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "multi_batch_writes/20_batches_20000_rows",
+            "value": 33911968,
+            "range": "± 4941090",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "writer/creation",
+            "value": 703706,
+            "range": "± 16292",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "concurrent_writes/2_writers",
+            "value": 3118695,
+            "range": "± 165053",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "concurrent_writes/4_writers",
+            "value": 5353828,
+            "range": "± 402435",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "concurrent_writes/8_writers",
+            "value": 10228914,
+            "range": "± 273113",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/in_order/1000",
+            "value": 50023,
+            "range": "± 1742",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/shuffled/1000",
+            "value": 70388,
+            "range": "± 4260",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/in_order/10000",
+            "value": 431401,
+            "range": "± 10357",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/shuffled/10000",
+            "value": 747096,
+            "range": "± 22044",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/in_order/100000",
+            "value": 4953724,
+            "range": "± 126236",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/shuffled/100000",
+            "value": 18061870,
+            "range": "± 1328882",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "schema_transform/transform_trace_v1_to_v2",
+            "value": 1066607,
+            "range": "± 24879",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compactor/rewrite_6_files",
+            "value": 18542416,
+            "range": "± 623953",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_unbounded",
+            "value": 18481524,
+            "range": "± 661651",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_cold_without_cache",
+            "value": 18208211,
+            "range": "± 1183813",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_cold_with_cache",
+            "value": 18481502,
+            "range": "± 1263737",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_warm_with_cache",
+            "value": 18164178,
+            "range": "± 2502891",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_windowed",
+            "value": 4645161,
+            "range": "± 260000",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_via_index",
+            "value": 11624186,
+            "range": "± 727719",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_search_groups",
+            "value": 18129880,
+            "range": "± 586349",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/recent_first_topk/attested",
+            "value": 6157357,
+            "range": "± 546406",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/recent_first_topk/attested_split_off",
+            "value": 6141662,
+            "range": "± 218646",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/recent_first_topk/unattested",
+            "value": 6543239,
+            "range": "± 250464",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/oldest_first_topk/attested",
+            "value": 5342419,
+            "range": "± 603128",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/oldest_first_topk/attested_split_off",
+            "value": 5127887,
+            "range": "± 161712",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/oldest_first_topk/unattested",
+            "value": 5567317,
+            "range": "± 460463",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/ordered_full_scan/attested",
+            "value": 9706644,
+            "range": "± 613974",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/ordered_full_scan/attested_split_off",
+            "value": 12757091,
+            "range": "± 343321",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/ordered_full_scan/unattested",
+            "value": 9940653,
+            "range": "± 1052358",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/find_trace_by_id",
+            "value": 18765991,
+            "range": "± 1594868",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/find_trace_by_id_hinted",
+            "value": 4073637,
+            "range": "± 238036",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/search_traces_recent",
+            "value": 46100013,
+            "range": "± 2288637",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/promql_range_avg_by_service",
+            "value": 115694501,
+            "range": "± 4435509",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/logql_line_filter",
+            "value": 81767901,
+            "range": "± 6181113",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "trace_index_scaling/10000",
+            "value": 645068,
+            "range": "± 48155",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "trace_index_scaling/100000",
+            "value": 630223,
+            "range": "± 38155",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "trace_index_scaling/1000000",
+            "value": 649482,
+            "range": "± 72925",
             "unit": "ns/iter"
           }
         ]
