@@ -996,8 +996,7 @@ impl IrService {
             signaldb.query.rows = tracing::field::Empty,
             signaldb.query.batches = tracing::field::Empty,
         );
-        let batches = df
-            .collect()
+        let batches = super::scan::collect(df)
             .instrument(exec_span.clone())
             .await
             .map_err(QuerierError::from)?;
@@ -1033,8 +1032,7 @@ impl IrService {
                     )
                     .await?
                 {
-                    Some((df, ..)) => df
-                        .collect()
+                    Some((df, ..)) => super::scan::collect(df)
                         .instrument(exec_span.clone())
                         .await
                         .map_err(QuerierError::from)?,
@@ -1145,11 +1143,11 @@ impl IrService {
         else {
             return Ok((Vec::new(), resolve_window(doc, now_ns)?));
         };
-        let batches = df
+        let df = df
             .sort(vec![ident("timestamp").sort(false, true)])
             .and_then(|df| df.limit(0, Some(cap + 1)))
-            .map_err(QuerierError::QueryFailed)?
-            .collect()
+            .map_err(QuerierError::QueryFailed)?;
+        let batches = super::scan::collect(df)
             .instrument(tracing::info_span!("signaldb.query.execute"))
             .await
             .map_err(QuerierError::from)?;
@@ -2952,10 +2950,8 @@ impl<'a> Lowering<'a> {
             }
         }
         let schema = src.schema().as_arrow().clone();
-        let batches = src
-            .limit(0, Some(max_source_rows.saturating_add(1)))?
-            .collect()
-            .await?;
+        let batches =
+            super::scan::collect(src.limit(0, Some(max_source_rows.saturating_add(1)))?).await?;
         if batches.iter().map(RecordBatch::num_rows).sum::<usize>() > max_source_rows {
             return Err(QuerierError::ResourceExhausted(format!(
                 "the correlate source relation has more than {max_source_rows} rows \
@@ -15414,8 +15410,30 @@ mod tests {
         let subscriber =
             tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer));
 
+        let ctx = empty_dataset_ctx();
+        let path = "memory://test/logs/";
+        ctx.register_object_store(
+            &url::Url::parse(path).unwrap(),
+            Arc::new(object_store::memory::InMemory::new()),
+        );
+        let batches = logs_ctx()
+            .table("t.d.logs")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        ctx.read_batch(batches[0].clone())
+            .unwrap()
+            .write_parquet(path, Default::default(), None)
+            .await
+            .unwrap();
+        ctx.register_parquet("t.d.logs", path, Default::default())
+            .await
+            .unwrap();
+
         async {
-            let svc = IrService::new(logs_ctx())
+            let svc = IrService::new(ctx)
                 .with_canonical_types(Arc::new(StaticLookup(canonical_types(&[]))));
             let params = crate::query::IrQueryParams {
                 document: serde_json::json!({
@@ -15442,6 +15460,29 @@ mod tests {
             .iter()
             .find(|s| s.name == "signaldb.query.execute")
             .unwrap_or_else(|| panic!("no execute stage span; exported = {names:?}"));
+        let scan = spans
+            .iter()
+            .find(|s| s.name == "signaldb.query.scan")
+            .unwrap_or_else(|| panic!("no scan stage span; exported = {names:?}"));
+        assert_eq!(scan.parent_span_id, exec.span_context.span_id());
+        let counter = |name: &str| {
+            scan.attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == name)
+                .unwrap()
+                .value
+                .clone()
+        };
+        assert_eq!(
+            counter("signaldb.query.scan.files"),
+            opentelemetry::Value::I64(1)
+        );
+        assert!(
+            matches!(counter("signaldb.query.scan.bytes"), opentelemetry::Value::I64(n) if n > 0)
+        );
+        assert!(
+            matches!(counter("signaldb.query.scan.elapsed_ns"), opentelemetry::Value::I64(n) if n > 0)
+        );
         let rows = exec
             .attributes
             .iter()
