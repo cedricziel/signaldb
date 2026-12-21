@@ -90,12 +90,13 @@ the headers, for browsers using the [embedded explore UI](explore-ui.md):
   can explain the situation. Without a valid cookie the response is `401`;
   an API key or `X-Tenant-ID` header does not substitute for the cookie.
 - `GET /ui/session/config` (public) reports which credentials the login page
-  should offer: `{"password_enabled": true, "oidc": null}` today. `oidc` is
-  always present and stays `null` until provider discovery succeeds; even
-  with `[auth.oidc]` configured, it reports `null` while discovery is still
-  pending or the provider is unreachable, and becomes `{"name": ...}` once
-  discovery resolves (retried in the background on failure, no restart
-  needed).
+  should offer, for example
+  `{"password_enabled": true, "oidc_providers": [], "oidc": null}`.
+  `oidc_providers` lists each configured provider whose discovery has
+  succeeded as `{"id": ..., "name": ..., "start_url": ...}`, in configuration
+  order. A provider still pending discovery or unreachable is left out until
+  a background retry succeeds, with no restart needed. `oidc` is deprecated
+  and equals the first entry, or `null` when the list is empty.
 - `GET /api/v1/whoami` returns the human identity, all memberships, and the
   selected tenant's datasets. API-key requests remain supported and omit
   the human identity.
@@ -116,7 +117,8 @@ queries but every request that would change something returns 403. See
 
 When your operator has configured an OIDC identity provider (Authentik,
 Keycloak, and the like), the login page shows a **Sign in with &lt;provider&gt;**
-button next to (or instead of) the email/password form. Clicking it signs you
+button next to (or instead of) the email/password form, one per provider when
+there are several. Clicking it signs you
 in with your organisation's identity instead of a SignalDB-specific password.
 
 **What happens when you click it.** SignalDB uses the standard OIDC

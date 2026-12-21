@@ -1074,10 +1074,11 @@ two query parameters:
 
 Which credentials the card offers comes from `GET /ui/session/config`, read
 through the generated client — never guessed. With
-`{"password_enabled": true, "oidc": null}` (every instance today) it shows
-the email/password form. Once an instance reports an OIDC provider, a
-"Continue with …" link appears above the form (or alone, when password
-login is disabled); that link is a plain full-page navigation to the SSO
+`{"password_enabled": true, "oidc_providers": []}` it shows only the
+email/password form. Each provider in `oidc_providers` adds a "Continue
+with …" link above the form, in configuration order (the links stand alone
+when password login is disabled). Each link is a plain full-page navigation
+to its provider's SSO
 start endpoint carrying the validated redirect target. If the probe itself
 cannot be read, the page falls back to the password form with a notice and
 never offers SSO, so break-glass password access stays visible during a

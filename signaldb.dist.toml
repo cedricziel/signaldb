@@ -114,6 +114,38 @@ dsn = "sqlite://.data/signaldb.db"
 # Defaults to {[public].api_url}/login (never from request headers).
 # logout_at_provider = false
 # post_logout_redirect_url = "https://signaldb.example.com/login"
+#
+# Several providers: instead of the per-provider keys above, list one
+# [[auth.oidc.providers]] entry per IdP. The two forms are mutually exclusive
+# (setting issuer_url etc. directly in [auth.oidc] next to a providers list is
+# a startup error); disable_password_login stays in [auth.oidc]. Each entry
+# takes an id plus any of the per-provider keys above, and they apply to that
+# provider only. The single block above is read as one provider with id
+# "default". Env overrides only reach the single block; the list needs TOML.
+# id: 1-32 chars of a-z, 0-9 and '-', not starting or ending with '-';
+# unique, and no two entries may share an issuer_url. Unless redirect_url is
+# set, register {[public].api_url}/ui/session/oidc/<id>/callback at each IdP
+# (id "default" keeps /ui/session/oidc/callback).
+# [[auth.oidc.providers]]
+# id = "corp"
+# issuer_url = "https://keycloak.example.com/realms/observability"
+# client_id = "signaldb"
+# client_secret = "sk-oidc-client-secret"
+# display_name = "Corporate SSO"
+# group_claim = "groups"
+# [[auth.oidc.providers.group_mappings]]   # belongs to the entry above
+# group = "observability-admins"
+# tenant = "acme"
+# role = "admin"
+#
+# [[auth.oidc.providers]]
+# id = "partners"
+# issuer_url = "https://authentik.example.com/application/o/signaldb/"
+# client_id = "signaldb"
+# client_secret = "sk-oidc-client-secret"
+# display_name = "Partner login"
+# allowed_email_domains = ["partner.example"]
+# allowlist_applies_to_linking = true      # per provider, like every key here
 
 # Default per-tenant rate limits and quotas, applied to every tenant without
 # an explicit [auth.tenants.limits] override. Unset fields mean unlimited.
