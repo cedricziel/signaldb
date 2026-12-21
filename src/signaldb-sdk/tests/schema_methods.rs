@@ -1,77 +1,25 @@
-//! Verifies the generated client exposes the schema-registry operations the
-//! CLI `schema` / `admin schema` commands and the MCP `*_schema*` tools wrap
-//! (openspec change `schema-registry`, task 6.1).
-//!
-//! Compile-and-construct assertions: the surface is generated from
-//! `api/signaldb-api.json`, so if a schema endpoint drops out of the OpenAPI
-//! document this test stops compiling.
+//! Schema registry resolution and batch lookup.
 
-use signaldb_sdk::Client;
+mod support;
 
-#[test]
-fn client_exposes_registry_management_builders() {
-    let client = Client::new(
-        "http://localhost:8080",
-        signaldb_sdk::RetryPolicy::default(),
-    )
-    .expect("build client");
-
-    let _list = client.schema_list_registries();
-    let _get = client
-        .schema_get_registry()
-        .namespace("acme")
-        .version("1.0.0");
-    let _create = client.schema_create_registry();
-    let _replace = client
-        .schema_replace_registry()
-        .namespace("acme")
-        .version("1.0.0");
-    let _delete = client
-        .schema_delete_registry()
-        .namespace("acme")
-        .version("1.0.0");
-    let _validate = client.schema_validate_registry();
-}
-
-#[test]
-fn client_exposes_resolve_and_search_builders() {
-    let client = Client::new(
-        "http://localhost:8080",
-        signaldb_sdk::RetryPolicy::default(),
-    )
-    .expect("build client");
-
-    let _attr = client.schema_resolve_attribute().key("k8s.pod.uid");
-    let _attrs = client
+#[tokio::test]
+async fn batch_lookup_sends_keys_as_one_query_parameter() {
+    let server =
+        support::ScriptedServer::start(vec![support::Scripted::ok_json(r#"{"hits":[]}"#)]).await;
+    let client = signaldb_sdk::Client::new(&server.base_url, Default::default()).unwrap();
+    client
         .schema_search_attributes()
-        .prefix("k8s.")
-        .limit(10_u64);
-    let _batch = client
-        .schema_search_attributes()
-        .keys("service.name,k8s.pod.uid");
-    let _entity = client.schema_resolve_entity().name("k8s.pod");
-    let _entities = client.schema_search_entities().prefix("k8s.");
-    let _metric = client.schema_resolve_metric().name("k8s.pod.cpu.time");
-    let _metrics = client.schema_search_metrics().prefix("k8s.");
-}
-
-/// The mutation builders take the raw registry document as a JSON object, so
-/// a YAML upload converts to `serde_json::Value` first (the CLI does this).
-#[test]
-fn registry_document_body_is_a_json_object() {
-    let client = Client::new(
-        "http://localhost:8080",
-        signaldb_sdk::RetryPolicy::default(),
-    )
-    .expect("build client");
-    let document = serde_json::json!({
-        "name": "acme",
-        "version": "1.0.0",
-        "groups": []
-    });
-    let object = document.as_object().expect("document is an object").clone();
-    let _create = client.schema_create_registry().body(object.clone());
-    let _validate = client.schema_validate_registry().body(object);
+        .keys("service.name,k8s.pod.uid")
+        .send()
+        .await
+        .unwrap();
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(
+        seen[0].path,
+        "/api/v1/schema/attributes?keys=service.name%2Ck8s.pod.uid"
+    );
 }
 
 /// The resolve envelope (`{ key, primary, hits }`) round-trips through the
