@@ -603,6 +603,7 @@ async fn callback_for(
             &token_hash,
             expires_at,
             Some(SessionAuthMethod::Oidc),
+            None,
         )
         .await
     {
@@ -3709,6 +3710,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
                 &token_hash,
                 Utc::now() + chrono::Duration::hours(1),
                 auth_method,
+                None,
             )
             .await
             .unwrap();
