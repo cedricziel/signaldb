@@ -280,6 +280,7 @@ fn generate_sdk_client(spec: &serde_json::Value) -> Result<String> {
 
     let mut spec = spec.clone();
     homogenize_error_response_bodies(&mut spec);
+    homogenize_success_response_bodies(&mut spec);
     downconvert_nullable_types(&mut spec);
     // progenitor/openapiv3 only accept a 3.0.x version string.
     if let Some(obj) = spec.as_object_mut() {
@@ -445,6 +446,48 @@ fn homogenize_error_response_bodies(spec: &mut serde_json::Value) {
             // exactly as it was before this change.
             let rl = responses.get_mut("429").expect("checked above");
             strip_response_body_keep_headers(rl, &components_responses);
+        }
+    }
+}
+
+/// Progenitor also asserts a single distinct 2xx response type, so an
+/// operation answering e.g. `200` with a body and `204` with none (`DELETE
+/// /ui/session`) cannot be generated. Such an operation keeps only status
+/// and description for its 2xx responses in the progenitor input, so the
+/// Rust SDK method returns `ResponseValue<()>`; the served spec and the
+/// TypeScript client keep the typed body.
+fn homogenize_success_response_bodies(spec: &mut serde_json::Value) {
+    let components_responses = spec
+        .pointer("/components/responses")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let Some(paths) = spec.get_mut("paths").and_then(|p| p.as_object_mut()) else {
+        return;
+    };
+    for operation in paths
+        .values_mut()
+        .filter_map(|item| item.as_object_mut())
+        .flat_map(|item| item.values_mut())
+    {
+        let Some(responses) = operation
+            .get_mut("responses")
+            .and_then(|r| r.as_object_mut())
+        else {
+            continue;
+        };
+        let is_success = |status: &String| status.starts_with('2');
+        let keys: Vec<Option<String>> = responses
+            .iter()
+            .filter(|(status, _)| is_success(status))
+            .map(|(_, r)| response_content_schema_key(r, &components_responses))
+            .collect();
+        if keys.windows(2).all(|w| w[0] == w[1]) {
+            continue;
+        }
+        for (status, response) in responses.iter_mut() {
+            if is_success(status) {
+                strip_response_body_keep_headers(response, &components_responses);
+            }
         }
     }
 }
