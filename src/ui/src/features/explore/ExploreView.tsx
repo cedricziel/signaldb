@@ -21,7 +21,11 @@ export function ExploreView({ state, update }: Props) {
   // Checked against a relative placeholder range so this isolates the
   // signal-only half of supportsLive's check, kept distinct from the range
   // check below so the button's title can name the actual reason.
-  const liveUnsupportedView = !supportsLive(state.signal, DEFAULT_RANGE);
+  const liveUnsupportedView =
+    !supportsLive(state.signal, DEFAULT_RANGE) ||
+    (state.signal === "traces" && state.trace !== "") ||
+    (state.signal === "profiles" &&
+      (state.profileCompare || state.profileId !== ""));
   const liveUnsupportedRange = state.range.type === "absolute";
   const liveDisabled = liveUnsupportedView || liveUnsupportedRange;
   const liveTitle = liveUnsupportedView

@@ -83,8 +83,10 @@ export function MetricsView({ state, update }: Props) {
   const removeQuery = (i: number) =>
     setQueries((qs) => (qs.length > 1 ? qs.filter((_, j) => j !== i) : qs));
 
+  const metricQuery = JSON.stringify({ queries, formula });
+  const appliedQuery = ran ? JSON.stringify(ran) : null;
   const chart = useQuery({
-    queryKey: ["metrics-chart", rangeKey, ran ? JSON.stringify(ran) : null],
+    queryKey: ["metrics-chart", rangeKey, appliedQuery],
     queryFn: async () => {
       if (!ran) return [];
       const range = resolveRange(state.range, Date.now());
@@ -114,7 +116,10 @@ export function MetricsView({ state, update }: Props) {
   );
 
   const run = () => {
-    const metricQuery = JSON.stringify({ queries, formula });
+    if (metricQuery === appliedQuery) {
+      void chart.refetch({ cancelRefetch: false });
+      return;
+    }
     lastWritten.current = metricQuery;
     update({ metricQuery });
     setRan({ queries, formula });
@@ -168,6 +173,11 @@ export function MetricsView({ state, update }: Props) {
           >
             Run
           </button>
+          {ran && metricQuery !== appliedQuery && (
+            <small role="status">
+              Unapplied changes. Select Run to update results.
+            </small>
+          )}
         </div>
       </div>
 

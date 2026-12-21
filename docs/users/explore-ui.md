@@ -134,7 +134,8 @@ connector **consent screen** at `/oauth/consent` (see [MCP](mcp.md)).
   aggregation, and the `rate`/`increase` counter-rate functions, all
   populated from label metadata) with multi-query formulas for ratios —
   every builder row compiles to the [Query IR](querying-ir.md), with no raw
-  PromQL editor. See [Building metric queries](#building-metric-queries).
+  PromQL editor. The chart flags edits until you select **Run**. Selecting
+  **Run** again refreshes the same query against the current window. See [Building metric queries](#building-metric-queries).
 - **Profiles** — a flame graph of stored profiles, filtered by service,
   profile type, and (optionally) any discovered attribute. Click a frame to
   zoom into its subtree; a breadcrumb (`root › ... › frame`) tracks the path
@@ -208,7 +209,8 @@ connector **consent screen** at `/oauth/consent` (see [MCP](mcp.md)).
 - **Live** — the Live toggle tails Logs, Traces (groups, volume chart, a
   group's trace list, and the facet sidebar's value counts), Metrics, and
   single-window Profiles. It is disabled,
-  with a tooltip saying why, on Catalog, Errors, and Query, and whenever the
+  with a tooltip saying why, on Catalog, Errors, Query, individual traces,
+  individual profiles and profile comparisons, and whenever the
   time range is absolute — a fixed window has nothing to tail. The log list
   follows a [Query IR live tail](querying-ir.md#live-tail-ir-v15): it shows
   the newest lines, then every 2s asks only for what arrived since (at once

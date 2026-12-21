@@ -89,6 +89,44 @@ describe("MetricsView", () => {
     );
   });
 
+  it("refreshes the chart when Run is pressed again without edits", async () => {
+    runIrQuery.mockResolvedValue(IR_SERIES);
+    renderView();
+    await userEvent.type(screen.getByLabelText("Metric"), "up");
+    const run = screen.getByRole("button", { name: "Run" });
+    await userEvent.click(run);
+    expect(await screen.findByTestId("metrics-chart")).toHaveTextContent(
+      "chart:2",
+    );
+
+    runIrQuery.mockResolvedValue({
+      ...IR_SERIES,
+      series: IR_SERIES.series.slice(1),
+    });
+    await userEvent.click(run);
+    expect(await screen.findByText("chart:1")).toBeInTheDocument();
+  });
+
+  it("flags unapplied edits until they are reverted or run", async () => {
+    runIrQuery.mockResolvedValue(IR_SERIES);
+    renderView({
+      metricQuery: JSON.stringify({
+        queries: [{ ref: "a", metric: "up", filters: [] }],
+        formula: "",
+      }),
+    });
+    await screen.findByTestId("metrics-chart");
+    const formula = screen.getByLabelText("Formula");
+    await userEvent.type(formula, "a * 2");
+    expect(screen.getByRole("status")).toHaveTextContent(/unapplied changes/i);
+    await userEvent.clear(formula);
+    expect(screen.queryByText(/unapplied changes/i)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Metric"), "_total");
+    expect(screen.getByRole("status")).toHaveTextContent(/unapplied changes/i);
+    await userEvent.click(screen.getByRole("button", { name: "Run" }));
+    expect(screen.queryByText(/unapplied changes/i)).not.toBeInTheDocument();
+  });
+
   it("reloads a shared ?mq= link with the builder populated, querying via IR", async () => {
     stubFetchRoutes(discoveryRoutes);
     runIrQuery.mockResolvedValue(IR_SERIES);
