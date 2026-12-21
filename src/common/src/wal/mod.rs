@@ -925,6 +925,7 @@ struct Pending {
 
 #[derive(Default)]
 struct WalBuffer {
+    flush_runtime: Option<tokio::runtime::Handle>,
     pending: RwLock<Pending>,
     // The lock serializes flushes through fsync. Keep the written prefix
     // queued until then so a retry resumes without appending it twice.
@@ -1054,6 +1055,13 @@ impl Wal {
     /// IMPORTANT: This WAL instance is strictly scoped to a single tenant/dataset.
     /// The config must have non-empty tenant_id and dataset_id to ensure proper isolation.
     pub async fn new(config: WalConfig) -> Result<Self> {
+        Self::new_on(config, None).await
+    }
+
+    async fn new_on(
+        config: WalConfig,
+        flush_runtime: Option<tokio::runtime::Handle>,
+    ) -> Result<Self> {
         // Enforce strict tenant/dataset isolation - reject empty values
         if config.tenant_id.is_empty() {
             return Err(anyhow::anyhow!(
@@ -1188,7 +1196,10 @@ impl Wal {
             config: config.clone(),
             current_segment,
             next_segment_id: Arc::new(Mutex::new(next_id)),
-            buffer: Arc::default(),
+            buffer: Arc::new(WalBuffer {
+                flush_runtime,
+                ..Default::default()
+            }),
             flush_handle: std::sync::Mutex::new(None),
             segments: Arc::new(Mutex::new(all_segments)),
             last_append: std::sync::atomic::AtomicU64::new(unix_now_secs()),
@@ -1729,31 +1740,36 @@ impl Wal {
         let next_segment_id = next_segment_id.clone();
         let segments = segments.clone();
         let config = config.clone();
-        tokio::spawn(async move {
-            Self::write_batch(
-                &buffer,
-                &mut written,
-                count,
-                &current_segment,
-                &config,
-                &next_segment_id,
-                &segments,
-            )
-            .await?;
-            let mut pending = buffer.pending.write().await;
-            let Pending { entries, ingests } = &mut *pending;
-            for (_, _, _, _, key) in entries.drain(..count) {
-                if let Some(key) = key
-                    && let Some(cache) = ingests.remove(&key)
-                {
-                    cache.check_and_record(key);
+        let runtime = buffer
+            .flush_runtime
+            .clone()
+            .unwrap_or_else(tokio::runtime::Handle::current);
+        runtime
+            .spawn(async move {
+                Self::write_batch(
+                    &buffer,
+                    &mut written,
+                    count,
+                    &current_segment,
+                    &config,
+                    &next_segment_id,
+                    &segments,
+                )
+                .await?;
+                let mut pending = buffer.pending.write().await;
+                let Pending { entries, ingests } = &mut *pending;
+                for (_, _, _, _, key) in entries.drain(..count) {
+                    if let Some(key) = key
+                        && let Some(cache) = ingests.remove(&key)
+                    {
+                        cache.check_and_record(key);
+                    }
                 }
-            }
-            *written = 0;
-            Ok(())
-        })
-        .await
-        .context("WAL flush task failed")?
+                *written = 0;
+                Ok(())
+            })
+            .await
+            .context("WAL flush task failed")?
     }
 
     async fn write_batch(

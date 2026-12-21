@@ -11,13 +11,38 @@ pub async fn bind(name: &str, addr: SocketAddr) -> Result<TcpListener> {
         .with_context(|| format!("Failed to bind {name} on {addr}"))
 }
 
-#[derive(Default)]
+// Axum and Tonic spawn connection tasks independently of the serve future.
+// Each group owns its executor so even those tasks are joined before the
+// next group stops. WAL writes use the longer-lived supervisor runtime.
 pub struct Listeners {
+    runtime: Option<tokio::runtime::Runtime>,
     tasks: JoinSet<Result<&'static str>>,
     stops: Vec<oneshot::Sender<()>>,
 }
 
+impl Drop for Listeners {
+    fn drop(&mut self) {
+        // Startup failed before supervision began. A Runtime cannot be
+        // dropped synchronously inside an async context.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 impl Listeners {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            runtime: Some(
+                tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()?,
+            ),
+            tasks: JoinSet::new(),
+            stops: Vec::new(),
+        })
+    }
+
     pub fn spawn<F>(&mut self, name: &'static str, start: impl FnOnce(oneshot::Receiver<()>) -> F)
     where
         F: Future<Output = Result<()>> + Send + 'static,
@@ -25,12 +50,15 @@ impl Listeners {
         let (tx, rx) = oneshot::channel();
         self.stops.push(tx);
         let serve = start(rx);
-        self.tasks.spawn(async move {
-            serve
-                .await
-                .with_context(|| format!("{name} listener failed"))?;
-            Ok(name)
-        });
+        self.tasks.spawn_on(
+            async move {
+                serve
+                    .await
+                    .with_context(|| format!("{name} listener failed"))?;
+                Ok(name)
+            },
+            self.runtime.as_ref().unwrap().handle(),
+        );
     }
 
     pub fn flight<T: FlightService>(
@@ -71,12 +99,12 @@ impl Listeners {
         Err(anyhow!("{name} listener exited unexpectedly"))
     }
 
-    async fn drain(&mut self) -> Result<()> {
+    async fn drain(&mut self, budget: Duration) -> Result<()> {
         for stop in self.stops.drain(..) {
             let _ = stop.send(());
         }
         let mut result = Ok(());
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + budget;
         loop {
             match tokio::time::timeout_at(deadline, self.tasks.join_next()).await {
                 Ok(Some(task)) => {
@@ -85,13 +113,17 @@ impl Listeners {
                         .and_then(|r| r.map(|_| ()));
                     result = result.and(outcome);
                 }
-                Ok(None) => return result,
+                Ok(None) => break,
                 Err(_) => {
                     self.tasks.shutdown().await;
-                    return Err(anyhow!("Listener drain timed out"));
+                    result = result.and(Err(anyhow!("Listener drain timed out")));
+                    break;
                 }
             }
         }
+        let runtime = self.runtime.take().unwrap();
+        tokio::task::spawn_blocking(move || drop(runtime)).await?;
+        result
     }
 }
 
@@ -117,8 +149,8 @@ pub async fn supervise(
         }
     };
     // OTLP requests can still be forwarding to the writer while they drain.
-    let incoming = ingress.drain().await;
-    let outgoing = backends.drain().await;
+    let incoming = ingress.drain(Duration::from_secs(10)).await;
+    let outgoing = backends.drain(Duration::from_secs(10)).await;
     result.and(incoming).and(outgoing)
 }
 
@@ -127,9 +159,54 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn deadline_cancels_active_http_request_before_drain_returns() {
+        use tokio::io::AsyncWriteExt;
+        let mut ingress = Listeners::new().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (entered, mut started) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(move || {
+                let entered = entered.clone();
+                async move {
+                    // Only this handler owns the sender once the request starts.
+                    let (guard, released) = oneshot::channel::<()>();
+                    entered.send(released).unwrap();
+                    std::future::pending::<()>().await;
+                    drop(guard);
+                }
+            }),
+        );
+        ingress.spawn("HTTP", |stop| async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stop.await;
+                })
+                .await?;
+            Ok(())
+        });
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut released = tokio::time::timeout(Duration::from_secs(5), started.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let failure = ingress.drain(Duration::from_millis(50)).await.unwrap_err();
+        assert!(failure.to_string().contains("timed out"));
+        assert_eq!(
+            released.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        );
+    }
+
+    #[tokio::test]
     async fn listener_failure_drains_both_ingress_tasks_before_writer() {
-        let mut ingress = Listeners::default();
-        let mut backends = Listeners::default();
+        let mut ingress = Listeners::new().unwrap();
+        let mut backends = Listeners::new().unwrap();
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         for name in ["gRPC", "HTTP"] {
             let tx = events.clone();

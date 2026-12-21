@@ -148,6 +148,7 @@ pub async fn init_acceptor_resources_with_bootstrap(
             // profiles - large payloads, lower entry count
             wal_config(&wal_dir, 256, 500, 60),
         )
+        .with_flush_runtime(tokio::runtime::Handle::current())
         .with_max_instances(wal_settings.max_instances)
         .with_role("acceptor"),
     );

@@ -1,10 +1,16 @@
 use std::process::Command;
 
 // All monolith subprocesses reserve the same service ports at startup.
-static PORTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn reserve_ports() -> std::fs::File {
+    // Separate test processes can run this binary concurrently.
+    let path = std::path::Path::new(env!("CARGO_BIN_EXE_signaldb")).with_extension("ports.lock");
+    let file = std::fs::File::create(path).unwrap();
+    file.lock().unwrap();
+    file
+}
 
 fn startup_failure(discovery: &str) -> String {
-    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _ports = reserve_ports();
     let work = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_signaldb"))
         .current_dir(work.path())
@@ -75,7 +81,7 @@ fn malformed_passwords_do_not_leak_prefixes_on_startup_failure() {
 
 #[test]
 fn occupied_writer_port_fails_before_catalog_registration() {
-    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _ports = reserve_ports();
     let _occupied = std::net::TcpListener::bind("0.0.0.0:50051").unwrap();
     let work = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_signaldb"))
@@ -111,7 +117,7 @@ fn occupied_writer_port_fails_before_catalog_registration() {
 #[test]
 fn ctrl_c_drains_both_otlp_servers_and_flushes_wals() {
     use std::time::{Duration, Instant};
-    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _ports = reserve_ports();
     let work = tempfile::tempdir().unwrap();
     let path = work.path().join("startup.log");
     let file = std::fs::File::create(&path).unwrap();

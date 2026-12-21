@@ -75,8 +75,12 @@ id = "_monitoring"
 slug = "_monitoring"
 is_default = true
 EOF
-cd $V && nohup $REPO/target/ci-test/signaldb --config $V/signaldb.toml > $V/mono.log 2>&1 &
-until curl -sf localhost:3000/health >/dev/null; do sleep 2; done
+(cd "$V" && exec nohup "$REPO/target/ci-test/signaldb" --config "$V/signaldb.toml") > "$V/mono.log" 2>&1 &
+mono_pid=$!
+until grep -q 'All services started successfully' "$V/mono.log"; do
+  kill -0 "$mono_pid" || { tail "$V/mono.log"; break; }
+  sleep 2
+done
 ```
 
 Ports: router HTTP `:3000`, OTLP gRPC `:4317`, OTLP HTTP `:4318`. Service
@@ -89,11 +93,17 @@ nothing). Run it next to the monolith:
 SIGNALDB__MCP__ENABLED=true SIGNALDB__MCP__BIND_ADDRESS=127.0.0.1:8228 \
 SIGNALDB__MCP__ROUTER_URL=http://localhost:3000 \
   nohup $REPO/target/ci-test/signaldb mcp --config $V/signaldb.toml > $V/mcp.log 2>&1 &
+mcp_pid=$!
 ```
 
-Wait for `All services started successfully` before sending traffic. After
-Ctrl+C, check for both OTLP shutdown messages followed by
-`Flushed acceptor and writer WALs` and a successful exit.
+After verification, stop the background monolith from the same shell.
+Check for a successful exit and both OTLP shutdown messages followed by
+`Flushed acceptor and writer WALs`.
+
+```bash
+kill -INT "$mono_pid"
+wait "$mono_pid" && tail "$V/mono.log"
+```
 
 ## Drive it
 
@@ -168,4 +178,4 @@ are usually the finding. The generated client streams request bodies, so
   It is never committed.
 - Compare against a deployed build (e.g. the hive MCP `query_ir` tool) to tell
   a regression from a pre-existing bug.
-- Clean up: `pkill -f "$V/signaldb.toml"` and stop vite.
+- Stop the monolith as shown above. If you started MCP, run `kill "$mcp_pid"`. Stop Vite too.

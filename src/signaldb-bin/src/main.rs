@@ -175,8 +175,8 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    let mut ingress = Listeners::default();
-    let mut backends = Listeners::default();
+    let mut ingress = Listeners::new()?;
+    let mut backends = Listeners::new()?;
 
     let router_bootstrap =
         ServiceBootstrap::from_bind_addr(config.clone(), ServiceType::Router, flight_addr)
@@ -281,6 +281,7 @@ async fn main() -> Result<()> {
     // are opened now so their pending entries drain.
     let writer_wal_manager = Arc::new(
         WalManager::uniform(writer_wal_config)
+            .with_flush_runtime(tokio::runtime::Handle::current())
             .with_max_instances(config.wal.max_instances)
             .with_role("writer"),
     );

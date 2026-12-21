@@ -995,6 +995,10 @@ caller holds a clone) is evicted to make room, using the same per-key init
 guard and map-lock removal as idle eviction so only one live `Wal` ever owns
 a directory (#883). A write is never failed to honour the cap.
 
+The monolith schedules segment writes on its supervisor runtime. Stopping
+a listener runtime can cancel a request without interrupting the write
+between segment rotation and sync. The final flush waits on the same lock.
+
 ### Segment Files
 
 Each WAL segment consists of three files:
