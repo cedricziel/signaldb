@@ -451,8 +451,11 @@ loaded from the Iceberg catalog: a catalog query plus a metadata-JSON read
 from object store. The querier bypasses `datafusion_iceberg`'s `Mirror` cache
 so newly created tables are visible at once, and instead reuses a resolved
 table for `[querier].table_cache_ttl` (default `1s`, `0s` disables it), shared
-by every tenant catalog. A missing table is never cached, so a new table shows
-up on the next query; a newly committed snapshot shows up within the TTL.
+by every tenant catalog. Concurrent queries for the same fully qualified
+table share a load. The TTL starts when the load begins. After expiry, the
+next query starts a fresh load even if the old read is still pending. A
+late result can finish its original queries without replacing the new
+snapshot. Missing tables and catalog errors are never cached.
 Independently of the TTL, one query resolves each table once: every reference
 to a table within a `do_get` reads the same loaded snapshot, so a query that
 touches a table twice can't see two different snapshots of it.

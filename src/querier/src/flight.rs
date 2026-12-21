@@ -195,7 +195,40 @@ type TableRef = Arc<dyn datafusion::datasource::TableProvider>;
 /// serves every tenant catalog.
 struct TableProviderCache {
     ttl: Duration,
-    entries: dashmap::DashMap<String, (Instant, TableRef)>,
+    entries: dashmap::DashMap<String, TableLoad>,
+}
+
+struct TableLoad {
+    started: Instant,
+    provider: Arc<tokio::sync::OnceCell<Option<TableRef>>>,
+}
+
+impl TableLoad {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            provider: Arc::default(),
+        }
+    }
+}
+
+// A cancelled query can drop its lookup at any await point. Only remove
+// abandoned loads or confirmed misses, never another query's active read.
+struct TableLoadCleanup<'a> {
+    cache: &'a TableProviderCache,
+    key: &'a str,
+}
+
+impl Drop for TableLoadCleanup<'_> {
+    fn drop(&mut self) {
+        self.cache.entries.remove_if(self.key, |_, entry| {
+            match entry.provider.get() {
+                Some(table) => table.is_none(),
+                // With the shard locked, only the map owns an abandoned slot.
+                None => Arc::strong_count(&entry.provider) == 1,
+            }
+        });
+    }
 }
 
 impl TableProviderCache {
@@ -206,20 +239,35 @@ impl TableProviderCache {
         }
     }
 
-    fn get(&self, key: &str) -> Option<TableRef> {
-        let removed = self
-            .entries
-            .remove_if(key, |_, (loaded_at, _)| loaded_at.elapsed() >= self.ttl);
-        if removed.is_some() {
-            return None;
+    async fn get_or_load(
+        &self,
+        key: &str,
+        load: impl Future<Output = datafusion::error::Result<Option<TableRef>>>,
+    ) -> datafusion::error::Result<Option<TableRef>> {
+        if self.ttl.is_zero() {
+            return load.await;
         }
-        self.entries.get(key).map(|entry| Arc::clone(&entry.1))
-    }
 
-    fn insert(&self, key: String, table: TableRef) {
-        if !self.ttl.is_zero() {
-            self.entries.insert(key, (Instant::now(), table));
+        // Publish the slot before starting I/O. Expiry replaces the slot even
+        // if its load is pending, so a late completion only reaches its own
+        // waiters. Never hold a DashMap guard across the catalog read.
+        // Drop the slot reference before checking for abandoned loads.
+        let _cleanup;
+        let slot = {
+            let mut entry = self
+                .entries
+                .entry(key.to_owned())
+                .or_insert_with(TableLoad::new);
+            if entry.started.elapsed() >= self.ttl {
+                *entry = TableLoad::new();
+            }
+            Arc::clone(&entry.provider)
+        };
+        if let Some(table) = slot.get() {
+            return Ok(table.clone());
         }
+        _cleanup = TableLoadCleanup { cache: self, key };
+        slot.get_or_try_init(|| load).await.cloned()
     }
 }
 
@@ -243,9 +291,19 @@ fn pinned_table(key: &str) -> Option<TableRef> {
         .flatten()
 }
 
-fn pin_table(key: String, table: &TableRef) {
-    // Outside a query scope there is nothing to pin to.
-    let _ = QUERY_TABLES.try_with(|tables| tables.borrow_mut().insert(key, Arc::clone(table)));
+fn pin_table(key: String, table: TableRef) -> TableRef {
+    // Concurrent references in one query can finish in either order. The
+    // first resolved provider wins even if shared caching is disabled.
+    QUERY_TABLES
+        .try_with(|tables| {
+            Arc::clone(
+                tables
+                    .borrow_mut()
+                    .entry(key)
+                    .or_insert_with(|| Arc::clone(&table)),
+            )
+        })
+        .unwrap_or(table)
 }
 
 /// Queries the Iceberg catalog directly, bypassing `datafusion_iceberg`'s
@@ -287,18 +345,14 @@ impl SchemaProvider for LiveIcebergSchema {
         if let Some(table) = pinned_table(&cache_key) {
             return Ok(Some(table));
         }
-        let table = match self.tables.get(&cache_key) {
-            Some(table) => table,
-            None => match self.load_table(&ident).await? {
-                Some(table) => {
-                    self.tables.insert(cache_key.clone(), Arc::clone(&table));
-                    table
-                }
-                None => return Ok(None),
-            },
+        let Some(table) = self
+            .tables
+            .get_or_load(&cache_key, self.load_table(&ident))
+            .await?
+        else {
+            return Ok(None);
         };
-        pin_table(cache_key, &table);
-        Ok(Some(table))
+        Ok(Some(pin_table(cache_key, table)))
     }
 
     fn table_exist(&self, _name: &str) -> bool {
@@ -2713,29 +2767,103 @@ mod tests {
         )))
     }
 
-    #[test]
-    fn table_cache_reuses_a_table_within_its_ttl_only() {
-        let cache = TableProviderCache::new(Duration::from_millis(50));
-        assert!(cache.get("acme.prod.traces").is_none());
+    #[tokio::test]
+    async fn table_cache_coalesces_only_same_key_loads_within_the_ttl() {
+        let cache = TableProviderCache::new(Duration::from_secs(60));
+        let key = "acme.prod.traces";
+        let (release, blocked) = tokio::sync::oneshot::channel();
+        let mut first = std::pin::pin!(cache.get_or_load(key, async {
+            blocked.await.unwrap();
+            Ok(Some(empty_table()))
+        }));
+        assert!(futures::poll!(&mut first).is_pending());
+        let mut second = std::pin::pin!(cache.get_or_load(key, async { panic!("duplicate load") }));
+        assert!(futures::poll!(&mut second).is_pending());
+        let other = cache
+            .get_or_load("other.prod.traces", async { Ok(Some(empty_table())) })
+            .await
+            .unwrap()
+            .unwrap();
+        release.send(()).unwrap();
+        let table = first.await.unwrap().unwrap();
+        assert!(Arc::ptr_eq(&table, &second.await.unwrap().unwrap()));
+        assert!(!Arc::ptr_eq(&table, &other));
+    }
 
-        let table = empty_table();
-        cache.insert("acme.prod.traces".to_string(), Arc::clone(&table));
-        let hit = cache.get("acme.prod.traces").expect("fresh entry is a hit");
-        assert!(Arc::ptr_eq(&hit, &table));
-        assert!(cache.get("acme.prod.logs").is_none());
+    #[tokio::test]
+    async fn table_cache_late_completion_cannot_replace_or_remove_a_new_snapshot() {
+        let ttl = Duration::from_secs(1);
+        for old in [Some(empty_table()), None] {
+            let cache = TableProviderCache::new(ttl);
+            let key = "acme.prod.traces";
+            let (release, blocked) = tokio::sync::oneshot::channel();
+            let mut first = std::pin::pin!(cache.get_or_load(key, async {
+                blocked.await.unwrap();
+                Ok(old.clone())
+            }));
+            assert!(futures::poll!(&mut first).is_pending());
+            // Expire the in-flight read deterministically before it completes.
+            cache.entries.get_mut(key).unwrap().started -= ttl;
+            let newer = cache
+                .get_or_load(key, async { Ok(Some(empty_table())) })
+                .await
+                .unwrap()
+                .unwrap();
+            release.send(()).unwrap();
+            let late = first.await.unwrap();
+            assert_eq!(late.is_some(), old.is_some());
+            let hit = cache
+                .get_or_load(key, async { panic!("lost fresh snapshot") })
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(Arc::ptr_eq(&hit, &newer));
+        }
+    }
 
-        std::thread::sleep(std::time::Duration::from_millis(60));
+    #[tokio::test]
+    async fn table_cache_retries_after_missing_failed_or_cancelled_loads() {
+        let cache = TableProviderCache::new(Duration::from_secs(60));
+        let key = "acme.prod.traces";
         assert!(
-            cache.get("acme.prod.traces").is_none(),
-            "an expired entry must be reloaded so new snapshots become visible"
+            cache
+                .get_or_load(key, async { Ok(None) })
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(cache.entries.is_empty());
+        assert!(
+            cache
+                .get_or_load(key, async {
+                    datafusion::common::exec_err!("catalog unavailable")
+                })
+                .await
+                .is_err()
+        );
+        assert!(cache.entries.is_empty());
+        {
+            let mut cancelled = std::pin::pin!(cache.get_or_load(key, std::future::pending()));
+            assert!(futures::poll!(&mut cancelled).is_pending());
+        }
+        assert!(cache.entries.is_empty());
+        assert!(
+            cache
+                .get_or_load(key, async { Ok(Some(empty_table())) })
+                .await
+                .unwrap()
+                .is_some()
         );
     }
 
-    #[test]
-    fn table_cache_with_zero_ttl_never_caches() {
+    #[tokio::test]
+    async fn table_cache_with_zero_ttl_never_caches() {
         let cache = TableProviderCache::new(Duration::ZERO);
-        cache.insert("acme.prod.traces".to_string(), empty_table());
-        assert!(cache.get("acme.prod.traces").is_none());
+        let load = || cache.get_or_load("acme.prod.traces", async { Ok(Some(empty_table())) });
+        let first = load().await.unwrap().unwrap();
+        let second = load().await.unwrap().unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(cache.entries.is_empty());
     }
 
     /// A query that resolves one table twice gets the same provider, and so
@@ -2766,6 +2894,15 @@ mod tests {
         })
         .await;
         assert!(Arc::ptr_eq(&first, &second));
+
+        let (left, right) = with_pinned_tables(async {
+            tokio::join!(schema.table("traces"), schema.table("traces"))
+        })
+        .await;
+        assert!(Arc::ptr_eq(
+            &left.unwrap().unwrap(),
+            &right.unwrap().unwrap()
+        ));
 
         let unpinned = schema.table("traces").await.unwrap().unwrap();
         assert!(
