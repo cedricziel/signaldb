@@ -7,6 +7,12 @@
 //! to the ONE shard directory and opens ~one file footer — regardless of total
 //! size. This benches the index lookup itself across 10k → 1M traces; a flat
 //! curve is the O(1)-per-lookup claim.
+//!
+//! The separate cold_trace_lookup group uses 16 shards and measures the
+//! entire lookup, including reading spans with both candidate sort keys.
+
+#[path = "trace_index_scaling/cold.rs"]
+mod cold;
 
 use std::collections::HashMap;
 use std::hint::black_box;
@@ -60,25 +66,40 @@ fn index_schema() -> Arc<Schema> {
 /// `<dir>/prefix=XX/data.parquet`. The `prefix` column is NOT in the file — it
 /// is derived from the directory name by Hive partitioning.
 fn write_shard(dir: &Path, prefix: &str, mut rows: Vec<(String, i64)>) {
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.sort_unstable();
+    let shard_dir = dir.join(format!("prefix={prefix}"));
+    write_rows(
+        &shard_dir,
+        "data",
+        rows,
+        index_schema(),
+        WriterProperties::builder()
+            .set_bloom_filter_enabled(true)
+            .build(),
+    );
+}
+
+fn write_rows(
+    dir: &Path,
+    name: &str,
+    rows: Vec<(String, i64)>,
+    schema: Arc<Schema>,
+    props: WriterProperties,
+) {
     let ids: Vec<&str> = rows.iter().map(|(s, _)| s.as_str()).collect();
-    let hours: Vec<i64> = rows.iter().map(|(_, h)| *h).collect();
-    let schema = index_schema();
+    let timestamps: Vec<i64> = rows.iter().map(|(_, h)| *h).collect();
+
     let batch = RecordBatch::try_new(
         schema.clone(),
         vec![
             Arc::new(StringArray::from(ids)),
-            Arc::new(TimestampMicrosecondArray::from(hours)),
+            Arc::new(TimestampMicrosecondArray::from(timestamps)),
         ],
     )
-    .expect("index batch");
+    .expect("trace batch");
 
-    let shard_dir = dir.join(format!("prefix={prefix}"));
-    std::fs::create_dir_all(&shard_dir).expect("mkdir shard");
-    let file = std::fs::File::create(shard_dir.join("data.parquet")).expect("create parquet");
-    let props = WriterProperties::builder()
-        .set_bloom_filter_enabled(true)
-        .build();
+    std::fs::create_dir_all(dir).expect("mkdir partition");
+    let file = std::fs::File::create(dir.join(format!("{name}.parquet"))).expect("create parquet");
     let mut writer = ArrowWriter::try_new(file, schema, Some(props)).expect("arrow writer");
     writer.write(&batch).expect("write batch");
     writer.close().expect("close writer");
@@ -105,21 +126,30 @@ fn build_index(n: usize) -> TempDir {
     dir
 }
 
-async fn register(ctx: &SessionContext, dir: &Path) {
+fn register_partitioned(
+    ctx: &SessionContext,
+    dir: &Path,
+    name: &str,
+    schema: Arc<Schema>,
+    partition: (&str, DataType),
+) {
     let url = ListingTableUrl::parse(format!("file://{}/", dir.display())).expect("listing url");
+    // Inferring schema or collecting statistics here would prefetch footers.
     let options = ListingOptions::new(Arc::new(ParquetFormat::default()))
         .with_file_extension(".parquet")
-        .with_table_partition_cols(vec![("prefix".to_string(), DataType::Utf8)]);
-    let schema = options
-        .infer_schema(&ctx.state(), &url)
-        .await
-        .expect("infer schema");
+        .with_table_partition_cols(vec![(partition.0.to_owned(), partition.1)]);
     let config = ListingTableConfig::new(url)
         .with_listing_options(options)
         .with_schema(schema);
-    let table = ListingTable::try_new(config).expect("listing table");
-    ctx.register_table("idx", Arc::new(table))
-        .expect("register idx");
+    ctx.register_table(
+        name,
+        Arc::new(ListingTable::try_new(config).expect("listing")),
+    )
+    .expect("register");
+}
+
+fn register_index(ctx: &SessionContext, dir: &Path) {
+    register_partitioned(ctx, dir, "idx", index_schema(), ("prefix", DataType::Utf8));
 }
 
 fn bench_index_scaling(c: &mut Criterion) {
@@ -131,7 +161,7 @@ fn bench_index_scaling(c: &mut Criterion) {
         .map(|&n| {
             let dir = build_index(n);
             let ctx = SessionContext::new();
-            rt.block_on(register(&ctx, dir.path()));
+            register_index(&ctx, dir.path());
             (n, ctx, dir)
         })
         .collect();
@@ -158,5 +188,5 @@ fn bench_index_scaling(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_index_scaling);
+criterion_group!(benches, bench_index_scaling, cold::bench_cold);
 criterion_main!(benches);

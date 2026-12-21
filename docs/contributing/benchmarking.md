@@ -73,7 +73,7 @@ interval and startup time make it unsuitable for measuring query latency.
 | `tests-integration` | `querier_read_paths`          | Trace lookup by id (unbounded, time-windowed, via a point index, and with/without the Parquet footer cache) and the trace-groups listing over a seeded Iceberg table; `recent_first_topk` times `ORDER BY timestamp DESC LIMIT n` over sequential files in every attestation state and prints what each scan opened and pruned (see [Declared sort orders](#declared-sort-orders-what-the-benchmark-shows)) |
 | `tests-integration` | `querier_service_read_paths` | The real querier (`QuerierFlightService::do_get` with router ticket formats): bloom-pruned `find_trace` with and without a time hint, `search_traces`, a PromQL range query (lowered to the Query IR) and a LogQL line filter through the actual engines |
 | `tests-integration` | `compaction`                  | `CompactionExecutor::execute_candidate` rewriting a set of small files                                                                            |
-| `tests-integration` | `trace_index_scaling`         | Point lookup against a prefix-sharded, bloom-filtered Parquet index at 10k → 1M traces                                                            |
+| `tests-integration` | `trace_index_scaling`         | Point lookup against a prefix-sharded Parquet index at 10k → 1M traces and [cold trace lookup](#cold-trace-lookup)                                                            |
 
 The inputs come from shared fixtures: `common::testing::sample_trace_request`
 and friends for OTLP payloads, and `tests_integration::generators` for seeded
@@ -151,6 +151,42 @@ An `alert-threshold` of 150% flags a benchmark whose mean is 1.5× the
 previous run in the job summary. It does not fail the workflow yet: shared
 runners are noisy, and the threshold needs a few weeks of observed variance
 before it becomes a gate.
+
+## Cold trace lookup
+
+```bash
+cargo bench -p tests-integration --features benchmarks --bench trace_index_scaling -- cold_trace_lookup
+```
+
+This prototype compares timestamp-first and trace-ID-first layouts of the
+same 30 days of local Parquet data. Each hour has one file with four row
+groups of 64 spans. Every iteration starts a fresh DataFusion session with
+an explicit schema and planning-time statistics collection disabled. The
+OS page cache can stay warm. Timings include planning and the index query
+where applicable. The scan reports printed before timing cover span files
+only.
+
+The full scan visits all 720 hours. The indexed lookup reads the matching
+one of 16 prefix shards, combining a sorted base file and an append file
+with a replayed posting and a late posting. It scans the listed hours plus
+the two newest hours. One target hour overlaps that window, so four span
+files should be reached. All four cases must return the same three exact
+timestamps, including the hour found only in the append file.
+
+On DataFusion 56 the deterministic fixture produced these span scan counts.
+
+| Physical order | Lookup | Files reached | Row groups skipped by statistics |
+| --- | --- | ---: | ---: |
+| Timestamp first | Full | 720 | 0 of 2,880 |
+| Trace ID first | Full | 720 | 2,177 of 2,880 |
+| Timestamp first | Indexed | 4 | 0 of 16 |
+| Trace ID first | Indexed | 4 | 12 of 16 |
+
+Sorting improves pruning inside files. Only the index reduces the number
+of files reached in this fixture. The prototype uses Hive directories
+to model partition pruning. It leaves the Iceberg sort order and the
+recent-first benchmark unchanged. It measures neither Iceberg commit cost
+nor the ingest threshold for enabling an index by default.
 
 ## Declared sort orders: what the benchmark shows
 
