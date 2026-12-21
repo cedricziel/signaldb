@@ -27,6 +27,14 @@ runs:
         opts=(-o Acquire::Retries=3
               -o Acquire::http::Timeout=20
               -o Acquire::https::Timeout=20)
+        # All callers use Ubuntu packages. Avoid refreshing unrelated runner
+        # feeds and preserve their cached indexes for later steps.
+        sources=/etc/apt/sources.list.d/ubuntu.sources
+        if [[ -s "$sources" ]]; then
+          opts+=(-o Dir::Etc::sourcelist="$sources"
+                 -o Dir::Etc::sourceparts=-
+                 -o APT::Get::List-Cleanup=false)
+        fi
         for attempt in 1 2 3; do
           if timeout 240 sudo apt-get update "${opts[@]}" \
             && timeout 240 sudo apt-get install -y "${opts[@]}" $PACKAGES; then

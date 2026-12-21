@@ -83,6 +83,14 @@ dsn = "sqlite://.data/signaldb.db"
 # tenant = "acme"
 # role = "admin"                      # one of: admin | member | viewer
 #
+# Tighten the authorization request. Each is optional; unset sends nothing.
+# max_age and acr_values are only hints to the IdP, so SignalDB also checks
+# the ID token: a missing or stale auth_time, or a missing or unlisted acr,
+# refuses the login.
+# prompt = ["login"]                  # any of: login | consent | select_account
+# max_age_secs = 900                  # auth_time must be within this (+30s skew)
+# acr_values = ["mfa"]                # the ID token's acr must be one of these
+#
 # Make SSO the only door. Only honoured when a provider is configured above
 # (setting it without one is a startup error, so you can't lock everyone out by
 # typo). Does NOT disable API keys, admin_api_key, or the CLI bootstrap path.
