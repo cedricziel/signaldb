@@ -29,7 +29,7 @@ use chrono::Utc;
 use common::auth::{
     SESSION_TTL, generate_session_token, hash_session_token, session_cookie_header,
 };
-use common::catalog::{MembershipRole, UserRecord};
+use common::catalog::{MembershipRole, SessionAuthMethod, UserRecord};
 use common::config::{OidcConfig, PublicEndpointsConfig};
 use serde::Deserialize;
 use serde_json::json;
@@ -388,7 +388,12 @@ pub async fn callback(
     let expires_at = Utc::now() + SESSION_TTL;
     if let Err(error) = state
         .catalog()
-        .create_user_session(&user.id, &token_hash, expires_at)
+        .create_user_session(
+            &user.id,
+            &token_hash,
+            expires_at,
+            Some(SessionAuthMethod::Oidc),
+        )
         .await
     {
         tracing::error!(user_id = %user.id, error = %error, "OIDC session persistence failed");
@@ -569,7 +574,8 @@ mod tests {
     use crate::{RouterAppState, create_router};
     use axum::body::Body;
     use axum::http::{Request, header};
-    use common::catalog::{Catalog, GrantSource};
+    use common::auth::SESSION_COOKIE;
+    use common::catalog::{Catalog, GrantSource, SessionAuthMethod};
     use common::config::{
         ApiKeyConfig, AuthConfig, Configuration, DatasetConfig, OidcPrompt, TenantConfig,
     };
@@ -1285,6 +1291,13 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         // The identity is linked, not duplicated: whoami over the new
         // session names the same account the password login would.
         let cookie = cookie_pair(&session_cookie).to_string();
+        let token = cookie.trim_start_matches(&format!("{SESSION_COOKIE}="));
+        let session = catalog
+            .get_valid_session(&hash_session_token(token))
+            .await
+            .unwrap()
+            .expect("callback session is valid");
+        assert_eq!(session.auth_method, Some(SessionAuthMethod::Oidc));
         let request = Request::builder()
             .uri("/api/v1/whoami")
             .header(header::COOKIE, &cookie)

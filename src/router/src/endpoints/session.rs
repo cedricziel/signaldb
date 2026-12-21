@@ -28,7 +28,7 @@ use common::auth::{
     renewed_cookie_header, session_cookie_header, session_token_from_headers, validate_dataset_id,
     validate_tenant_id, verify_password,
 };
-use common::catalog::{MembershipRole, UserRecord, UserSessionRecord};
+use common::catalog::{MembershipRole, SessionAuthMethod, UserRecord, UserSessionRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -215,7 +215,12 @@ pub async fn create_session(
     let expires_at = Utc::now() + common::auth::SESSION_TTL;
     let session = match state
         .catalog()
-        .create_user_session(&user.id, &token_hash, expires_at)
+        .create_user_session(
+            &user.id,
+            &token_hash,
+            expires_at,
+            Some(SessionAuthMethod::Password),
+        )
         .await
     {
         Ok(session) => session,
@@ -3479,6 +3484,7 @@ mod tests {
                 &user.id,
                 &common::auth::hash_session_token(&token),
                 chrono::Utc::now() + chrono::Duration::hours(1),
+                None,
             )
             .await
             .unwrap();
@@ -3551,6 +3557,7 @@ mod tests {
                 &user.id,
                 &common::auth::hash_session_token(&token),
                 chrono::Utc::now() + chrono::Duration::hours(1),
+                None,
             )
             .await
             .unwrap();
@@ -3694,6 +3701,7 @@ mod tests {
                 &user.id,
                 &common::auth::hash_session_token(&token),
                 chrono::Utc::now() + chrono::Duration::hours(1),
+                None,
             )
             .await
             .unwrap();
@@ -3776,6 +3784,7 @@ mod tests {
                 &user.id,
                 &common::auth::hash_session_token(&token),
                 chrono::Utc::now() + chrono::Duration::hours(1),
+                None,
             )
             .await
             .unwrap();
@@ -3808,6 +3817,7 @@ mod tests {
                 &user.id,
                 &common::auth::hash_session_token(&token),
                 chrono::Utc::now() - chrono::Duration::hours(1),
+                None,
             )
             .await
             .unwrap();

@@ -1530,6 +1530,7 @@ mod tests {
                 &user.id,
                 &hash_session_token(&cookie),
                 chrono::Utc::now() + chrono::Duration::hours(1),
+                None,
             )
             .await
             .unwrap();
@@ -1665,6 +1666,7 @@ mod tests {
                 &user.id,
                 &hash_session_token(&cookie),
                 chrono::Utc::now() + chrono::Duration::hours(1),
+                None,
             )
             .await
             .unwrap();

@@ -974,6 +974,7 @@ mod tests {
                 &user.id,
                 &hash_session_token(&token),
                 Utc::now() + Duration::hours(1),
+                None,
             )
             .await
             .unwrap();
@@ -1012,7 +1013,7 @@ mod tests {
 
         let token = crate::auth::generate_session_token();
         let session = catalog
-            .create_user_session(&user.id, &hash_session_token(&token), expires_at)
+            .create_user_session(&user.id, &hash_session_token(&token), expires_at, None)
             .await
             .unwrap();
         let auth = Authenticator::new(AuthConfig::default(), catalog.clone());
