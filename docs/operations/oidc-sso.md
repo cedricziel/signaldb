@@ -306,6 +306,8 @@ How it behaves:
   version (no recorded login method), sign out locally only.
 - **Needs `end_session_endpoint` in discovery.** If the provider doesn't
   advertise one, the router logs a warning once and signs out locally only.
+  Sign-out is also local-only while discovery hasn't succeeded (provider
+  unavailable).
 - **Expect a confirmation page.** SignalDB sends `client_id` and
   `post_logout_redirect_uri` but no `id_token_hint` (it doesn't keep ID tokens)
   and no `state`, so many providers, Keycloak included, ask the user to confirm

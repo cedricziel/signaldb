@@ -79,8 +79,9 @@ the headers, for browsers using the [embedded explore UI](explore-ui.md):
 - `DELETE /ui/session` revokes the server-side session before clearing the
   cookie and answers `204`. For an SSO session with provider logout enabled it
   answers `200` with `{"end_session_url": "..."}` instead, and the UI sends the
-  browser there. Disabling a user immediately invalidates all of their
-  sessions.
+  browser there. It still answers `204`, leaving the provider session active,
+  when the provider advertises no `end_session_endpoint` or is unavailable at
+  sign-out. Disabling a user immediately invalidates all of their sessions.
 - `GET /ui/session` (cookie only) introspects the current session without a
   tenant header: it returns the signed-in user, every membership the session
   may enter, and `tenant`/`dataset` resolved by the same rule as login (a
@@ -163,8 +164,9 @@ configured, in which case the login page offers only the SSO button.
 **Signing out.** **Sign out** always ends your SignalDB session. If you signed
 in with SSO and your operator enabled provider logout, it also ends your
 session at the identity provider, which may ask you to confirm before sending
-you back to the SignalDB login page. Password sessions sign out of SignalDB
-only.
+you back to the SignalDB login page. If the provider doesn't support this, or
+is unreachable at that moment, only your SignalDB session ends and you stay
+signed in at the provider. Password sessions sign out of SignalDB only.
 
 **Break-glass access still works.** Turning off password login never disables
 the machine and bootstrap credentials. API keys, the `admin_api_key`, and the
