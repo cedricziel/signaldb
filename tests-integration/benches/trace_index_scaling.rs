@@ -13,6 +13,8 @@
 
 #[path = "trace_index_scaling/cold.rs"]
 mod cold;
+#[path = "trace_index_scaling/ingest.rs"]
+mod ingest;
 
 use std::collections::HashMap;
 use std::hint::black_box;
@@ -188,5 +190,10 @@ fn bench_index_scaling(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_index_scaling, cold::bench_cold);
+criterion_group!(
+    benches,
+    bench_index_scaling,
+    cold::bench_cold,
+    ingest::bench_ingest
+);
 criterion_main!(benches);

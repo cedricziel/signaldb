@@ -5,13 +5,19 @@
 
 ## 1. Measure first (tests-integration)
 
-- [ ] 1.1 Extend `tests-integration/benches/querier_read_paths.rs` with a
+- [x] 1.1 Extend `tests-integration/benches/querier_read_paths.rs` with a
       cold-cache bare-id lookup over 30 days of hour partitions on the local
       object store: baseline files opened and latency. This is the number the
-      change has to beat.
-- [ ] 1.2 Ingest bench: sustained trace ingest with and without an index
+      change has to beat. The `cold_trace_lookup` group lives alongside
+      the Parquet index fixture in `trace_index_scaling.rs` and checks 720
+      span files reached without the index versus four with it.
+- [x] 1.2 Ingest bench: sustained trace ingest with and without an index
       append per commit cycle (a prototype behind a test-only flag). Record
-      the regression against the 10% bar from design.md D3.
+      the regression against the 10% bar from design.md D3. The
+      `trace_index_ingest` prototype measured a 26.6% loss locally in a
+      debug build with a materialized prefix. See
+      `docs/contributing/benchmarking.md` for limitations and the optimized
+      rerun command. This does not clear the default-on gate.
 
 ## 2. Schema and config (common)
 

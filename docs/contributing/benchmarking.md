@@ -73,7 +73,7 @@ interval and startup time make it unsuitable for measuring query latency.
 | `tests-integration` | `querier_read_paths`          | Trace lookup by id (unbounded, time-windowed, via a point index, and with/without the Parquet footer cache) and the trace-groups listing over a seeded Iceberg table; `recent_first_topk` times `ORDER BY timestamp DESC LIMIT n` over sequential files in every attestation state and prints what each scan opened and pruned (see [Declared sort orders](#declared-sort-orders-what-the-benchmark-shows)) |
 | `tests-integration` | `querier_service_read_paths` | The real querier (`QuerierFlightService::do_get` with router ticket formats): bloom-pruned `find_trace` with and without a time hint, `search_traces`, a PromQL range query (lowered to the Query IR) and a LogQL line filter through the actual engines |
 | `tests-integration` | `compaction`                  | `CompactionExecutor::execute_candidate` rewriting a set of small files                                                                            |
-| `tests-integration` | `trace_index_scaling`         | Point lookup against a prefix-sharded Parquet index at 10k → 1M traces and [cold trace lookup](#cold-trace-lookup)                                                            |
+| `tests-integration` | `trace_index_scaling`         | Point lookup against a prefix-sharded Parquet index at 10k → 1M traces, [cold trace lookup](#cold-trace-lookup) and [index ingest cost](#index-ingest-cost)                                                            |
 
 The inputs come from shared fixtures: `common::testing::sample_trace_request`
 and friends for OTLP payloads, and `tests_integration::generators` for seeded
@@ -187,6 +187,38 @@ of files reached in this fixture. The prototype uses Hive directories
 to model partition pruning. It leaves the Iceberg sort order and the
 recent-first benchmark unchanged. It measures neither Iceberg commit cost
 nor the ingest threshold for enabling an index by default.
+
+## Index ingest cost
+
+```bash
+cargo bench -p tests-integration --features benchmarks --bench trace_index_scaling -- trace_index_ingest
+```
+
+Each iteration starts with empty tables in an in-memory Iceberg catalog.
+Both arms send ten successive commits of 1,024 spans through the trace
+writer. Each commit contains four spans per trace for 256 distinct trace IDs
+in one event hour. The indexed arm derives the sorted, distinct ID/hour
+pairs and commits the bloom-filtered companion table before each trace
+commit. Timing includes both commits and excludes fixture setup and final
+manifest checks. The checks require 10,240 live spans and, for the indexed
+arm, 2,560 live postings.
+
+The pinned Iceberg Arrow writer implements truncation only for integers.
+The prototype materializes the first hex digit as a third column and uses
+identity partitioning. That adds some encoding cost compared with native
+string truncation. It verifies all 16 files are written per cycle.
+It measures the file and commit overhead of this fan-out, without measuring
+prefix pruning, WAL processing or remote storage latency.
+
+Compare the central Criterion throughput estimates in spans per second.
+The proposed 10% limit requires `index_first / spans_only >= 0.90`.
+For elapsed time per commit cycle, divide each iteration time by ten.
+
+A local unoptimized run on a shared builder (ten samples per arm) measured
+13,285 spans/s for spans alone and 9,753 spans/s with the index. Mean time
+per cycle rose from 77 ms to 105 ms. The **26.6% throughput loss** exceeded
+the proposed limit in this run. Repeat with the optimized command above on
+representative storage before deciding whether to enable the index by default.
 
 ## Declared sort orders: what the benchmark shows
 
