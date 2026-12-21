@@ -518,12 +518,13 @@ fn step_param(value: Option<&str>) -> Result<Option<i64>, ApiError> {
     }
 }
 
-/// Parse a Prometheus timestamp (unix seconds float, or RFC3339) → ns.
+/// Parse a Prometheus timestamp (decimal Unix seconds or RFC3339) → ns.
 fn parse_timestamp_ns(value: Option<&str>) -> Option<i64> {
     let value = value.map(str::trim).filter(|s| !s.is_empty())?;
-    // A scale of nine gives nanoseconds without rounding Unix seconds through f64.
-    if let Ok(nanos) = parse_decimal::<Decimal128Type>(value, 19, 9) {
-        return i64::try_from(nanos).ok();
+    // A float can shift the open lookback boundary by hundreds of
+    // nanoseconds at current Unix times, admitting an expired sample.
+    if let Ok(ns) = parse_decimal::<Decimal128Type>(value, 19, 9) {
+        return i64::try_from(ns).ok();
     }
     chrono::DateTime::parse_from_rfc3339(value)
         .ok()
@@ -1031,6 +1032,17 @@ mod tests {
                 assert_eq!(body["status"], "error", "{code:?} {uri}: {body}");
             }
         }
+    }
+
+    #[test]
+    fn decimal_evaluation_times_preserve_the_lookback_boundary() {
+        let at = Some(1_700_000_300_000_002_000);
+        assert_eq!(parse_timestamp_ns(Some("1700000300.000002")), at);
+        assert_eq!(parse_timestamp_ns(Some("2023-11-14T22:18:20.000002Z")), at);
+        assert_eq!(parse_timestamp_ns(Some("-0.000000001")), Some(-1));
+        assert_eq!(parse_timestamp_ns(Some("1.5e2")), Some(150_000_000_000));
+        assert_eq!(parse_timestamp_ns(Some("9223372036.854775808")), None);
+        assert_eq!(parse_timestamp_ns(Some("NaN")), None);
     }
 
     #[test]
