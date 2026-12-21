@@ -480,10 +480,12 @@ fn reject_with_code(clear_pending_cookie: &str, code: &str, target: Option<&str>
 }
 
 /// Identity resolution (design decision 3): `(issuer, subject)` exact match,
-/// then verified-email link, then JIT creation (allowlist permitting).
-/// `Ok(None)` means "refuse without creating anything" (allowlist refusal or
-/// no email to provision from) — the caller maps that to the same generic
-/// rejection as every other failure.
+/// then verified-email link, then JIT creation (allowlist permitting). The
+/// link step is gated by the allowlist only when
+/// `allowlist_applies_to_linking` is set. `Ok(None)` means "refuse without
+/// creating or linking anything" (allowlist refusal or no email to provision
+/// from) — the caller maps that to the same generic rejection as every other
+/// failure.
 async fn resolve_identity(
     state: &RouterAppState,
     issuer_url: &str,
@@ -499,13 +501,14 @@ async fn resolve_identity(
         return Ok(Some(user));
     }
 
-    // `allowed_email_domains` intentionally gates only the JIT-creation
-    // branch below, not this link branch: an already-existing user whose
-    // email falls outside the allowlist can still link and log in via SSO
-    // once matched by verified email (see
-    // `callback_links_existing_user_outside_allowlist_via_verified_email`).
-    // TODO(group 5, task 5.2): call this nuance out explicitly in the IdP
-    // setup guide alongside the allowlist docs.
+    // Gates linking and JIT creation alike; by default only JIT is gated.
+    if config.allowlist_applies_to_linking
+        && let Some(email) = &identity.email
+        && !email_domain_allowed(config, email)
+    {
+        return Ok(None);
+    }
+
     if identity.email_verified
         && let Some(email) = &identity.email
         && let Some(user) = catalog.get_user_by_email(email).await?
@@ -527,16 +530,8 @@ async fn resolve_identity(
     let Some(email) = &identity.email else {
         return Ok(None);
     };
-    if let Some(allowed_domains) = &config.allowed_email_domains {
-        let domain = email.rsplit_once('@').map(|(_, domain)| domain);
-        let allowed = domain.is_some_and(|domain| {
-            allowed_domains
-                .iter()
-                .any(|d| d.eq_ignore_ascii_case(domain))
-        });
-        if !allowed {
-            return Ok(None);
-        }
+    if !email_domain_allowed(config, email) {
+        return Ok(None);
     }
 
     let user = catalog
@@ -548,6 +543,19 @@ async fn resolve_identity(
         )
         .await?;
     Ok(Some(user))
+}
+
+/// Whether `email`'s domain passes `[auth.oidc].allowed_email_domains`
+/// (case-insensitive); always true when no allowlist is configured.
+fn email_domain_allowed(config: &OidcConfig, email: &str) -> bool {
+    let Some(allowed_domains) = &config.allowed_email_domains else {
+        return true;
+    };
+    email.rsplit_once('@').is_some_and(|(_, domain)| {
+        allowed_domains
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(domain))
+    })
 }
 
 /// The fallback callback URL used when `[auth.oidc].redirect_url` is unset:
@@ -1936,35 +1944,50 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
 
     #[tokio::test]
     async fn callback_links_existing_user_outside_allowlist_via_verified_email() {
-        // Design intent (not a bug): `allowed_email_domains` gates only JIT
-        // creation, not the verified-email link path. An already-existing
-        // user whose email falls outside the allowlist can still link and
-        // log in via SSO once matched. This nuance must be called out in the
-        // Group 5 IdP setup guide.
+        // Default (`allowlist_applies_to_linking` off): `allowed_email_domains`
+        // gates only JIT creation, so an existing user outside the allowlist
+        // can still link and log in via SSO once matched by verified email.
+        let (response, (_, subject)) =
+            login_existing_user("carol@outside.example", &["allowed.example"], false, false).await;
+        assert_session_issued(&response);
+        assert_eq!(subject.as_deref(), Some("idp-subject-existing"));
+    }
+
+    /// Drives an SSO login for an existing password user (with a tenant
+    /// membership) whose verified email is `email`, under the given allowlist
+    /// and linking opt-in. `pre_linked` links the user to the IdP subject
+    /// beforehand. Returns the callback response and the user's resulting
+    /// `(oidc_issuer, oidc_subject)`.
+    async fn login_existing_user(
+        email: &str,
+        allowlist: &[&str],
+        applies_to_linking: bool,
+        pre_linked: bool,
+    ) -> (axum::response::Response, (Option<String>, Option<String>)) {
         let server = MockServer::start().await;
         mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.allowed_email_domains = Some(vec!["allowed.example".to_string()]);
+        config.allowed_email_domains = Some(allowlist.iter().map(|d| d.to_string()).collect());
+        config.allowlist_applies_to_linking = applies_to_linking;
         let state = test_state(Some(config)).await;
         wait_for_ready(&state).await;
 
         let catalog = state.catalog().clone();
         let password_hash = common::auth::hash_password("correct horse battery staple").unwrap();
         let user = catalog
-            .create_user(
-                "carol@outside.example",
-                Some("Carol"),
-                Some(&password_hash),
-                false,
-            )
+            .create_user(email, Some("Existing"), Some(&password_hash), false)
             .await
             .unwrap();
-        // Membership pre-granted so this pins the allowlist/link nuance in
-        // isolation, unaffected by the separate zero-membership refusal.
         catalog
             .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
             .await
             .unwrap();
+        if pre_linked {
+            catalog
+                .link_oidc_identity(&user.id, &server.uri(), "idp-subject-existing")
+                .await
+                .unwrap();
+        }
 
         let app = create_router(state);
         let login = drive_start(&app, None).await;
@@ -1973,9 +1996,9 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
             "kid1",
             &server.uri(),
             "test-client",
-            "idp-subject-carol",
+            "idp-subject-existing",
             &login.nonce,
-            Some("carol@outside.example"),
+            Some(email),
             Some(true),
             None,
             chrono::Duration::minutes(5),
@@ -1989,19 +2012,33 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
             Some(&login.pending_cookie),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::FOUND);
-        assert!(
-            response
-                .headers()
-                .get_all(header::SET_COOKIE)
-                .iter()
-                .any(|v| v.to_str().unwrap().starts_with("signaldb_session=")),
-            "an existing user outside the allowlist must still link and log in"
-        );
+        let after = catalog.get_user(&user.id).await.unwrap().unwrap();
+        (response, (after.oidc_issuer, after.oidc_subject))
+    }
 
-        let linked = catalog.get_user(&user.id).await.unwrap().unwrap();
-        assert_eq!(linked.oidc_issuer.as_deref(), Some(server.uri().as_str()));
-        assert_eq!(linked.oidc_subject.as_deref(), Some("idp-subject-carol"));
+    #[tokio::test]
+    async fn callback_refuses_linking_outside_allowlist_when_opted_in() {
+        let (response, identity) =
+            login_existing_user("carol@outside.example", &["allowed.example"], true, false).await;
+        assert_generic_rejection_without_session(&response, Some("/logs"));
+        assert_eq!(identity, (None, None), "a refused link must write nothing");
+    }
+
+    #[tokio::test]
+    async fn callback_links_inside_allowlist_case_insensitively_when_opted_in() {
+        let (response, (issuer, subject)) =
+            login_existing_user("bob@example.com", &["Example.COM"], true, false).await;
+        assert_session_issued(&response);
+        assert!(issuer.is_some());
+        assert_eq!(subject.as_deref(), Some("idp-subject-existing"));
+    }
+
+    #[tokio::test]
+    async fn callback_keeps_existing_link_outside_allowlist_when_opted_in() {
+        let (response, (_, subject)) =
+            login_existing_user("carol@outside.example", &["allowed.example"], true, true).await;
+        assert_session_issued(&response);
+        assert_eq!(subject.as_deref(), Some("idp-subject-existing"));
     }
 
     #[tokio::test]

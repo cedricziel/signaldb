@@ -65,11 +65,15 @@ dsn = "sqlite://.data/signaldb.db"
 # display_name = "Example SSO"        # label on the login button; defaults to the issuer host
 #
 # Just-in-time provisioning allowlist: a verified email whose domain is not
-# listed is refused rather than creating a user. NOTE: this gates NEW-account
+# listed is refused rather than creating a user. By default this gates NEW-account
 # creation only — an already-existing user whose email is outside the list can
 # still link and sign in via verified email. Unset = any verified identity may
 # self-provision.
 # allowed_email_domains = ["example.com"]
+# Also refuse linking an existing user by verified email when the domain is not
+# listed. Users already linked to the IdP identity are unaffected. Requires
+# allowed_email_domains (startup fails otherwise). Default false.
+# allowlist_applies_to_linking = true
 #
 # Map IdP groups to tenant memberships, re-applied at every login. group_claim
 # names the claim carrying the user's groups and is REQUIRED for group_mappings
