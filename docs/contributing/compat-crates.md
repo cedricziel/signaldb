@@ -47,6 +47,14 @@ bucket width as the divisor. The router supplies the time bounds and
 tenant context, executes the document over Flight and maps the results
 to the instant or range series defined in `tempo-api`.
 
+For Loki queries, the router resolves underscore labels against the
+authenticated dataset's attribute keys before sending the query over Flight.
+An exact key wins over dotted alternatives. The router reports collisions
+in the top-level `warnings` array on `loki_api::QueryResponse`. The wire
+type omits the array when empty and accepts responses without it. Keep
+catalog access and warning generation in the router so the parser and
+`ql-ir` stay independent of tenant state.
+
 The reason is a property worth protecting: **whether a query is valid depends on
 the query text alone.** Not on which tenant asked, not on what has been ingested,
 not on which attributes happen to be promoted today. That makes a parser usable
