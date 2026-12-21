@@ -2572,7 +2572,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     #[tokio::test]
     async fn callback_keeps_mapped_memberships_when_group_claim_is_absent_without_userinfo() {
         let server = MockServer::start().await;
-        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], false).await;
+        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], &[]).await;
         let (state, user_id) = state_with_mapped_and_local_membership(
             &server,
             "idp-subject-absent",
@@ -2599,7 +2599,12 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     #[tokio::test]
     async fn callback_keeps_mapped_memberships_when_userinfo_omits_group_claim() {
         let server = MockServer::start().await;
-        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], true).await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
         let (state, user_id) = state_with_mapped_and_local_membership(
             &server,
             "idp-subject-omitted",
@@ -2626,7 +2631,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     #[tokio::test]
     async fn callback_keeps_mapped_memberships_when_group_claim_is_malformed() {
         let server = MockServer::start().await;
-        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], false).await;
+        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], &[]).await;
         let (state, user_id) = state_with_mapped_and_local_membership(
             &server,
             "idp-subject-malformed",
