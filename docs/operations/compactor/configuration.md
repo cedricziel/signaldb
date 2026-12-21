@@ -507,6 +507,7 @@ max_labels_per_table = 32
 min_presence = 0.005
 min_query_hits = 1
 promote_streak = 3
+demote_streak = 3
 max_promotions_per_cycle = 4
 demote_after_idle = "7d"
 ```
@@ -520,11 +521,12 @@ demote_after_idle = "7d"
 | `min_query_hits`           | integer  | `1`     | Minimum accumulated query-demand hits for a (level, key) to be promotable                                                     |
 | `promote_streak`           | integer  | `3`     | Consecutive over-threshold cycles before promotion (hysteresis)                                                               |
 | `max_promotions_per_cycle` | integer  | `4`     | Maximum promotions per rewrite cycle                                                                                          |
+| `demote_streak`            | integer  | `3`     | Consecutive query-free rewrite passes before dropping an unpinned legacy label (minimum 1) |
 | `demote_after_idle`        | duration | `7d`    | Demote a promoted column not queried within this window; `0s` disables idle demotion (over-budget LRU demotion still applies) |
 
 **`dry_run` semantics:**
 
-- `dry_run = true` (default): the pass only logs `Typed attribute promotion decision` and `Typed attribute demotion decision` lines per table. No schema or data changes.
+- `dry_run = true` (default): the pass logs decisions and updates demand windows and streaks. Table schemas and files stay unchanged by the decision pass.
 - `dry_run = false`: the compactor **acts** on promote decisions at the next rewrite of each table. It evolves the table schema (adds or drops promoted columns through a metadata-only commit), backfills each promoted column from its level's typed map while rewriting the files, and commits the rewrite through the normal replace path. See the [operations guide](operations.md#attribute-promotion) for the observable sequence.
 
 The guardrails live in the decision engine and apply in both modes: machine-generated keys (embedded UUIDs, long hex or digit runs) are never promoted, keys whose distinct-value tracking hit the analyzer cap are rejected, a key must qualify for `promote_streak` consecutive cycles, and the schema-width budget caps the total number of promoted and label columns. Pinned `[schema.materialized_labels]` entries are never demoted or otherwise touched.
@@ -533,7 +535,7 @@ The guardrails live in the decision engine and apply in both modes: machine-gene
 
 ### Tenant and dataset promotion budgets
 
-Use `tenant_overrides` and its nested `dataset_overrides` map with tenant and dataset IDs, as for retention. Each of `max_labels_per_table`, `max_promotions_per_cycle` and `promote_streak` uses the dataset value if present, then the tenant value, then the global value. All other promotion settings stay global.
+Use `tenant_overrides` and its nested `dataset_overrides` map with tenant and dataset IDs, as for retention. Each of `max_labels_per_table`, `max_promotions_per_cycle`, `promote_streak` and `demote_streak` uses the dataset value if present, then the tenant value, then the global value. All other promotion settings stay global.
 
 ```toml
 [compactor.attr_promotion.tenant_overrides.acme]
@@ -543,6 +545,7 @@ max_promotions_per_cycle = 8
 [compactor.attr_promotion.tenant_overrides.acme.dataset_overrides."wide.events"]
 max_labels_per_table = 500
 promote_streak = 1
+demote_streak = 5
 ```
 
 With the global settings above, each table in Acme's `wide.events` dataset can promote up to eight columns after one qualifying cycle, within a budget of 500 columns. Other Acme datasets have a budget of 64 and require three cycles. Other tenants keep the global budget of 32.

@@ -1180,7 +1180,7 @@ for the pruning rules.
 
 **To pause new promotions for one dataset**, set `max_promotions_per_cycle = 0` in its override. Idle and over-budget demotions continue. To pause all schema changes from promotion and demotion across all datasets, set `[compactor.attr_promotion].dry_run = true` (decisions are still logged, nothing changes) or `enabled = false` (no decision pass at all). Columns already added stay in place; they are nullable and harmless to queries.
 
-**Removing a promoted column:** a promoted column not queried within `demote_after_idle` (default `7d`) is dropped at the next rewrite, and the least recently queried ones are dropped while the table is over `max_labels_per_table`. Dropping loses no data: the typed map still holds every value. Unpinned `label_<key>` columns with no query hits are dropped the same way; pin a key in `[schema.materialized_labels]` to keep its label column.
+**Removing a promoted column:** a promoted column not queried within `demote_after_idle` (default `7d`) is dropped at the next rewrite, and the least recently queried ones are dropped while the table is over `max_labels_per_table`. Dropping loses no data: the typed map still holds every value. An unpinned `label_<key>` column needs `demote_streak` consecutive rewrite passes without recorded hits (default 3). Pin the key in `[schema.materialized_labels]` to keep its label column.
 
 ## Sort Order and Ordering Attestation
 

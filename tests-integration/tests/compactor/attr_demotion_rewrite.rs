@@ -1,13 +1,8 @@
 //! Rewrite-coupled attribute demotion (epic #737, #734 P3)
 //!
-//! End-to-end test of the active (non-dry-run) demotion path: a table
-//! that already carries a materialized `label_env` column but has zero
-//! recorded query demand for `env` runs through a compaction, which must
-//! drop the column via schema evolution (AddSchema + SetCurrentSchema)
-//! before the rewrite so the new files stop carrying it — while the
-//! attribute values stay queryable through the map-typed attributes
-//! column. A pinned `[schema.materialized_labels]` entry must never be
-//! demoted, and with `dry_run = true` the same setup must change nothing.
+//! A previously queried label survives until its quiet streak reaches the
+//! dataset threshold. The rewrite drops the column and preserves every
+//! value in the attributes map. Pins and dry runs prevent schema changes.
 
 use anyhow::Result;
 use common::catalog_manager::CatalogManager;
@@ -236,7 +231,7 @@ async fn setup(
     Arc<common::catalog::Catalog>,
     Identifier,
 )> {
-    setup_with_tenant(dry_run, pinned, TENANT, TENANT).await
+    setup_with_tenant(dry_run, pinned, TENANT, TENANT, 1).await
 }
 
 /// Like [`setup`], but lets the caller give the tenant a slug distinct from
@@ -247,6 +242,7 @@ async fn setup_with_tenant(
     pinned: bool,
     tenant_id: &str,
     tenant_slug: &str,
+    demote_streak: i64,
 ) -> Result<(
     Arc<CatalogManager>,
     Arc<common::catalog::Catalog>,
@@ -265,8 +261,18 @@ async fn setup_with_tenant(
         promote_streak: 1,
         max_promotions_per_cycle: 4,
         demote_after_idle: std::time::Duration::from_secs(7 * 24 * 3600),
-        tenant_overrides: Default::default(),
+        ..Default::default()
     };
+    config
+        .compactor
+        .attr_promotion
+        .tenant_overrides
+        .entry(tenant_id.into())
+        .or_default()
+        .dataset_overrides
+        .entry(DATASET.into())
+        .or_default()
+        .demote_streak = Some(demote_streak);
     if pinned {
         if tenant_id == tenant_slug {
             config.schema.materialized_labels.logs = vec!["env".to_string()];
@@ -483,13 +489,31 @@ async fn schema_evolution_does_not_sweep_in_a_late_write() -> Result<()> {
 }
 
 #[tokio::test]
-async fn active_demotion_drops_unqueried_column_and_keeps_data_queryable() -> Result<()> {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_test_writer()
-        .try_init();
-    let (catalog_manager, service_catalog, identifier) = setup(false, false).await?;
+async fn expired_demand_drops_label_after_quiet_streak_and_keeps_values_queryable() -> Result<()> {
+    let (catalog_manager, service_catalog, identifier) =
+        setup_with_tenant(false, false, TENANT, TENANT, 2).await?;
+    service_catalog
+        .add_attribute_query_hits(TENANT, DATASET, TABLE, "env", 1)
+        .await?;
 
+    // The first pass sees the hit. One quiet pass is still below the dataset threshold.
+    for timestamp in [5_000_000, 6_000_000] {
+        run_compaction(catalog_manager.clone(), service_catalog.clone()).await?;
+        let table = load_table_by_identifier(&catalog_manager, &identifier).await?;
+        assert!(
+            table
+                .current_schema()?
+                .fields()
+                .iter()
+                .any(|f| f.name == "label_env")
+        );
+        write_file(
+            &catalog_manager,
+            &identifier,
+            &[(timestamp, "web", "extra", &[("pod", "web-2")], None)],
+        )
+        .await?;
+    }
     run_compaction(catalog_manager.clone(), service_catalog).await?;
 
     // Schema pruned: `label_env` is gone, the base columns survive.
@@ -514,7 +538,7 @@ async fn active_demotion_drops_unqueried_column_and_keeps_data_queryable() -> Re
     // nothing.
     let ctx = SessionContext::new();
     register(table, &ctx)?;
-    assert_eq!(count_rows(&ctx, "SELECT body FROM logs").await?, 4);
+    assert_eq!(count_rows(&ctx, "SELECT body FROM logs").await?, 6);
     assert_eq!(
         count_rows(
             &ctx,
@@ -579,7 +603,7 @@ async fn pinned_label_survives_when_tenant_slug_differs_from_id() -> Result<()> 
         .with_test_writer()
         .try_init();
     let (catalog_manager, service_catalog, identifier) =
-        setup_with_tenant(false, true, SLUG_TENANT_ID, SLUG_TENANT_SLUG).await?;
+        setup_with_tenant(false, true, SLUG_TENANT_ID, SLUG_TENANT_SLUG, 1).await?;
 
     run_compaction_for_tenant(catalog_manager.clone(), service_catalog, SLUG_TENANT_ID).await?;
 

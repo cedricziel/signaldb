@@ -1,10 +1,7 @@
 //! # Attribute Auto-Promotion Decisions
 //!
-//! Layer 4b of the attribute-explorability plan (epic #737, #734): decide —
-//! from the persisted `attribute_stats` (scan-side presence/cardinality
-//! joined with query demand) — which attribute keys should be promoted to
-//! materialized `label_<key>` columns at the next rewrite, and which
-//! existing auto-promoted columns should be demoted.
+//! Decide which typed attributes to promote or demote, and which legacy
+//! label columns have gone unqueried for enough consecutive rewrites.
 //!
 //! The decision is pure; acting on it (rewriting files with the new
 //! columns and committing the schema change) is the rewrite-coupled half.
@@ -44,8 +41,7 @@ use std::sync::Arc;
 /// that has gone cold can still be dropped.
 #[derive(Debug, Default, PartialEq)]
 pub struct PromotionDecision {
-    /// Currently materialized keys (not pinned) whose demand has dropped
-    /// to zero — candidates for dropping at a later rewrite.
+    /// Unpinned labels that reached the configured quiet streak.
     pub demote: Vec<String>,
 }
 
@@ -75,31 +71,20 @@ pub fn looks_generated(key: &str) -> bool {
     false
 }
 
-/// Compute the demotion decision for one table's already-materialized
-/// `label_<key>` columns: an auto-promoted (not pinned) column with zero
-/// recorded query demand is a candidate for dropping. `materialized` is the
-/// table's current set of materialized label *attribute keys* (column names
-/// minus the `label_` prefix); `pinned` is the configured allowlist for the
-/// signal (never demoted).
+/// Only materialized keys with a successfully closed demand window
+/// can qualify. A hit resets the streak to zero even at the minimum threshold.
 pub fn decide(
-    stats: &[AttributeStatsRecord],
-    materialized: &[String],
+    streaks: &[(String, i64)],
     pinned: &[String],
+    demote_streak: i64,
 ) -> PromotionDecision {
-    let mut decision = PromotionDecision::default();
-    for key in materialized {
-        if pinned.contains(key) {
-            continue;
-        }
-        let unqueried = stats
+    PromotionDecision {
+        demote: streaks
             .iter()
-            .find(|r| &r.attr_key == key)
-            .is_none_or(|r| r.query_hits == 0);
-        if unqueried {
-            decision.demote.push(key.clone());
-        }
+            .filter(|(key, streak)| !pinned.contains(key) && *streak >= demote_streak.max(1))
+            .map(|(key, _)| key.clone())
+            .collect(),
     }
-    decision
 }
 
 /// A canonical-type lookup keyed by `(level, key)`, built from the type
@@ -525,21 +510,18 @@ mod tests {
 
     #[test]
     fn demotes_unqueried_auto_columns_but_never_pinned() {
-        let stats = vec![record("auto_cold", 90, 100, 0, 0)];
-        let materialized = vec!["auto_cold".to_string(), "pinned_cold".to_string()];
+        let streaks = vec![
+            ("auto_cold".into(), 3),
+            ("pending".into(), 2),
+            ("pinned_cold".into(), 4),
+            ("hot".into(), 0),
+        ];
         let pinned = vec!["pinned_cold".to_string()];
-        let decision = decide(&stats, &materialized, &pinned);
-        assert_eq!(decision.demote, vec!["auto_cold".to_string()]);
-    }
-
-    /// Legacy label promotion no longer decides new columns: `decide` only
-    /// has a `demote` field to populate, so it structurally cannot promote
-    /// a key regardless of demand.
-    #[test]
-    fn decide_never_promotes_new_label_columns() {
-        let hot = record("namespace", 90, 100, 50, 5);
-        let decision = decide(&[hot], &[], &[]);
-        assert_eq!(decision, PromotionDecision::default());
+        assert_eq!(decide(&streaks, &pinned, 3).demote, ["auto_cold"]);
+        assert_eq!(
+            decide(&streaks, &pinned, 0).demote,
+            ["auto_cold", "pending"]
+        );
     }
 
     fn config() -> AttrPromotionConfig {
@@ -556,7 +538,7 @@ mod tests {
             // anti-flapping guard doesn't reject them. Idle/demotion
             // behavior gets its own tests with a non-zero value.
             demote_after_idle: std::time::Duration::ZERO,
-            tenant_overrides: Default::default(),
+            ..Default::default()
         }
     }
 
