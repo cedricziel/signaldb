@@ -13,8 +13,8 @@ const CasePage = evalPage(CaseView, "/evals/compare/case", {
 });
 
 const meta = {
-  title: "Pages/Evals/Case",
   ...evalPageMeta,
+  title: "Pages/Evals/Case",
 } satisfies Meta<typeof CasePage>;
 
 export default meta;

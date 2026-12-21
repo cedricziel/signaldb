@@ -19,8 +19,8 @@ const AgentsScoresPage = evalPage(AgentsScoresView, "/evals", {
 });
 
 const meta = {
-  title: "Pages/Evals/AgentsScores",
   ...evalPageMeta,
+  title: "Pages/Evals/AgentsScores",
 } satisfies Meta<typeof AgentsScoresPage>;
 
 export default meta;
