@@ -34,6 +34,9 @@ pnpm --filter signaldb-ui test:e2e:live  # live Playwright suite (src/ui/e2e-liv
 pnpm --filter signaldb-ui test:stories   # page stories at 390/768/1280, overflow + contrast (src/ui/e2e-stories)
 ```
 
+See [Choosing coverage](../../docs/contributing/rust.md#choosing-coverage) for
+when to use Vitest, Playwright or a backend test.
+
 ## End-to-end tests
 
 - `e2e/` (`pnpm test:e2e`): routing and navigation tests against the

@@ -71,6 +71,9 @@ license = "AGPL-3.0"
 [workspace.lints.cargo]
 unused_dependencies = "allow"
 
+[workspace.lints.clippy]
+ignore_without_reason = "deny"
+
 [workspace.dependencies]
 common = { path = "src/common" }
 eval-model = { path = "src/eval-model" }

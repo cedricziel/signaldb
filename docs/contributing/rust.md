@@ -248,6 +248,45 @@ semconv names, span kinds, and status-mapping rules. Free-form
 
 ## Testing Patterns
 
+### Choosing coverage
+
+Before adding a test, name the bug it would catch and look for an existing
+case that would fail for the same reason. Extend that case when the setup
+and outcome match. Keep regression inputs, public contracts and failure
+paths that can break independently.
+
+- Put parsing, validation and boundary cases in the owning crate. A test
+  that only constructs a service adds little when another test already
+  constructs it and exercises a request.
+- Use workspace integration tests for interactions such as a retention
+  dry run reporting eligible partitions while leaving the Iceberg snapshot
+  unchanged. Check that the input actually contains expired data.
+- Use Vitest for UI behavior and Playwright for browser or live-service
+  behavior. Filling a labeled field in a workflow already checks that it
+  renders. Wait for a positive result before asserting an error is absent.
+- Keep a second layer when it can catch a different failure. Two middleware
+  implementations can each mishandle the same header. A second name for
+  the same input and assertion on one implementation adds no coverage.
+- Keep unfinished scenarios in an issue. Reserve ignored tests for runnable
+  cases with a stated prerequisite, such as a live Keycloak container.
+  Clippy requires a reason for Rust `#[ignore]` attributes.
+
+In review, ask which assertion fails if the implementation returns an empty
+result, skips a write or drops a filter. For bug fixes, run the regression
+case against the broken behavior first. Reject a test that still passes, even
+if it increases line coverage. For example, a nonempty object store cannot
+prove that every exported trace persisted. Read the expected IDs back.
+
+The UI coverage floor measures which code ran. Vitest also requires an
+assertion to execute in each test, and ESLint rejects `expect(true)` and
+other literal subjects. Assert on the returned data, persisted state or
+visible UI. A mock returning its own fixture proves nothing about the app.
+
+Run `python3 scripts/check-test-duplicates.py` from the repository root.
+CI checks for repeated bodies among conventionally formatted sibling Rust,
+Vitest and Playwright tests. It ignores names and leading line comments.
+Reviewers still need to compare different suites, fixtures and layers.
+
 ### Test Organization
 
 - Unit tests: Inline `#[cfg(test)] mod tests {}` for private function testing
