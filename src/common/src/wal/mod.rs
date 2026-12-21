@@ -339,7 +339,7 @@ impl WalSegment {
         }
 
         // Load processed state from index file if it exists
-        if index_path.exists() {
+        if tokio::fs::try_exists(&index_path).await? {
             let processed_ids = Self::load_index(&index_path).await?;
             // Mark entries as processed based on index
             for entry in &mut entries {
@@ -743,42 +743,56 @@ impl WalSegment {
         Ok(processed_ids)
     }
 
-    /// Save processed entry IDs to the index file
-    pub async fn save_index(&self) -> Result<()> {
-        let processed_ids: Vec<Uuid> = self
-            .entries
-            .iter()
-            .filter(|e| e.processed)
-            .map(|e| e.id)
-            .collect();
+    /// Keep the segment locked through publication even if the caller is
+    /// cancelled. Otherwise a late rename could overwrite a newer checkpoint.
+    async fn checkpoint(
+        mut segment: tokio::sync::OwnedMutexGuard<Self>,
+        pending: Vec<usize>,
+    ) -> Result<()> {
+        tokio::task::spawn_blocking(move || {
+            segment.save_index(&pending)?;
+            for idx in pending {
+                segment.entries[idx].processed = true;
+            }
+            Ok(())
+        })
+        .await
+        .context("WAL checkpoint task failed")?
+    }
 
-        let mut buffer = Vec::new();
+    fn save_index(&self, pending: &[usize]) -> Result<()> {
+        use std::io::Write;
 
-        // Write count (8 bytes)
-        buffer.extend_from_slice(&(processed_ids.len() as u64).to_le_bytes());
-
-        // Write each UUID (16 bytes each)
-        for uuid in processed_ids {
-            buffer.extend_from_slice(uuid.as_bytes());
+        // Preserve the count + UUID layout. The live index must remain
+        // readable until the entire replacement is on disk.
+        let mut buffer = vec![0; 8];
+        let processed = self.entries.iter().filter(|entry| entry.processed);
+        for entry in processed.chain(pending.iter().map(|&idx| &self.entries[idx])) {
+            buffer.extend_from_slice(entry.id.as_bytes());
         }
+        let count = (buffer.len() - 8) / 16;
+        buffer[..8].copy_from_slice(&(count as u64).to_le_bytes());
 
-        // Write to file
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&self.index_path)
-            .await?;
-
-        file.write_all(&buffer).await?;
-        file.flush().await?;
-        // Sync the index so processed-state survives power loss; losing it
-        // would only cause reprocessing (at-least-once), but it is cheap
-        // relative to how rarely the index is rewritten.
-        file.sync_all()
-            .await
-            .context("Failed to fsync WAL index file")?;
-
+        let staged = self.index_path.with_extension("index.tmp");
+        // An interrupted save may have left an incomplete staging file.
+        if let Err(e) = std::fs::remove_file(&staged)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(e).context("Failed to clear stale WAL checkpoint");
+        }
+        let mut file = std::fs::File::create_new(&staged).context("Failed to stage WAL index")?;
+        file.write_all(&buffer)
+            .context("Failed to write WAL index")?;
+        file.sync_all().context("Failed to fsync WAL index")?;
+        drop(file);
+        std::fs::rename(&staged, &self.index_path).context("Failed to publish WAL index")?;
+        #[cfg(unix)]
+        {
+            let dir = self.index_path.parent().context("Missing WAL directory")?;
+            std::fs::File::open(dir)?
+                .sync_all()
+                .context("Failed to sync WAL directory")?;
+        }
         Ok(())
     }
 
@@ -1371,11 +1385,10 @@ impl Wal {
     pub async fn mark_processed_bypassing_gauge_for_test(&self, entry_id: Uuid) -> Result<()> {
         let segments = self.segments.lock().await;
         for segment_arc in segments.iter() {
-            let mut segment = segment_arc.lock().await;
+            let segment = segment_arc.clone().lock_owned().await;
             if let Some(&idx) = segment.entry_index.get(&entry_id) {
                 if !segment.entries[idx].processed {
-                    segment.entries[idx].processed = true;
-                    segment.save_index().await?;
+                    WalSegment::checkpoint(segment, vec![idx]).await?;
                 }
                 return Ok(());
             }
@@ -1906,12 +1919,9 @@ impl Wal {
 
     /// Mark a batch of WAL entries as processed and persist the state to disk.
     ///
-    /// Mutates all matching entries in memory across segments, then persists
-    /// each *affected* segment's index exactly once — instead of one full
-    /// index rewrite + fsync per entry, which made per-entry marking O(n²)
-    /// in entries per segment (issue #943). The index is an at-least-once
-    /// optimization (losing it only causes reprocessing), so batching the
-    /// fsyncs does not weaken durability.
+    /// Publish one checkpoint per affected segment before updating memory.
+    /// A failed save leaves that segment pending for replay or retry. The
+    /// writer relies on this ordering before replacing its Iceberg marker.
     ///
     /// Ids not found in any segment surface as an error after all found ids
     /// have been marked and persisted, matching `mark_processed`'s contract
@@ -1930,7 +1940,6 @@ impl Wal {
 
         // Count only unprocessed -> processed transitions so repeated calls
         // don't skew the metrics.
-        let mut newly_processed: i64 = 0;
         let mut remaining: rustc_hash::FxHashSet<Uuid> = entry_ids.iter().copied().collect();
 
         // Search all segments, not just current. Each id is looked up via
@@ -1945,34 +1954,23 @@ impl Wal {
                 break;
             }
 
-            let mut segment = segment_arc.lock().await;
-
-            let mut segment_dirty = false;
-            let found_ids: Vec<Uuid> = remaining
-                .iter()
-                .copied()
-                .filter(|id| segment.entry_index.contains_key(id))
-                .collect();
-
-            for id in found_ids {
-                remaining.remove(&id);
-                let idx = segment.entry_index[&id];
-                let entry = &mut segment.entries[idx];
-                if !entry.processed {
-                    entry.processed = true;
-                    newly_processed += 1;
-                    segment_dirty = true;
+            let segment = segment_arc.clone().lock_owned().await;
+            let mut pending = Vec::new();
+            remaining.retain(|id| {
+                let Some(&idx) = segment.entry_index.get(id) else {
+                    return true;
+                };
+                if !segment.entries[idx].processed {
+                    pending.push(idx);
                 }
+                false
+            });
+            if pending.is_empty() {
+                continue;
             }
 
-            // Persist the processed state to disk once per affected segment
-            if segment_dirty {
-                segment.save_index().await?;
-            }
-        }
-        drop(segments);
-
-        if newly_processed > 0 {
+            let newly_processed = pending.len() as i64;
+            WalSegment::checkpoint(segment, pending).await?;
             let metrics = crate::self_monitoring::app_metrics();
             metrics
                 .wal_entries_processed
@@ -1983,6 +1981,7 @@ impl Wal {
             self.belief
                 .fetch_sub(newly_processed, std::sync::atomic::Ordering::Relaxed);
         }
+        drop(segments);
 
         if !remaining.is_empty() {
             anyhow::bail!(
@@ -3374,6 +3373,32 @@ mod tests {
             wal.mark_processed(*id).await.unwrap();
         }
         assert!(wal.get_unprocessed_entries().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_index_publication_keeps_entries_pending_for_retry() {
+        let dir = TempDir::new().unwrap();
+        let config = rotating_config(dir.path());
+        let wal = Wal::new(config.clone()).await.unwrap();
+        let id = wal
+            .append(
+                WalOperation::WriteLogs,
+                Bytes::from_static(b"payload"),
+                None,
+            )
+            .await
+            .unwrap();
+        let index = dir.path().join("wal-0000000000.index");
+        std::fs::create_dir(&index).unwrap();
+        assert!(wal.mark_processed(id).await.is_err());
+        let pending = wal.get_unprocessed_entries().await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, id);
+        std::fs::remove_dir(&index).unwrap();
+        wal.mark_processed(id).await.unwrap();
+        drop(wal);
+        let reopened = Wal::new(config).await.unwrap();
+        assert!(reopened.get_unprocessed_entries().await.unwrap().is_empty());
     }
 
     #[tokio::test]

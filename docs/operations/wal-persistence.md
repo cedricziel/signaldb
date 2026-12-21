@@ -265,6 +265,17 @@ Leave the per-tenant subdirectories (`/data/wal/writer/{tenant}/…`) alone —
 only the segment files sitting _directly_ in the writer's WAL directory belong
 to the legacy layout.
 
+### Processed-entry checkpoints
+
+The WAL stages each processed-entry list in a sibling `.index.tmp` file.
+After a restart, replay uses the published `.index` and ignores unfinished
+staging files. Leave them in place. The next checkpoint for that segment
+replaces any stale staging file.
+
+A failed checkpoint leaves entries pending in memory for retry. Check
+available disk space and directory permissions. The WAL needs room for
+both the current and replacement indexes while saving a checkpoint.
+
 ### Segment cleanup
 
 Both the acceptor and the writer sweep their WALs at the end of every

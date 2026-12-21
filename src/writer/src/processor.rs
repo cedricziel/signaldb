@@ -3959,6 +3959,66 @@ mod tests {
         assert_eq!(metrics_row_count, 1);
     }
 
+    #[tokio::test]
+    async fn interrupted_second_checkpoint_replays_neither_commit_twice() {
+        let dir = tempdir().unwrap();
+        let config = coalescing_wal_config(dir.path());
+        let catalog = Arc::new(CatalogManager::new_in_memory().await.unwrap());
+        let index = dir.path().join("wal-0000000000.index");
+        let staging = index.with_extension("index.tmp");
+        let second_id = {
+            let wal = Arc::new(Wal::new(config.clone()).await.unwrap());
+            let processor = WalProcessor::new(manager_for(&wal).await, catalog.clone())
+                .with_type_authority(test_type_authority().await);
+            let first = append_metrics_entries(&wal, &["first"]).await;
+            processor
+                .process_batch_for_table(&wal, "acme", "production", "metrics", first, vec![])
+                .await
+                .unwrap();
+            let checkpoint = std::fs::read(&index).unwrap();
+
+            // Block staging after the second Iceberg commit replaces the first marker.
+            let second = append_metrics_entries(&wal, &["second"]).await;
+            let id = second[0].0;
+            std::fs::create_dir(&staging).unwrap();
+            let failure = processor
+                .process_batch_for_table(&wal, "acme", "production", "metrics", second, vec![])
+                .await
+                .unwrap_err();
+            assert!(failure.processed.contains(&id));
+            assert_eq!(std::fs::read(&index).unwrap(), checkpoint);
+            let pending = wal.get_unprocessed_entries().await.unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].id, id);
+            id
+        };
+
+        // A crash mid-write can also leave a torn staging file beside the old index.
+        std::fs::remove_dir(&staging).unwrap();
+        std::fs::write(&staging, [2, 0, 0]).unwrap();
+        let wal = Arc::new(Wal::new(config).await.unwrap());
+        let pending = wal.get_unprocessed_entries().await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, second_id);
+        let mut restarted = WalProcessor::new(manager_for(&wal).await, catalog.clone())
+            .with_type_authority(test_type_authority().await);
+        restarted.process_pending_entries().await.unwrap();
+        assert!(wal.get_unprocessed_entries().await.unwrap().is_empty());
+        assert!(!staging.exists());
+        let mut names = Vec::new();
+        for batch in scan_table_rows(&catalog, "acme", "production", "metrics").await {
+            let column = batch
+                .column_by_name("metric_name")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap();
+            names.extend(column.iter().flatten().map(str::to_owned));
+        }
+        names.sort();
+        assert_eq!(names, ["first", "second"]);
+    }
+
     /// Appends one exemplar-carrying metrics entry per name, returning each entry's id and
     /// deserialized batch in append order.
     async fn append_metrics_entries(wal: &Arc<Wal>, names: &[&str]) -> Vec<(Uuid, RecordBatch)> {

@@ -29,7 +29,8 @@ evolution).
 Read `docs/operations/wal-persistence.md` for WAL directory/segment layout,
 record framing, entry structure, replay behavior (including retries on I/O errors,
 corrupted-record handling, the pre-#932 single-WAL adoption, and `dead-letter/` artifact kinds),
-write-integrity guarantees, flush retries and backpressure, whole-segment reclamation, the instance cap,
+write-integrity guarantees, atomic processed-entry checkpoints, flush retries
+and backpressure, whole-segment reclamation, the instance cap,
 and deployment sizing/capacity planning.
 
 ## Gotchas not fully covered by the docs
