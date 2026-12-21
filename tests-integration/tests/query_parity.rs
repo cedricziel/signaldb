@@ -3,13 +3,18 @@
 //!
 //! Every operation `signaldb_sdk::OPERATIONS` lists (derived from the OpenAPI
 //! document by `cargo xtask generate`) must be reachable through a CLI
-//! command and an MCP tool, unless it is on the reviewed `EXCLUDED` list. Two
+//! command and an MCP tool, unless excluded or temporarily deferred. Two
 //! narrower rules from the original query-language-only version of this test
 //! are kept as explicit assertions: every query language has a CLI `query`
 //! flag, and SQL — served over Arrow Flight, which the MCP server (an HTTP
 //! forwarder with no Flight client) cannot reach — stays CLI-only.
 
+// This file is both a standalone test crate and a module of the integration suite.
+#[path = "query_parity/deferrals.rs"]
+mod deferrals;
+
 use clap::CommandFactory;
+use deferrals::{DEFERRED, Surface};
 use std::collections::HashSet;
 
 use mcp_server::server::McpServer;
@@ -58,6 +63,10 @@ const EXCLUDED: &[(&str, &str)] = &[
     (
         "session_oidc_provider_callback",
         "browser OIDC SSO redirect flow for one of several providers (change: oidc-multiple-providers) — UI/HTTP-only, no CLI command or MCP tool makes sense",
+    ),
+    (
+        "session_oidc_backchannel_logout",
+        "OIDC back-channel logout called by the identity provider with a signed logout token (change: oidc-backchannel-logout) — no CLI command or MCP tool makes sense",
     ),
     (
         "github_callback",
@@ -464,9 +473,7 @@ const MANIFEST: &[(&str, CliSurface, &str)] = &[
     // `query_sources` is the discovery surface's only GET: an IR document must
     // name a `from`, and "which sources exist" has none. Fields and values ride
     // the `query_ir` operation above as `describe` documents, so this is the one
-    // discovery operation with a manifest row of its own. The Explore UI's
-    // adoption is deferred to #769; this manifest covers CLI and MCP, which is
-    // where the parity rule bites.
+    // discovery operation with a manifest row of its own.
     (
         "query_sources",
         CliSurface::Path(&["discover", "sources"]),
@@ -518,7 +525,12 @@ fn cli_covers(cmd: &clap::Command, surface: CliSurface) -> bool {
 fn manifest_is_total_over_operations_minus_excluded() {
     let operations: HashSet<&str> = signaldb_sdk::OPERATIONS.iter().copied().collect();
     let excluded: HashSet<&str> = EXCLUDED.iter().map(|(op, _)| *op).collect();
-    let manifest: HashSet<&str> = MANIFEST.iter().map(|(op, _, _)| *op).collect();
+    let names: Vec<_> = MANIFEST.iter().map(|(op, _, _)| *op).collect();
+    let manifest: HashSet<&str> = names.iter().copied().collect();
+    assert_eq!(names.len(), manifest.len(), "duplicate MANIFEST operation");
+    if let Err(error) = deferrals::validate(DEFERRED, &names) {
+        panic!("{error}");
+    }
 
     // Every excluded name must be a real, current operation — otherwise the
     // exclusion list is rotting (D3's "stale exclusion" scenario).
@@ -567,28 +579,20 @@ fn manifest_is_total_over_operations_minus_excluded() {
 }
 
 #[test]
-fn every_manifest_operation_has_a_cli_surface_and_an_mcp_tool() {
+fn every_manifest_surface_is_present_or_deferred() {
     let cmd = signaldb_cli::commands::Cli::command();
-    let mut missing_cli = Vec::new();
-    let mut missing_mcp = Vec::new();
-
-    for (operation, cli_surface, mcp_tool) in MANIFEST {
-        if !cli_covers(&cmd, *cli_surface) {
-            missing_cli.push(*operation);
-        }
-        if !McpServer::has_tool(mcp_tool) {
-            missing_mcp.push(*operation);
+    let mut errors = Vec::new();
+    for &(operation, cli_surface, mcp_tool) in MANIFEST {
+        for (surface, present) in [
+            (Surface::Cli, cli_covers(&cmd, cli_surface)),
+            (Surface::Mcp, McpServer::has_tool(mcp_tool)),
+        ] {
+            if let Err(error) = deferrals::check_surface(DEFERRED, operation, surface, present) {
+                errors.push(error);
+            }
         }
     }
-
-    assert!(
-        missing_cli.is_empty(),
-        "operations with no CLI surface: {missing_cli:?}"
-    );
-    assert!(
-        missing_mcp.is_empty(),
-        "operations with no MCP tool: {missing_mcp:?}"
-    );
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
 /// SQL is intentionally absent from `signaldb_sdk::OPERATIONS` (it is served

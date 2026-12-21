@@ -969,7 +969,7 @@ Each acted-on promotion makes two commits per table:
 
 A schema-evolution failure is logged as a warning and the compaction continues under the old schema — promotion never fails a rewrite.
 
-**Queries stay correct during the transition window**: the querier reads `coalesce(promoted column, typed home)` per level, so a row the rewrite has not backfilled yet still returns its value from the map. The writer does not fill promoted columns.
+**Queries stay correct during the transition window**: the querier reads `coalesce(promoted column, typed home)` per level, so a row the rewrite has not backfilled yet still returns its value from the map. The writer fills promoted columns on new writes. Each promotion has a nullable completeness flag so equality filters can prune fully copied files and row groups even when some rows lack the key. Older files remain queryable without an immediate rewrite.
 
 **Legacy `label_<key>` columns**: the compactor no longer adds new ones. Existing ones and `[schema.materialized_labels]` pins stay; pins are never demoted, and an unpinned label column with no query hits is dropped at rewrite as before.
 

@@ -37,15 +37,21 @@ use openidconnect::{
     SubjectIdentifier, TokenResponse, UserInfoClaims, UserInfoError,
 };
 use sha2::Sha256;
+
 use tokio::sync::RwLock;
 use tracing::Instrument;
 
+use common::catalog::Catalog;
 use common::config::{
     DEFAULT_OIDC_PROVIDER_ID, OidcPrompt, OidcProvider, OidcProviderConfig, oidc_issuers_match,
 };
 use common::self_monitoring::spans::{
     http_client_span, record_http_client_result, record_span_error,
 };
+
+mod logout_token;
+pub use logout_token::LogoutTokenError;
+use logout_token::{LogoutReplayCache, ParsedLogoutToken, VerifiedLogoutToken};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -139,6 +145,8 @@ pub const PENDING_COOKIE_TTL_SECS: i64 = 300;
 /// future. Also the slack granted on top of `max_age` when checking an ID
 /// token's `auth_time` against the IdP's clock.
 const CLOCK_SKEW_LEEWAY_SECS: i64 = 30;
+/// How long unknown-`kid` logout tokens reuse the keys after a refetch.
+const JWKS_REFETCH_COOLDOWN: Duration = Duration::from_secs(10);
 
 /// Domain-separation label for deriving the pending-cookie HMAC key from the
 /// configured OIDC client secret. `[auth.oidc]` has no dedicated signing
@@ -392,6 +400,9 @@ pub struct DiscoveredProvider {
     client_secret: ClientSecret,
     jwks_uri: JsonWebKeySetUrl,
     jwks: RwLock<CoreJsonWebKeySet>,
+    /// When the JWKS was last refetched after discovery; the lock also
+    /// serializes refetches.
+    last_jwks_fetch: tokio::sync::Mutex<Option<std::time::Instant>>,
     prompt: Vec<CoreAuthPrompt>,
     max_age_secs: Option<u64>,
     acr_values: Vec<String>,
@@ -414,6 +425,9 @@ pub struct VerifiedIdentity {
     /// nor userinfo asserted a usable claim, so the login-time sync can
     /// leave mapped memberships alone instead of revoking them.
     pub groups: Option<Vec<String>>,
+    /// The provider's session ID, from the ID token only (never userinfo):
+    /// back-channel logout tokens name sessions by it.
+    pub sid: Option<String>,
 }
 
 /// The parts of a fresh authorization request the start endpoint needs:
@@ -482,6 +496,7 @@ impl DiscoveredProvider {
             client_secret,
             jwks_uri,
             jwks: RwLock::new(jwks),
+            last_jwks_fetch: tokio::sync::Mutex::new(None),
             prompt: config
                 .prompt
                 .iter()
@@ -578,7 +593,11 @@ impl DiscoveredProvider {
             .await
             .map_err(|e| ExchangeError::TokenRequest(e.to_string()))?;
         let id_token = token_response.id_token().ok_or(ExchangeError::NoIdToken)?;
-        let (subject, claims) = self
+        let VerifiedIdToken {
+            subject,
+            sid,
+            claims,
+        } = self
             .verify(id_token, nonce, http_client, group_claim)
             .await?;
         let claims = if claims.needs_userinfo(group_claim) {
@@ -593,7 +612,7 @@ impl DiscoveredProvider {
         } else {
             claims
         };
-        Ok(claims.into_identity(subject))
+        Ok(claims.into_identity(subject, sid))
     }
 
     /// Fill the claims the ID token lacks from userinfo, if discovery
@@ -632,16 +651,61 @@ impl DiscoveredProvider {
         }
     }
 
+    /// Verify a logout token against this provider's keys, algorithm policy,
+    /// issuer and client ID; an unknown `kid` refetches the JWKS (rate-limited).
+    async fn verify_logout_token(
+        &self,
+        token: &str,
+        http_client: &TracedHttpClient,
+    ) -> Result<VerifiedLogoutToken, LogoutTokenError> {
+        let parsed = ParsedLogoutToken::parse(token, &self.id_token_signing_algs)?;
+        let cached = parsed.verify_signature(&*self.jwks.read().await);
+        match cached {
+            Err(LogoutTokenError::NoMatchingKey) => {
+                self.refresh_jwks(http_client, Some(JWKS_REFETCH_COOLDOWN))
+                    .await
+                    .map_err(LogoutTokenError::JwksRefetch)?;
+                parsed.verify_signature(&*self.jwks.read().await)?;
+            }
+            other => other?,
+        }
+        parsed.into_verified(
+            self.issuer.as_str(),
+            &self.client_id,
+            chrono::Utc::now().timestamp(),
+        )
+    }
+
+    /// Refetch the JWKS into the cache, queueing callers; a `cooldown` skips a recent fetch.
+    async fn refresh_jwks(
+        &self,
+        http_client: &TracedHttpClient,
+        cooldown: Option<Duration>,
+    ) -> Result<(), String> {
+        let mut last_fetch = self.last_jwks_fetch.lock().await;
+        if let (Some(cooldown), Some(at)) = (cooldown, *last_fetch)
+            && at.elapsed() < cooldown
+        {
+            return Ok(());
+        }
+        let fresh = JsonWebKeySet::fetch_async(&self.jwks_uri, http_client)
+            .await
+            .map_err(|e| e.to_string())?;
+        *self.jwks.write().await = fresh;
+        *last_fetch = Some(std::time::Instant::now());
+        Ok(())
+    }
+
     async fn verify(
         &self,
         id_token: &GroupsIdToken,
         nonce: &Nonce,
         http_client: &TracedHttpClient,
         group_claim: Option<&str>,
-    ) -> Result<(SubjectIdentifier, AssertedClaims), ExchangeError> {
+    ) -> Result<VerifiedIdToken, ExchangeError> {
         let verifier = self.build_verifier().await;
         match id_token.claims(&verifier, nonce) {
-            Ok(claims) => return Ok(AssertedClaims::from_id_token(claims, group_claim)),
+            Ok(claims) => return Ok(VerifiedIdToken::new(claims, group_claim)),
             Err(ClaimsVerificationError::SignatureVerification(
                 SignatureVerificationError::NoMatchingKey,
             )) => {
@@ -651,14 +715,13 @@ impl DiscoveredProvider {
             Err(e) => return Err(claims_error(e)),
         }
 
-        let fresh = JsonWebKeySet::fetch_async(&self.jwks_uri, http_client)
+        self.refresh_jwks(http_client, None)
             .await
-            .map_err(|e| ExchangeError::JwksRefetch(e.to_string()))?;
-        *self.jwks.write().await = fresh;
+            .map_err(ExchangeError::JwksRefetch)?;
         let verifier = self.build_verifier().await;
         id_token
             .claims(&verifier, nonce)
-            .map(|claims| AssertedClaims::from_id_token(claims, group_claim))
+            .map(|claims| VerifiedIdToken::new(claims, group_claim))
             .map_err(claims_error)
     }
 
@@ -744,6 +807,31 @@ fn extract_groups(
         ),
         serde_json::Value::String(s) => Some(vec![s.clone()]),
         _ => None,
+    }
+}
+
+/// What a verified ID token contributes to the login. `sid` is read from the
+/// ID token only, never userinfo.
+struct VerifiedIdToken {
+    subject: SubjectIdentifier,
+    sid: Option<String>,
+    claims: AssertedClaims,
+}
+
+impl VerifiedIdToken {
+    fn new(claims: &GroupsIdTokenClaims, group_claim: Option<&str>) -> Self {
+        let sid = claims
+            .additional_claims()
+            .0
+            .get("sid")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        let (subject, claims) = AssertedClaims::from_id_token(claims, group_claim);
+        Self {
+            subject,
+            sid,
+            claims,
+        }
     }
 }
 
@@ -833,13 +921,14 @@ impl AssertedClaims {
         }
     }
 
-    fn into_identity(self, subject: SubjectIdentifier) -> VerifiedIdentity {
+    fn into_identity(self, subject: SubjectIdentifier, sid: Option<String>) -> VerifiedIdentity {
         VerifiedIdentity {
             subject: subject.as_str().to_string(),
             email: self.email,
             email_verified: self.email_verified.unwrap_or(false),
             name: self.name,
             groups: self.groups,
+            sid,
         }
     }
 }
@@ -859,6 +948,20 @@ pub struct OidcRuntime {
     pub config: OidcProviderConfig,
     status: Arc<RwLock<ProviderStatus>>,
     http_client: Option<Arc<TracedHttpClient>>,
+    logout_replay: LogoutReplayCache,
+}
+
+/// Why a back-channel logout token was not acted on.
+#[derive(Debug, thiserror::Error)]
+pub enum LogoutOutcome {
+    #[error("{0}")]
+    Invalid(#[from] LogoutTokenError),
+    #[error("logout token already used")]
+    Replay,
+    #[error("provider keys unavailable: {0}")]
+    KeysUnavailable(String),
+    #[error("revoking sessions failed: {0}")]
+    Storage(String),
 }
 
 /// Derive the cosmetic default display name (issuer host) when
@@ -915,6 +1018,7 @@ impl OidcRuntime {
             config: config.clone(),
             status: status.clone(),
             http_client: http_client.clone(),
+            logout_replay: LogoutReplayCache::default(),
         });
 
         if let Some(http_client) = http_client {
@@ -956,6 +1060,40 @@ impl OidcRuntime {
 
     pub fn http_client(&self) -> Option<&Arc<TracedHttpClient>> {
         self.http_client.as_ref()
+    }
+
+    /// Verify a back-channel logout token, claim its `jti`, and revoke the
+    /// sessions it names; returns how many were revoked. A failed revocation
+    /// releases the `jti` so the provider can retry the same token.
+    pub async fn process_logout_token(
+        &self,
+        token: &str,
+        catalog: &Catalog,
+    ) -> Result<u64, LogoutOutcome> {
+        let (Some(provider), Some(http_client)) = (self.provider().await, self.http_client())
+        else {
+            return Err(LogoutOutcome::KeysUnavailable(
+                "provider not discovered".to_string(),
+            ));
+        };
+        let verified = provider
+            .verify_logout_token(token, http_client)
+            .await
+            .map_err(|error| match error {
+                LogoutTokenError::JwksRefetch(reason) => LogoutOutcome::KeysUnavailable(reason),
+                other => LogoutOutcome::Invalid(other),
+            })?;
+        if !self
+            .logout_replay
+            .claim(&verified.jti, std::time::Instant::now())
+        {
+            return Err(LogoutOutcome::Replay);
+        }
+        catalog
+            .revoke_oidc_sessions(&self.issuer_url, &verified.target)
+            .await
+            .inspect_err(|_| self.logout_replay.release(&verified.jti))
+            .map_err(|error| LogoutOutcome::Storage(error.to_string()))
     }
 }
 
@@ -1074,8 +1212,10 @@ DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
         token: &GroupsIdToken,
     ) -> Result<VerifiedIdentity, ExchangeError> {
         let nonce = Nonce::new(TEST_NONCE.to_string());
-        let (subject, claims) = provider.verify(token, &nonce, &http_client(), None).await?;
-        Ok(claims.into_identity(subject))
+        let verified = provider.verify(token, &nonce, &http_client(), None).await?;
+        Ok(verified
+            .claims
+            .into_identity(verified.subject, verified.sid))
     }
 
     fn id_token_claims(issuer: &str, nonce: &str) -> serde_json::Value {

@@ -7,6 +7,7 @@ sources:
   - src/writer/benches/**
   - tests-integration/benches/**
   - scripts/run-benches.sh
+  - scripts/measure-log-page-scans.py
   - scripts/render-bench-summary.py
   - .github/workflows/benchmarks.yml
   - .github/workflows/ci.yml
@@ -222,6 +223,32 @@ The sort is 2–5% of the append for the commit groups ingest actually forms
 (thousands of rows) and reaches 16% (in order) to 28% (shuffled) only at
 100,000-row groups, where the append is already 125 ms. It is bounded by the
 group, not the table.
+
+## Log page scan cost
+
+Run `uv run scripts/measure-log-page-scans.py` from the repository root.
+It sums DataFusion 56's Parquet `bytes_scanned` over eight 512-row pages
+with `fields` set to `["timestamp", "severity_text"]`. The script models
+the keyset sort and one-row lookahead directly in DataFusion. It checks
+that both walks return all 4,096 projected rows in descending timestamp order.
+
+| Final log tie-breaker | Bytes scanned over the walk |
+| --- | ---: |
+| Signed FNV-1a hash of `body` (current order) | 39,841,241 |
+| No body hash (experimental) | 38,600 |
+
+The fixture uses one Zstandard-compressed Parquet file with 512 rows per
+row group and 4 KiB of random hex per body. Unique timestamps and constant
+secondary keys isolate the cost of reading bodies when no ties occur.
+Compression, row group layout and pruning change the totals. This measures
+scan bytes only, excluding service latency and cursor encoding.
+
+We keep the hash for narrow projections. With 15,000 distinct lines sharing
+all earlier keys, dropping it would create one group larger than the default
+`page_max_tie_rows` of 10,000. A strict cursor past a partial group would
+skip the remaining lines. File positions can change during compaction, and
+hashing only at a boundary would require another scan to resolve that group
+and resume within it.
 
 ## Adding a bench
 

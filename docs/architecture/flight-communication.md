@@ -300,11 +300,15 @@ The acceptor picks the destination writer for a `do_put` by rendezvous
 (highest random weight) hashing on `ingest_id` instead of round-robin, so every
 copy of a batch reaches the same writer as long as the writer set is
 unchanged; see `InMemoryFlightTransport::get_client_for_capability_keyed`. That
-writer remembers each id for `[writer].ingest_dedup_window` (default 1h) and
-rebuilds the cache from its own WAL at startup; a repeat is acked and its WAL
-entries marked processed, so it is never committed. `ingest_id` is absent for
-acceptors that predate the field, which fall back to non-deduped behavior; a
-present-but-unparseable id is rejected with `invalid_argument`.
+writer reserves the id within the tenant, dataset, and signal when it queues
+the delivery. A concurrent retry waits for the same WAL sync without adding
+another entry. After sync the writer remembers the id for
+`[writer].ingest_dedup_window` (default 1h). At startup it rebuilds the cache
+from the timestamps and ids in retained WAL entries. Reclaimed entries can
+no longer suppress retries after a restart.
+
+Older acceptors that omit `ingest_id` get no deduplication. The writer rejects
+an unparseable id with `invalid_argument`.
 
 The hash pairs `ingest_id` with the writer's persistent `routing_id`. Restarting
 a writer on its original volume preserves its share of keys even if the
@@ -451,8 +455,11 @@ loaded from the Iceberg catalog: a catalog query plus a metadata-JSON read
 from object store. The querier bypasses `datafusion_iceberg`'s `Mirror` cache
 so newly created tables are visible at once, and instead reuses a resolved
 table for `[querier].table_cache_ttl` (default `1s`, `0s` disables it), shared
-by every tenant catalog. A missing table is never cached, so a new table shows
-up on the next query; a newly committed snapshot shows up within the TTL.
+by every tenant catalog. Concurrent queries for the same fully qualified
+table share a load. The TTL starts when the load begins. After expiry, the
+next query starts a fresh load even if the old read is still pending. A
+late result can finish its original queries without replacing the new
+snapshot. Missing tables and catalog errors are never cached.
 Independently of the TTL, one query resolves each table once: every reference
 to a table within a `do_get` reads the same loaded snapshot, so a query that
 touches a table twice can't see two different snapshots of it.

@@ -226,6 +226,10 @@ poll_interval = "60s"
 ttl = "300s"
 ```
 
+Startup diagnostics omit user credentials, query strings and fragments from
+database and discovery URLs. The driver receives the original connection
+options. Explicit `config` command output can contain secrets.
+
 There is no `[service]` config section. Standalone writers use `ServiceBootstrap::writer()` and other standalone services use `ServiceBootstrap::from_bind_addr()`. Both register the `<SERVICE>_ADVERTISE_ADDR` override when set (`ServiceType::advertise_env_var`), else the bind address; see [Advertised addresses](../operations/binaries.md#advertised-addresses). `ServiceBootstrap::new()` takes the registered address verbatim. The service id is a generated UUID.
 
 ## Integration Patterns

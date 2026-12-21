@@ -22,6 +22,10 @@ Query IR `correlate`/`match`/`graph`/`page_*`/`tail_*` limits, `[writer]`,
 every field, an `Env:` doc comment giving its exact environment variable
 name. Precedence: defaults -> TOML file (`signaldb.toml`) -> env vars.
 
+Use `common::config::redact_dsn` for connection diagnostics. It omits URL
+credentials, query strings and fragments. Pass the original DSN to the driver.
+Treat explicit `config` command output as sensitive.
+
 Behavior behind a section lives in its doc: `docs/operations/wal-persistence.md`
 (`[wal]`), `docs/operations/table-provisioning.md` (`[writer]` reconciler and
 WAL markers), `docs/operations/compactor/configuration.md` (`[compactor]`),

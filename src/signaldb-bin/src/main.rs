@@ -135,14 +135,6 @@ async fn main() -> Result<()> {
         }
     };
 
-    tracing::info!("Loaded configuration:");
-    tracing::info!("  Database DSN: {}", config.database.dsn);
-    if let Some(discovery) = &config.discovery {
-        tracing::info!("  Discovery DSN: {}", discovery.dsn);
-    } else {
-        tracing::info!("  No discovery configuration");
-    }
-
     // Initialize router service bootstrap for catalog-based discovery
     let flight_addr = SocketAddr::from(([0, 0, 0, 0], 50053));
     let router_bootstrap =

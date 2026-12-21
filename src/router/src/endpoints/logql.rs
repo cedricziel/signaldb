@@ -11,6 +11,8 @@
 //!
 //! Query responses include scan statistics when provided by the Flight querier.
 
+mod labels;
+
 use std::collections::HashMap;
 use tracing::Instrument;
 
@@ -158,10 +160,12 @@ pub async fn query(
 ) -> Result<axum::Json<QueryResponse>, ApiError> {
     let logql = require_query(&params.query)?;
     validate_direction(&params.direction)?;
+    let resolved = resolve_labels(&state, &tenant_ctx, &logql).await?;
+    let logql = &resolved.query;
 
     let end = parse_timestamp_ns(params.time.as_deref()).unwrap_or_else(super::now_ns);
-    if is_metric_query(&logql) {
-        let (series, stats) = run_metric_query(&state, &tenant_ctx, &logql, end, end, None).await?;
+    if is_metric_query(logql) {
+        let (series, stats) = run_metric_query(&state, &tenant_ctx, logql, end, end, None).await?;
         let vector = series
             .into_iter()
             .filter_map(|mut series| {
@@ -174,13 +178,14 @@ pub async fn query(
         return Ok(axum::Json(query_response(
             QueryResult::Vector(vector),
             stats,
+            resolved.warnings,
         )));
     }
     let start = end - HOUR_NS;
     let (streams, stats) = run_log_query(
         &state,
         &tenant_ctx,
-        &logql,
+        &resolved,
         start,
         end,
         params.limit,
@@ -190,6 +195,7 @@ pub async fn query(
     Ok(axum::Json(query_response(
         QueryResult::Streams(streams),
         stats,
+        resolved.warnings,
     )))
 }
 
@@ -227,26 +233,29 @@ pub async fn query_range(
 ) -> Result<axum::Json<QueryResponse>, ApiError> {
     let logql = require_query(&params.query)?;
     validate_direction(&params.direction)?;
+    let resolved = resolve_labels(&state, &tenant_ctx, &logql).await?;
+    let logql = &resolved.query;
 
     let end = parse_timestamp_ns(params.end.as_deref()).unwrap_or_else(super::now_ns);
     let start = parse_timestamp_ns(params.start.as_deref()).unwrap_or(end - HOUR_NS);
 
     // A metric query returns a matrix; a log query returns streams.
-    if is_metric_query(&logql) {
+    if is_metric_query(logql) {
         let step =
             parse_step_ns(params.step.as_deref()).unwrap_or_else(|| default_step_ns(start, end));
         let (matrix, stats) =
-            run_metric_query(&state, &tenant_ctx, &logql, start, end, Some(step)).await?;
+            run_metric_query(&state, &tenant_ctx, logql, start, end, Some(step)).await?;
         return Ok(axum::Json(query_response(
             QueryResult::Matrix(matrix),
             stats,
+            resolved.warnings,
         )));
     }
 
     let (streams, stats) = run_log_query(
         &state,
         &tenant_ctx,
-        &logql,
+        &resolved,
         start,
         end,
         params.limit,
@@ -256,6 +265,7 @@ pub async fn query_range(
     Ok(axum::Json(query_response(
         QueryResult::Streams(streams),
         stats,
+        resolved.warnings,
     )))
 }
 
@@ -365,7 +375,8 @@ pub async fn series(
         .ok_or(StatusCode::BAD_REQUEST)?;
     let (start, end) = metadata_window(&params);
 
-    let payload = serde_json::json!({ "selector": selector, "start": start, "end": end });
+    let resolved = resolve_labels(&state, &tenant_ctx, selector).await?;
+    let payload = serde_json::json!({ "selector": resolved.query, "start": start, "end": end });
     let ticket = format!(
         "query_logs_series:{}:{}:{payload}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
@@ -413,8 +424,12 @@ pub async fn detected_fields(
         query: None,
     };
     let (start, end) = metadata_window(&meta);
+    let query = match params.query {
+        Some(query) => Some(resolve_labels(&state, &tenant_ctx, &query).await?.query),
+        None => None,
+    };
     let payload = serde_json::json!({
-        "query": params.query,
+        "query": query,
         "start": start,
         "end": end,
         "limit": params.limit,
@@ -441,8 +456,52 @@ pub async fn detected_fields(
 /// One hour in nanoseconds, the default lookback window.
 const HOUR_NS: i64 = 3_600_000_000_000;
 
-fn query_response(result: QueryResult, stats: Option<LogQueryStats>) -> QueryResponse {
-    let response = QueryResponse::success(result);
+/// Use the same dataset-scoped observations and type authority as field discovery.
+/// Stats use slugs, whereas the type authority uses internal IDs.
+async fn resolve_labels(
+    state: &RouterAppState,
+    tenant: &TenantContextExtractor,
+    query: &str,
+) -> Result<labels::Resolved, ApiError> {
+    if !query.contains('_') {
+        return Ok(labels::resolve(query, []));
+    }
+    let ctx = &tenant.0;
+    let catalog = state.catalog();
+    let (stats, types) = tokio::try_join!(
+        async {
+            catalog
+                .get_attribute_stats(&ctx.tenant_slug, &ctx.dataset_slug, "logs")
+                .await
+                .map_err(common::schema::type_authority::StoreError::from)
+        },
+        catalog.list_attribute_types_for_table(&ctx.tenant_id, &ctx.dataset_id, "logs")
+    )
+    .map_err(|error| {
+        tracing::error!(?error, "LogQL label registry unavailable");
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "failed to resolve log labels",
+        )
+    })?;
+    let keys = stats
+        .iter()
+        .map(|r| r.attr_key.as_str())
+        .chain(types.iter().map(|r| r.attr_key.as_str()));
+    let resolved = labels::resolve(query, keys);
+    for warning in &resolved.warnings {
+        tracing::warn!(%warning, "ambiguous LogQL label");
+    }
+    Ok(resolved)
+}
+
+fn query_response(
+    result: QueryResult,
+    stats: Option<LogQueryStats>,
+    warnings: Vec<String>,
+) -> QueryResponse {
+    let mut response = QueryResponse::success(result);
+    response.warnings = warnings;
     match stats {
         Some(stats) => response.with_stats(stats.bytes, stats.lines, stats.elapsed_secs),
         None => response,
@@ -454,14 +513,14 @@ fn query_response(result: QueryResult, stats: Option<LogQueryStats>) -> QueryRes
 async fn run_log_query(
     state: &RouterAppState,
     tenant_ctx: &TenantContextExtractor,
-    logql: &str,
+    resolved: &labels::Resolved,
     start: i64,
     end: i64,
     limit: u32,
     direction: &str,
 ) -> Result<(Vec<Stream>, Option<LogQueryStats>), ApiError> {
     let payload = serde_json::json!({
-        "query": logql,
+        "query": resolved.query,
         "start": start,
         "end": end,
         "limit": limit,
@@ -472,7 +531,7 @@ async fn run_log_query(
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
     );
     let (batches, stats) = execute_ticket(state, ticket).await?;
-    Ok((batches_to_streams(&batches), stats))
+    Ok((batches_to_streams(&batches, resolved), stats))
 }
 
 /// Whether a LogQL string is a metric query (returns samples) rather than
@@ -670,7 +729,7 @@ const ATTR_CONTAINERS: &[&str] = &["resource_attributes", "log_attributes"];
 /// line, so putting them in the label set would fragment every distinct
 /// combination into its own stream instead of grouping by something stable
 /// like `service_name`.
-fn batches_to_streams(batches: &[RecordBatch]) -> Vec<Stream> {
+fn batches_to_streams(batches: &[RecordBatch], resolved: &labels::Resolved) -> Vec<Stream> {
     // Preserve first-seen label-set order for stable output.
     let mut order: Vec<String> = Vec::new();
     let mut streams: HashMap<String, Stream> = HashMap::new();
@@ -699,7 +758,6 @@ fn batches_to_streams(batches: &[RecordBatch]) -> Vec<Stream> {
             if let Some(v) = value_at(&severity, i) {
                 label_set.insert("level".to_string(), v);
             }
-            let key = label_key(&label_set);
 
             let mut metadata: HashMap<String, String> = HashMap::new();
             for docs in &attrs {
@@ -717,6 +775,8 @@ fn batches_to_streams(batches: &[RecordBatch]) -> Vec<Stream> {
                 metadata.insert("span_id".to_string(), v);
             }
 
+            resolved.apply(&mut label_set, &metadata);
+            let key = label_key(&label_set);
             let entry = LogEntry::with_metadata(
                 if timestamps.is_null(i) {
                     0
@@ -954,8 +1014,8 @@ mod tests {
 
     mod convert {
         use super::super::{
-            batches_to_matrix, batches_to_streams, default_step_ns, is_metric_query, parse_step_ns,
-            parse_timestamp_ns, series_from_batches, string_column,
+            batches_to_matrix, batches_to_streams, default_step_ns, is_metric_query, labels,
+            parse_step_ns, parse_timestamp_ns, series_from_batches, string_column,
         };
         use datafusion::arrow::array::{
             ArrayRef, Float64Array, RecordBatch, StringArray, TimestampNanosecondArray,
@@ -988,7 +1048,7 @@ mod tests {
 
         #[test]
         fn groups_rows_into_streams_by_label_set() {
-            let streams = batches_to_streams(&[log_batch()]);
+            let streams = batches_to_streams(&[log_batch()], &Default::default());
             // {api,error} has two entries; {web,info} has one.
             assert_eq!(streams.len(), 2);
             let api = streams
@@ -1037,7 +1097,7 @@ mod tests {
             )
             .unwrap();
 
-            let streams = batches_to_streams(&[batch]);
+            let streams = batches_to_streams(&[batch], &Default::default());
             assert_eq!(streams.len(), 1, "one label set must stay one stream");
             assert!(
                 !streams[0].stream.contains_key("trace_id"),
@@ -1123,6 +1183,15 @@ mod tests {
             RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
         }
 
+        #[test]
+        fn label_format_groups_streams_by_the_resolved_attribute() {
+            let resolved = labels::resolve("{} | label_format method=http_method", ["http.method"]);
+            let streams = batches_to_streams(&[batch_with_attrs()], &resolved);
+            assert_eq!(streams.len(), 2);
+            assert_eq!(streams[0].stream["method"], "GET");
+            assert_eq!(streams[1].stream["method"], "POST");
+        }
+
         /// The defect this fixes: the querier projects `log_attributes` and
         /// `resource_attributes` (LOG_COLUMNS), but the conversion dropped
         /// them, so a log line reached the UI carrying only `service_name`,
@@ -1133,7 +1202,7 @@ mod tests {
         /// distinct attribute combination into its own stream.
         #[test]
         fn log_and_resource_attributes_become_structured_metadata() {
-            let streams = batches_to_streams(&[batch_with_attrs()]);
+            let streams = batches_to_streams(&[batch_with_attrs()], &Default::default());
             assert_eq!(
                 streams.len(),
                 1,
@@ -1192,7 +1261,7 @@ mod tests {
             columns.extend(typed_arrays);
             let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
 
-            let streams = batches_to_streams(&[batch]);
+            let streams = batches_to_streams(&[batch], &Default::default());
             assert_eq!(streams[0].values[0].metadata["trace_id"], "from-column");
         }
 
@@ -1299,6 +1368,80 @@ mod tests {
                     })
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn query_uses_only_dataset_keys() {
+            use crate::endpoints::test_querier::{Reply, send_with_catalog};
+            let catalog = common::catalog::Catalog::new_in_memory().await.unwrap();
+            for (dataset, key) in [("default", "http.method"), ("other", "http_method")] {
+                catalog
+                    .upsert_attribute_scan_stats("acme", dataset, "logs", key, 1, 1, 1, false, None)
+                    .await
+                    .unwrap();
+            }
+            let uri = "/loki/api/v1/query?query=%7Bhttp_method%3D%22GET%22%7D";
+            let (status, body) = send_with_catalog(
+                uri,
+                Some(Reply::ForTicket(|ticket| {
+                    assert!(ticket.contains("http.method"));
+                    vec![log_batch()]
+                })),
+                catalog,
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert!(body.get("warnings").is_none());
+        }
+
+        #[tokio::test]
+        async fn query_reports_shadowed_candidates() {
+            use crate::endpoints::test_querier::{Reply, send_with_catalog};
+            let uri = "/loki/api/v1/query_range?query=%7Bhttp_method%3D%22GET%22%7D";
+            let catalog = common::catalog::Catalog::new_in_memory().await.unwrap();
+            catalog
+                .upsert_attribute_scan_stats(
+                    "acme",
+                    "default",
+                    "logs",
+                    "http.method",
+                    1,
+                    1,
+                    1,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap();
+
+            catalog
+                .upsert_attribute_scan_stats(
+                    "acme",
+                    "default",
+                    "logs",
+                    "http_method",
+                    1,
+                    1,
+                    1,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap();
+            let (status, body) = send_with_catalog(
+                uri,
+                Some(Reply::ForTicket(|ticket| {
+                    assert!(ticket.contains("http_method"));
+                    vec![log_batch()]
+                })),
+                catalog,
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert_eq!(
+                body["warnings"][0],
+                "Using exact label 'http_method', shadowing 'http.method'"
+            );
         }
 
         #[tokio::test]

@@ -152,11 +152,18 @@ async fn identical_exports_through_separate_acceptors_commit_once_at_the_writer(
     // processes, two WALs, two empty resend caches.
     for _ in 0..2 {
         let wal_dir = TempDir::new().unwrap();
-        let (handler, _) = acceptor(transport.clone(), wal_dir.path()).await;
+        let (handler, wals) = acceptor(transport.clone(), wal_dir.path()).await;
         handler
             .handle_grpc_otlp_traces(&tenant, export_request())
             .await
             .unwrap();
+        let wal = wals.get_wal("acme", "production", "traces").await.unwrap();
+        let entries = wal.get_entries().await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(
+            entries[0].processed,
+            "the writer acknowledged this acceptor's forward"
+        );
     }
 
     // A resend at a replica that cannot reach any writer: the export is
@@ -179,8 +186,8 @@ async fn identical_exports_through_separate_acceptors_commit_once_at_the_writer(
         .unwrap();
     assert_eq!(
         writer_wal.get_entries().await.unwrap().len(),
-        3,
-        "every copy reached the writer"
+        1,
+        "retries must not create additional writer WAL records"
     );
     assert_eq!(
         writer_wal.get_unprocessed_entries().await.unwrap().len(),

@@ -23,25 +23,26 @@
 use axum::{
     Router,
     body::Body,
-    extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    extract::{DefaultBodyLimit, Form, FromRequest, Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use chrono::Utc;
 use common::auth::{
     SESSION_TTL, generate_session_token, hash_session_token, session_cookie_header,
 };
-use common::catalog::{MembershipRole, SessionAuthMethod, UserRecord};
+use common::catalog::{MembershipRole, SessionOrigin, UserRecord};
 use common::config::{DEFAULT_OIDC_PROVIDER_ID, OidcProviderConfig, PublicEndpointsConfig};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
 use crate::RouterAppState;
+use crate::endpoints::oauth::OAuthError;
 use crate::oidc::{
-    self, OidcRuntime, PENDING_COOKIE_NAME, PENDING_COOKIE_PATH, PENDING_COOKIE_TTL_SECS,
-    VerifiedIdentity,
+    self, LogoutOutcome, OidcRuntime, PENDING_COOKIE_NAME, PENDING_COOKIE_PATH,
+    PENDING_COOKIE_TTL_SECS, VerifiedIdentity,
 };
 
 /// `?error=` code for every generic callback failure — a bad/missing pending
@@ -55,6 +56,9 @@ const ERROR_SSO_FAILED: &str = "sso_failed";
 /// "No membership means no session").
 const ERROR_NO_MEMBERSHIP: &str = "no_membership";
 
+/// A logout token is a short JWT; anything bigger is not one.
+const BACKCHANNEL_LOGOUT_BODY_LIMIT: usize = 64 * 1024;
+
 /// Routes mounted at the router root, beside `/ui/session`.
 pub fn router() -> Router<RouterAppState> {
     Router::new()
@@ -64,6 +68,11 @@ pub fn router() -> Router<RouterAppState> {
         .route(
             "/ui/session/oidc/{provider}/callback",
             get(provider_callback),
+        )
+        .route(
+            "/ui/session/oidc/{provider}/backchannel-logout",
+            post(provider_backchannel_logout)
+                .layer(DefaultBodyLimit::max(BACKCHANNEL_LOGOUT_BODY_LIMIT)),
         )
 }
 
@@ -602,8 +611,11 @@ async fn callback_for(
             &user.id,
             &token_hash,
             expires_at,
-            Some(SessionAuthMethod::Oidc),
-            Some(&runtime.issuer_url),
+            SessionOrigin::Oidc {
+                issuer: Some(&runtime.issuer_url),
+                sid: identity.sid.as_deref(),
+                subject: Some(&identity.subject),
+            },
         )
         .await
     {
@@ -805,6 +817,98 @@ fn pending_cookie_from_headers(headers: &HeaderMap) -> Option<String> {
 
 fn error_response(status: StatusCode, message: &str) -> Response {
     (status, axum::Json(json!({ "error": message }))).into_response()
+}
+
+/// Form body of `POST /ui/session/oidc/{provider}/backchannel-logout`.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct BackchannelLogoutForm {
+    /// The signed logout token (a JWT) the provider issued.
+    logout_token: String,
+}
+
+/// POST /ui/session/oidc/{provider}/backchannel-logout
+///
+/// OpenID Connect Back-Channel Logout 1.0: the provider posts a signed
+/// logout token and the sessions it names are revoked. Unauthenticated; the
+/// token is the credential, verified against this provider's keys, issuer and
+/// client ID before anything is revoked. A valid token naming no session is
+/// a `200` no-op.
+#[utoipa::path(
+    post,
+    path = "/ui/session/oidc/{provider}/backchannel-logout",
+    operation_id = "session_oidc_backchannel_logout",
+    tag = "tenants",
+    security(()),
+    params(
+        ("provider" = String, Path, description = "Id of the configured OIDC provider"),
+    ),
+    request_body(
+        content = BackchannelLogoutForm,
+        content_type = "application/x-www-form-urlencoded",
+        description = "Form carrying the `logout_token`",
+    ),
+    responses(
+        (status = 200, description = "The sessions the token names (possibly none) are revoked"),
+        (status = 400, description = "The body or token is invalid; the same `{\"error\":\"invalid_request\",\"error_description\":\"invalid logout token\"}` answer for every failed check, including a replayed token"),
+        (status = 404, description = "OIDC is not configured, or no provider has this id"),
+        (status = 500, description = "Revoking the sessions failed; the provider may retry the same token"),
+        (status = 503, description = "The provider is not discovered yet or its keys cannot be fetched, so the token cannot be verified; the provider may retry"),
+    )
+)]
+pub async fn provider_backchannel_logout(
+    State(state): State<RouterAppState>,
+    Path(provider_id): Path<String>,
+    request: Request,
+) -> Response {
+    let mut response = match resolve_runtime(&state, &provider_id) {
+        Ok(runtime) => backchannel_logout_for(&state, &runtime, request).await,
+        Err(response) => response,
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn backchannel_logout_for(
+    state: &RouterAppState,
+    runtime: &OidcRuntime,
+    request: Request,
+) -> Response {
+    let invalid =
+        || OAuthError::bad_request("invalid_request", "invalid logout token").into_response();
+    let Ok(Form(form)) = Form::<BackchannelLogoutForm>::from_request(request, state).await else {
+        tracing::warn!(provider = %runtime.id, "OIDC back-channel logout refused: missing or malformed form body");
+        return invalid();
+    };
+
+    match runtime
+        .process_logout_token(&form.logout_token, state.catalog())
+        .await
+    {
+        Ok(revoked) => {
+            tracing::info!(provider = %runtime.id, revoked, "OIDC back-channel logout processed");
+            StatusCode::OK.into_response()
+        }
+        Err(error @ (LogoutOutcome::Invalid(_) | LogoutOutcome::Replay)) => {
+            tracing::warn!(provider = %runtime.id, error = %error, "OIDC back-channel logout refused");
+            invalid()
+        }
+        Err(error @ LogoutOutcome::KeysUnavailable(_)) => {
+            tracing::error!(provider = %runtime.id, error = %error, "OIDC back-channel logout cannot be verified");
+            error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "OIDC provider is currently unavailable",
+            )
+        }
+        Err(error @ LogoutOutcome::Storage(_)) => {
+            tracing::error!(provider = %runtime.id, error = %error, "OIDC back-channel logout failed to revoke sessions");
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Unable to process the logout",
+            )
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1617,6 +1721,84 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
             linked.password_hash.as_deref(),
             Some(password_hash.as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn callback_records_the_provider_sid_and_subject_on_the_session() {
+        for sid in [Some("provider-session-1"), None] {
+            let server = MockServer::start().await;
+            mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+            let state = test_state(Some(oidc_config(
+                server.uri(),
+                Some(REDIRECT_URL.to_string()),
+            )))
+            .await;
+            wait_for_ready(&state).await;
+            let catalog = state.catalog().clone();
+            let user = catalog
+                .create_user("alice@example.com", Some("Alice"), None, false)
+                .await
+                .unwrap();
+            catalog
+                .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
+                .await
+                .unwrap();
+
+            let app = create_router(state);
+            let login = drive_start(&app, None).await;
+            let id_token = match sid {
+                Some(sid) => sign_id_token_with_group_claim(
+                    KEY_1_PEM,
+                    "kid1",
+                    &server.uri(),
+                    "test-client",
+                    "idp-subject-1",
+                    &login.nonce,
+                    "alice@example.com",
+                    "sid",
+                    json!(sid),
+                ),
+                None => sign_id_token(
+                    KEY_1_PEM,
+                    "kid1",
+                    &server.uri(),
+                    "test-client",
+                    "idp-subject-1",
+                    &login.nonce,
+                    Some("alice@example.com"),
+                    Some(true),
+                    Some("Alice"),
+                    chrono::Duration::minutes(5),
+                ),
+            };
+            mount_token_response(&server, &id_token).await;
+
+            let response = drive_callback(
+                &app,
+                Some("test-code"),
+                Some(&login.state),
+                Some(&login.pending_cookie),
+            )
+            .await;
+            assert_session_issued(&response);
+
+            let set_cookie = response
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .map(|v| v.to_str().unwrap().to_string())
+                .find(|v| v.starts_with("signaldb_session="))
+                .expect("session cookie set");
+            let token = cookie_pair(&set_cookie).trim_start_matches(&format!("{SESSION_COOKIE}="));
+            let session = catalog
+                .get_valid_session(&hash_session_token(token))
+                .await
+                .unwrap()
+                .expect("callback session is valid");
+            assert_eq!(session.oidc_sid.as_deref(), sid);
+            assert_eq!(session.oidc_subject.as_deref(), Some("idp-subject-1"));
+            assert_eq!(session.oidc_issuer.as_deref(), Some(server.uri().as_str()));
+        }
     }
 
     #[tokio::test]
@@ -3795,8 +3977,15 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
                 &user.id,
                 &token_hash,
                 Utc::now() + chrono::Duration::hours(1),
-                auth_method,
-                oidc_issuer,
+                match (auth_method, oidc_issuer) {
+                    (Some(SessionAuthMethod::Oidc), issuer) => SessionOrigin::Oidc {
+                        issuer,
+                        sid: None,
+                        subject: None,
+                    },
+                    (Some(SessionAuthMethod::Password), _) => SessionOrigin::Password,
+                    (None, _) => SessionOrigin::Unspecified,
+                },
             )
             .await
             .unwrap();
@@ -4248,6 +4437,603 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+    }
+
+    /// OIDC Back-Channel Logout.
+    mod backchannel_logout {
+        use super::*;
+        use base64::Engine;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        const EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
+        const OTHER_ISSUER: &str = "https://other.example.com";
+        const GENERIC_BODY: &str =
+            r#"{"error":"invalid_request","error_description":"invalid logout token"}"#;
+
+        fn unique_jti() -> String {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            format!("jti-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+        }
+
+        fn now() -> i64 {
+            Utc::now().timestamp()
+        }
+
+        fn claims(issuer: &str, audience: &str) -> serde_json::Value {
+            json!({
+                "iss": issuer,
+                "aud": audience,
+                "iat": now(),
+                "jti": unique_jti(),
+                "events": { EVENT: {} },
+                "sid": "sid-1",
+            })
+        }
+
+        fn sign_rs256(
+            pem: &str,
+            kid: &str,
+            typ: Option<&str>,
+            claims: &serde_json::Value,
+        ) -> String {
+            let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+            header.kid = Some(kid.to_string());
+            header.typ = typ.map(str::to_string);
+            let key = jsonwebtoken::EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
+            jsonwebtoken::encode(&header, claims, &key).unwrap()
+        }
+
+        fn sign(claims: &serde_json::Value) -> String {
+            sign_rs256(KEY_1_PEM, "kid1", Some("logout+jwt"), claims)
+        }
+
+        fn sign_hs256(secret: &str, claims: &serde_json::Value) -> String {
+            let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
+            let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes());
+            jsonwebtoken::encode(&header, claims, &key).unwrap()
+        }
+
+        /// A correctly signed RS256 token whose header is `header_json`
+        /// verbatim, for headers `jsonwebtoken` cannot express.
+        fn sign_with_raw_header(header_json: &str, claims: &serde_json::Value) -> String {
+            let signing_input = format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(header_json),
+                URL_SAFE_NO_PAD.encode(claims.to_string())
+            );
+            let key = jsonwebtoken::EncodingKey::from_rsa_pem(KEY_1_PEM.as_bytes()).unwrap();
+            let signature = jsonwebtoken::crypto::sign(
+                signing_input.as_bytes(),
+                &key,
+                jsonwebtoken::Algorithm::RS256,
+            )
+            .unwrap();
+            format!("{signing_input}.{signature}")
+        }
+
+        fn unsigned_alg_none(claims: &serde_json::Value) -> String {
+            let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"none","typ":"logout+jwt"}"#);
+            let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+            format!("{header}.{payload}.")
+        }
+
+        const FORM: &str = "application/x-www-form-urlencoded";
+
+        fn form_body(token: &str) -> String {
+            format!("logout_token={token}")
+        }
+
+        async fn post(
+            app: &axum::Router,
+            provider: &str,
+            content_type: &str,
+            body: String,
+        ) -> axum::response::Response {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/ui/session/oidc/{provider}/backchannel-logout"))
+                        .header(header::CONTENT_TYPE, content_type)
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.headers().get(header::CACHE_CONTROL).unwrap(),
+                "no-store",
+                "every back-channel logout response must not be cached"
+            );
+            response
+        }
+
+        /// The one `400` every failed check shares, revealing nothing more.
+        async fn assert_refused(response: axum::response::Response, case: &str) {
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}");
+            assert_eq!(
+                response.headers().get(header::CONTENT_TYPE).unwrap(),
+                "application/json",
+                "{case}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(body, GENERIC_BODY, "{case}");
+        }
+
+        /// Four SSO sessions of one local user: two of `alice` and one of
+        /// `bob` at the provider, plus one of `alice` at another issuer.
+        const SESSIONS: [(&str, Option<&str>, &str, &str); 4] = [
+            ("s-alice-1", Some("sid-1"), "alice", "provider"),
+            ("s-alice-2", Some("sid-2"), "alice", "provider"),
+            ("s-bob", Some("sid-3"), "bob", "provider"),
+            ("s-alice-other-idp", Some("sid-1"), "alice", OTHER_ISSUER),
+        ];
+
+        async fn seed_sessions(catalog: &Catalog, issuer: &str) {
+            let user = catalog
+                .create_user("alice@example.com", Some("Alice"), None, false)
+                .await
+                .unwrap();
+            for (hash, sid, subject, session_issuer) in SESSIONS {
+                let session_issuer = if session_issuer == "provider" {
+                    issuer
+                } else {
+                    session_issuer
+                };
+                catalog
+                    .create_user_session(
+                        &user.id,
+                        hash,
+                        Utc::now() + chrono::Duration::hours(1),
+                        SessionOrigin::Oidc {
+                            issuer: Some(session_issuer),
+                            sid,
+                            subject: Some(subject),
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+
+        /// The seeded sessions that are still valid, in seed order.
+        async fn valid_sessions(catalog: &Catalog) -> Vec<&'static str> {
+            let mut valid = Vec::new();
+            for (hash, ..) in SESSIONS {
+                if catalog.get_valid_session(hash).await.unwrap().is_some() {
+                    valid.push(hash);
+                }
+            }
+            valid
+        }
+
+        fn all_sessions() -> Vec<&'static str> {
+            SESSIONS.iter().map(|(hash, ..)| *hash).collect()
+        }
+
+        struct Fixture {
+            server: MockServer,
+            app: axum::Router,
+            catalog: Catalog,
+        }
+
+        async fn fixture() -> Fixture {
+            fixture_with_keys(vec![jwk_json(KEY_1_PEM, "kid1")]).await
+        }
+
+        async fn fixture_with_keys(keys: Vec<serde_json::Value>) -> Fixture {
+            let server = MockServer::start().await;
+            mount_discovery_and_jwks(&server, keys).await;
+            let state = test_state(Some(oidc_config(server.uri(), None))).await;
+            wait_for_ready(&state).await;
+            let catalog = state.catalog().clone();
+            seed_sessions(&catalog, &server.uri()).await;
+            Fixture {
+                server,
+                app: create_router(state),
+                catalog,
+            }
+        }
+
+        #[tokio::test]
+        async fn sid_only_token_revokes_only_that_session() {
+            let f = fixture().await;
+            let token = sign(&claims(&f.server.uri(), "test-client"));
+
+            let response = post(&f.app, "default", FORM, form_body(&token)).await;
+
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                valid_sessions(&f.catalog).await,
+                ["s-alice-2", "s-bob", "s-alice-other-idp"]
+            );
+        }
+
+        #[tokio::test]
+        async fn sub_only_token_revokes_every_session_of_the_subject_at_that_issuer() {
+            let f = fixture().await;
+            let mut c = claims(&f.server.uri(), "test-client");
+            c.as_object_mut().unwrap().remove("sid");
+            c["sub"] = json!("alice");
+
+            let response = post(&f.app, "default", FORM, form_body(&sign(&c))).await;
+
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                valid_sessions(&f.catalog).await,
+                ["s-bob", "s-alice-other-idp"]
+            );
+        }
+
+        #[tokio::test]
+        async fn unknown_sid_answers_200_and_changes_nothing() {
+            let f = fixture().await;
+            let mut c = claims(&f.server.uri(), "test-client");
+            c["sid"] = json!("no-such-session");
+
+            let response = post(&f.app, "default", FORM, form_body(&sign(&c))).await;
+
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(valid_sessions(&f.catalog).await, all_sessions());
+        }
+
+        type Mutation = fn(&mut serde_json::Value);
+
+        #[tokio::test]
+        async fn accepted_token_variations_answer_200() {
+            let f = fixture().await;
+            let variations: Vec<(&str, Mutation, Option<&str>)> = vec![
+                ("typ absent", |_| {}, None),
+                ("typ JWT", |_| {}, Some("JWT")),
+                ("typ uppercase", |_| {}, Some("LOGOUT+JWT")),
+                (
+                    "aud array",
+                    |c| c["aud"] = json!(["other", "test-client"]),
+                    Some("logout+jwt"),
+                ),
+                (
+                    "exp in the future",
+                    |c| c["exp"] = json!(now() + 300),
+                    Some("logout+jwt"),
+                ),
+                (
+                    "iat slightly in the future",
+                    |c| c["iat"] = json!(now() + 10),
+                    Some("logout+jwt"),
+                ),
+            ];
+            for (name, mutate, typ) in variations {
+                let mut c = claims(&f.server.uri(), "test-client");
+                c["sid"] = json!("no-such-session");
+                mutate(&mut c);
+                let token = sign_rs256(KEY_1_PEM, "kid1", typ, &c);
+
+                let response = post(&f.app, "default", FORM, form_body(&token)).await;
+
+                assert_eq!(response.status(), StatusCode::OK, "{name}");
+            }
+            assert_eq!(valid_sessions(&f.catalog).await, all_sessions());
+        }
+
+        #[tokio::test]
+        async fn invalid_claims_answer_400_and_revoke_nothing() {
+            let f = fixture().await;
+            let cases: Vec<(&str, Mutation)> = vec![
+                ("wrong iss", |c| {
+                    c["iss"] = json!("https://evil.example.com")
+                }),
+                ("wrong aud", |c| c["aud"] = json!("other-client")),
+                ("aud array without client", |c| c["aud"] = json!(["a", "b"])),
+                ("stale iat", |c| c["iat"] = json!(now() - 700)),
+                ("future iat", |c| c["iat"] = json!(now() + 120)),
+                ("missing iat", |c| {
+                    c.as_object_mut().unwrap().remove("iat");
+                }),
+                ("expired exp", |c| c["exp"] = json!(now() - 120)),
+                ("missing jti", |c| {
+                    c.as_object_mut().unwrap().remove("jti");
+                }),
+                ("missing events", |c| {
+                    c.as_object_mut().unwrap().remove("events");
+                }),
+                ("wrong event", |c| {
+                    c["events"] = json!({ "http://schemas.openid.net/event/other": {} })
+                }),
+                ("events not an object", |c| c["events"] = json!([EVENT])),
+                ("nonce present", |c| c["nonce"] = json!("n-1")),
+                ("neither sid nor sub", |c| {
+                    c.as_object_mut().unwrap().remove("sid");
+                }),
+                ("non-string sid", |c| c["sid"] = json!(7)),
+            ];
+            for (name, mutate) in cases {
+                let mut c = claims(&f.server.uri(), "test-client");
+                mutate(&mut c);
+
+                let response = post(&f.app, "default", FORM, form_body(&sign(&c))).await;
+
+                assert_refused(response, name).await;
+                assert_eq!(valid_sessions(&f.catalog).await, all_sessions(), "{name}");
+            }
+        }
+
+        #[tokio::test]
+        async fn invalid_tokens_answer_400_and_revoke_nothing() {
+            let f = fixture().await;
+            let c = claims(&f.server.uri(), "test-client");
+            let tokens: Vec<(&str, String)> = vec![
+                (
+                    "bad signature",
+                    sign_rs256(KEY_2_PEM, "kid1", Some("logout+jwt"), &c),
+                ),
+                (
+                    "HS256 with the client secret",
+                    sign_hs256("test-client-secret", &c),
+                ),
+                ("alg none", unsigned_alg_none(&c)),
+                (
+                    "wrong typ",
+                    sign_rs256(KEY_1_PEM, "kid1", Some("at+jwt"), &c),
+                ),
+                (
+                    "crit header",
+                    sign_with_raw_header(
+                        r#"{"alg":"RS256","kid":"kid1","typ":"logout+jwt","crit":["exp"]}"#,
+                        &c,
+                    ),
+                ),
+                ("not a JWT", "not-a-jwt".to_string()),
+                ("two segments", "aaaa.bbbb".to_string()),
+                ("undecodable segments", "!!.!!.!!".to_string()),
+                ("empty", String::new()),
+            ];
+            for (name, token) in tokens {
+                let response = post(&f.app, "default", FORM, form_body(&token)).await;
+
+                assert_refused(response, name).await;
+                assert_eq!(valid_sessions(&f.catalog).await, all_sessions(), "{name}");
+            }
+        }
+
+        #[tokio::test]
+        async fn missing_or_malformed_bodies_answer_400_json() {
+            let f = fixture().await;
+            let bodies = [
+                ("application/x-www-form-urlencoded", String::new()),
+                ("application/x-www-form-urlencoded", "other=1".to_string()),
+                ("application/json", r#"{"logout_token":"x"}"#.to_string()),
+                ("text/plain", "logout_token=x".to_string()),
+            ];
+            for (content_type, body) in bodies {
+                let response = post(&f.app, "default", content_type, body.clone()).await;
+
+                assert_refused(response, &body).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn replayed_jti_answers_400_and_revokes_nothing_more() {
+            let f = fixture().await;
+            let mut c = claims(&f.server.uri(), "test-client");
+            c.as_object_mut().unwrap().remove("sid");
+            c["sub"] = json!("alice");
+            let token = sign(&c);
+            assert_eq!(
+                post(&f.app, "default", FORM, form_body(&token))
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+            let user = f
+                .catalog
+                .get_user_by_email("alice@example.com")
+                .await
+                .unwrap()
+                .unwrap();
+            f.catalog
+                .create_user_session(
+                    &user.id,
+                    "s-alice-new",
+                    Utc::now() + chrono::Duration::hours(1),
+                    SessionOrigin::Oidc {
+                        issuer: Some(&f.server.uri()),
+                        sid: None,
+                        subject: Some("alice"),
+                    },
+                )
+                .await
+                .unwrap();
+
+            let response = post(&f.app, "default", FORM, form_body(&token)).await;
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert!(
+                f.catalog
+                    .get_valid_session("s-alice-new")
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+
+        #[tokio::test]
+        async fn an_unknown_signing_key_refetches_the_jwks_once() {
+            let f = fixture().await;
+            Mock::given(method("GET"))
+                .and(path("/jwks"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "keys": [jwk_json(KEY_1_PEM, "kid1"), jwk_json(KEY_2_PEM, "kid2")]
+                })))
+                .expect(1)
+                .mount(&f.server)
+                .await;
+            let token = sign_rs256(
+                KEY_2_PEM,
+                "kid2",
+                Some("logout+jwt"),
+                &claims(&f.server.uri(), "test-client"),
+            );
+
+            let response = post(&f.app, "default", FORM, form_body(&token)).await;
+
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                valid_sessions(&f.catalog).await,
+                ["s-alice-2", "s-bob", "s-alice-other-idp"]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_key_not_meant_for_signatures_does_not_verify_tokens() {
+            let mut enc_jwk = jwk_json(KEY_1_PEM, "kid-enc");
+            enc_jwk["use"] = json!("enc");
+            let keys = vec![jwk_json(KEY_1_PEM, "kid1"), enc_jwk];
+            let f = fixture_with_keys(keys.clone()).await;
+            Mock::given(method("GET"))
+                .and(path("/jwks"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "keys": keys })))
+                .mount(&f.server)
+                .await;
+            let token = sign_rs256(
+                KEY_1_PEM,
+                "kid-enc",
+                Some("logout+jwt"),
+                &claims(&f.server.uri(), "test-client"),
+            );
+
+            let response = post(&f.app, "default", FORM, form_body(&token)).await;
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(valid_sessions(&f.catalog).await, all_sessions());
+        }
+
+        #[tokio::test]
+        async fn repeated_unknown_keys_refetch_the_jwks_only_once_within_the_cooldown() {
+            let f = fixture().await;
+            Mock::given(method("GET"))
+                .and(path("/jwks"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({ "keys": [jwk_json(KEY_1_PEM, "kid1")] })),
+                )
+                .expect(1)
+                .mount(&f.server)
+                .await;
+
+            for _ in 0..3 {
+                let token = sign_rs256(
+                    KEY_2_PEM,
+                    "unknown",
+                    Some("logout+jwt"),
+                    &claims(&f.server.uri(), "test-client"),
+                );
+                let response = post(&f.app, "default", FORM, form_body(&token)).await;
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            }
+        }
+
+        #[tokio::test]
+        async fn an_unreachable_jwks_answers_503() {
+            let f = fixture().await;
+            Mock::given(method("GET"))
+                .and(path("/jwks"))
+                .respond_with(ResponseTemplate::new(500))
+                .mount(&f.server)
+                .await;
+            let token = sign_rs256(
+                KEY_2_PEM,
+                "unknown",
+                Some("logout+jwt"),
+                &claims(&f.server.uri(), "test-client"),
+            );
+
+            let response = post(&f.app, "default", FORM, form_body(&token)).await;
+
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(valid_sessions(&f.catalog).await, all_sessions());
+        }
+
+        #[tokio::test]
+        async fn an_oversized_body_is_refused_with_400() {
+            let f = fixture().await;
+            let body = format!("logout_token={}", "a".repeat(100 * 1024));
+
+            let response = post(&f.app, "default", "application/x-www-form-urlencoded", body).await;
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+
+        #[tokio::test]
+        async fn a_token_for_one_provider_is_refused_on_another_providers_path() {
+            let corp = MockServer::start().await;
+            let partner = MockServer::start().await;
+            mount_discovery_and_jwks(&corp, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+            mount_discovery_and_jwks(&partner, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+            let state = two_provider_state(
+                &corp,
+                &partner,
+                "corp-secret",
+                "partner-secret",
+                PublicEndpointsConfig::default(),
+            )
+            .await;
+            let catalog = state.catalog().clone();
+            seed_sessions(&catalog, &corp.uri()).await;
+            let app = create_router(state);
+            let token = sign(&claims(&corp.uri(), "corp-client"));
+
+            let refused = post(&app, "partner", FORM, form_body(&token)).await;
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(valid_sessions(&catalog).await, all_sessions());
+
+            let accepted = post(&app, "corp", FORM, form_body(&token)).await;
+            assert_eq!(accepted.status(), StatusCode::OK);
+            assert_eq!(
+                valid_sessions(&catalog).await,
+                ["s-alice-2", "s-bob", "s-alice-other-idp"]
+            );
+        }
+
+        #[tokio::test]
+        async fn unknown_provider_and_absent_oidc_answer_404() {
+            let f = fixture().await;
+            let token = sign(&claims(&f.server.uri(), "test-client"));
+            let response = post(&f.app, "nope", FORM, form_body(&token)).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+            let app = create_router(test_state(None).await);
+            let response = post(&app, "default", FORM, form_body(&token)).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+
+        #[tokio::test]
+        async fn an_undiscovered_provider_answers_503() {
+            let server = MockServer::start().await;
+            let state = test_state(Some(oidc_config(server.uri(), None))).await;
+            let app = create_router(state);
+
+            let response = post(&app, "default", FORM, form_body("a.b.c")).await;
+
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+
+        #[tokio::test]
+        async fn a_failing_catalog_update_answers_500() {
+            let f = fixture().await;
+            let token = sign(&claims(&f.server.uri(), "test-client"));
+            let Catalog::Sqlite(pool) = &f.catalog else {
+                panic!("expected a SQLite catalog");
+            };
+            pool.close().await;
+
+            let response = post(&f.app, "default", FORM, form_body(&token)).await;
+
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         }
     }
 }

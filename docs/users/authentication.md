@@ -173,6 +173,11 @@ SignalDB hasn't reached it since starting, only your SignalDB session ends and
 you stay signed in at the provider. If the provider is down when your browser
 is sent there, its logout page fails to load and you also stay signed in there. Password sessions sign out of SignalDB only.
 
+**Signing out at the provider.** If your operator registered SignalDB for
+back-channel logout, signing out at the identity provider (or being disabled
+there) also ends your SignalDB SSO session. Your next request then needs a new
+login.
+
 **Break-glass access still works.** Turning off password login never disables
 the machine and bootstrap credentials. API keys, the `admin_api_key`, and the
 operator's [CLI/config bootstrap path](#getting-an-api-key) for minting an

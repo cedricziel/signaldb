@@ -270,6 +270,16 @@ export type AvailableSchemasResponse = {
     schemas: Array<TableInfo>;
 };
 
+/**
+ * Form body of `POST /ui/session/oidc/{provider}/backchannel-logout`.
+ */
+export type BackchannelLogoutForm = {
+    /**
+     * The signed logout token (a JWT) the provider issued.
+     */
+    logout_token: string;
+};
+
 export type CanonicalType = 'string' | 'int64' | 'float64' | 'bool';
 
 /**
@@ -8715,6 +8725,47 @@ export type SessionOidcStartErrors = {
      * OIDC provider is currently unavailable
      */
     503: unknown;
+};
+
+export type SessionOidcBackchannelLogoutData = {
+    /**
+     * Form carrying the `logout_token`
+     */
+    body: BackchannelLogoutForm;
+    path: {
+        /**
+         * Id of the configured OIDC provider
+         */
+        provider: string;
+    };
+    query?: never;
+    url: '/ui/session/oidc/{provider}/backchannel-logout';
+};
+
+export type SessionOidcBackchannelLogoutErrors = {
+    /**
+     * The body or token is invalid; the same `{"error":"invalid_request","error_description":"invalid logout token"}` answer for every failed check, including a replayed token
+     */
+    400: unknown;
+    /**
+     * OIDC is not configured, or no provider has this id
+     */
+    404: unknown;
+    /**
+     * Revoking the sessions failed; the provider may retry the same token
+     */
+    500: unknown;
+    /**
+     * The provider is not discovered yet or its keys cannot be fetched, so the token cannot be verified; the provider may retry
+     */
+    503: unknown;
+};
+
+export type SessionOidcBackchannelLogoutResponses = {
+    /**
+     * The sessions the token names (possibly none) are revoked
+     */
+    200: unknown;
 };
 
 export type SessionOidcProviderCallbackData = {

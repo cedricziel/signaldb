@@ -51,7 +51,7 @@ impl OAuthError {
         }
     }
 
-    fn bad_request(error: &'static str, description: impl Into<String>) -> Self {
+    pub(crate) fn bad_request(error: &'static str, description: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, error, description)
     }
 
@@ -1530,8 +1530,7 @@ mod tests {
                 &user.id,
                 &hash_session_token(&cookie),
                 chrono::Utc::now() + chrono::Duration::hours(1),
-                None,
-                None,
+                common::catalog::SessionOrigin::Unspecified,
             )
             .await
             .unwrap();
@@ -1667,8 +1666,7 @@ mod tests {
                 &user.id,
                 &hash_session_token(&cookie),
                 chrono::Utc::now() + chrono::Duration::hours(1),
-                None,
-                None,
+                common::catalog::SessionOrigin::Unspecified,
             )
             .await
             .unwrap();

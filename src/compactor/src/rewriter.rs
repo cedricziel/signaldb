@@ -29,8 +29,7 @@ struct PromotionOutcome {
     backfill: Vec<(String, String)>,
     /// `(level, key, column, canonical type)` typed promoted-attribute
     /// columns to recompute during this rewrite, per
-    /// [`common::iceberg::evolution::promoted_attrs_of`]. Always empty
-    /// until something actually promotes a typed column.
+    /// [`common::iceberg::evolution::promoted_attrs_of`].
     promoted_attr_backfill: Vec<(AttributeLevel, String, String, CanonicalType)>,
     /// Whether the table's schema was evolved (columns added or dropped)
     /// and must be reloaded before writing.
@@ -316,6 +315,12 @@ impl ParquetRewriter {
             promotion.dropped_columns,
             backfill,
             promoted_attr_backfill,
+            write_table
+                .current_schema()?
+                .fields()
+                .iter()
+                .map(|f| f.name.clone())
+                .collect(),
             target_file_size_bytes,
         );
 
@@ -397,6 +402,7 @@ impl ParquetRewriter {
         dropped_columns: Vec<String>,
         backfill: Vec<(String, String)>,
         promoted_attr_backfill: Vec<(AttributeLevel, String, String, CanonicalType)>,
+        target: Vec<String>,
         target_file_size_bytes: u64,
     ) -> impl futures::Stream<
         Item = std::result::Result<RecordBatch, datafusion::arrow::error::ArrowError>,
@@ -439,11 +445,8 @@ impl ParquetRewriter {
                     }
                 };
 
-                let batch = match crate::attr_promotion::backfill_promoted_attr_columns(
-                    vec![batch],
-                    &promoted_attr_backfill,
-                ) {
-                    Ok(mut batches) => batches.remove(0),
+                let batch = match common::attrs::promotion::materialize(batch, &promoted_attr_backfill, &target) {
+                    Ok(batch) => batch,
                     Err(e) => {
                         yield Err(datafusion::arrow::error::ArrowError::ExternalError(e.into()));
                         return;
@@ -726,7 +729,13 @@ impl ParquetRewriter {
                 }
             }
         }
-        if !typed_decision.promote.is_empty() {
+        let needs_flags = common::iceberg::evolution::promoted_attrs_of(&current_schema)
+            .iter()
+            .any(|(_, _, column, _)| {
+                let flag = common::attrs::promotion::completeness_column(column);
+                !current_schema.fields().iter().any(|f| f.name == flag)
+            });
+        if needs_flags || !typed_decision.promote.is_empty() {
             let attrs: Vec<(AttributeLevel, String, CanonicalType)> = typed_decision
                 .promote
                 .iter()
@@ -831,9 +840,7 @@ impl ParquetRewriter {
         // current schema, unless the type authority's current canonical
         // type for its `(level, key)` no longer matches the column's own
         // stored type (a repin) — such a column is left null rather than
-        // backfilled from a home it no longer agrees with. Nothing creates
-        // a promoted attribute column yet, so `promoted_attrs_of` is empty
-        // and this is a no-op in practice until that lands.
+        // backfilled from a home it no longer agrees with.
         for (level, key, column, stored_canonical) in
             common::iceberg::evolution::promoted_attrs_of(&current_schema)
         {
@@ -1299,7 +1306,7 @@ mod tests {
             schema,
             futures::stream::iter(batches.into_iter().map(Ok)),
         ));
-        ParquetRewriter::rewrite_stream(inner, vec![], vec![], vec![], target_size_bytes)
+        ParquetRewriter::rewrite_stream(inner, vec![], vec![], vec![], vec![], target_size_bytes)
     }
 
     #[tokio::test]

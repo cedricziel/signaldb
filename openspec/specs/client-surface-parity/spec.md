@@ -86,7 +86,8 @@ human: the OAuth 2.1 consent endpoints (session-cookie authenticated) and the
 human self-serve tenant creation performed by an instance administrator
 (API-key clients create tenants through the admin API instead). Every other
 operation — including the whole tenant management API, which an API key with
-`tenant:manage` may call — SHALL have both a CLI command and an MCP tool.
+`tenant:manage` may call — SHALL have a CLI command and an MCP tool
+unless the missing surface has a tracked temporary deferral.
 Query languages keep their specific rules: every language SHALL be reachable
 through a CLI `query` flag; every language served over the router's **HTTP**
 surface (TraceQL, LogQL, PromQL, Query IR) SHALL additionally be reachable
@@ -94,8 +95,8 @@ through an MCP tool; **SQL** is served over Arrow Flight (gRPC) and, because
 the MCP server is an HTTP forwarder that holds no Flight client, SQL is
 intentionally CLI-only, asserted explicitly. The check SHALL fail and name the
 surface and operation whenever a non-excluded SDK operation lacks a CLI command
-or an MCP tool, and SHALL fail when the exclusion list names an operation that
-no longer exists.
+or an MCP tool without a valid deferral. It SHALL fail when the exclusion
+list names an operation that no longer exists.
 
 #### Scenario: An HTTP query language is missing from the CLI or MCP
 
@@ -112,8 +113,7 @@ no longer exists.
 #### Scenario: A management operation lacks a surface
 
 - **WHEN** the SDK gains an operation (for example a new tenant-management call)
-  and either the CLI or the MCP server does not expose it and it is not on the
-  exclusion list
+  and a surface is missing without an exclusion or a valid deferral
 - **THEN** the parity check fails and names the operation and the missing
   surface
 
@@ -121,8 +121,7 @@ no longer exists.
 
 - **WHEN** the parity check evaluates the tenant management operations
   (datasets, API keys, memberships, schema, tenant self view)
-- **THEN** each has a CLI command and an MCP tool; only the OAuth consent
-  endpoints and human self-serve tenant creation are excluded
+- **THEN** each requires both surfaces unless temporarily deferred
 
 #### Scenario: Stale exclusion is rejected
 
@@ -136,3 +135,25 @@ no longer exists.
   MCP tool, and SQL remains CLI-only
 - **THEN** the parity check passes
 
+### Requirement: Temporary surface deferrals expire with their issues
+
+CI SHALL list each deferred operation, surface and SignalDB issue number.
+Each deferral SHALL name a unique pair of manifest operation and surface
+(CLI, MCP or UI) and reference an open issue. Deferring a surface SHALL
+preserve checks for the other surfaces and the query language rules.
+
+#### Scenario: An issue closes before the manifest catches up
+
+- **WHEN** a referenced issue closes
+- **THEN** CI fails and names the operation, surface and issue number
+
+#### Scenario: A deferral lacks a verifiable issue
+
+- **WHEN** the issue number is missing, resolves to a pull request or cannot
+  be verified
+- **THEN** CI fails
+
+#### Scenario: A command ships while its tracking issue is open
+
+- **WHEN** a deferred CLI command or MCP tool is present
+- **THEN** the parity check fails and identifies the redundant deferral

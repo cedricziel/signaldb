@@ -13,6 +13,7 @@ pub(crate) mod metric_series;
 mod page_cut;
 mod planner;
 pub mod profile;
+pub(crate) mod scan;
 pub mod search_filter;
 pub(crate) mod structural_match;
 pub mod table_lookup;

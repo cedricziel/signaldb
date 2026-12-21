@@ -617,10 +617,17 @@ record → scope → resource order, and a promoted column is used only when it
 exists with the canonical type. The **result set and result types of a query
 do not depend on whether a field is currently promoted**; a test holds this
 for every scalar canonical type, filters, aggregations, and a key sent at two
-levels. Promotion is pure performance upside: `=`, `!=`, `<`, `<=`, `>`, `>=`
-filters on a promoted attribute let the engine skip row groups using the
-column's statistics, which works where the key is present in every row of a
-row group. `in` and `between` do not use this rewrite. An attribute's canonical
+levels.
+
+An equality filter on a single promoted level can skip row groups even
+when some rows lack the key. For example, `log.env = "prod"` can skip a
+fully backfilled group containing only `"staging"` and missing values.
+For older or partially backfilled data, the engine still checks the typed
+map wherever the copy may be incomplete. Numeric equality can also skip
+entire files using Iceberg bounds. Filters that combine levels keep the
+usual record → scope → resource precedence.
+
+An attribute's canonical
 type is picked, in order: a config pin, else a semantic-convention type hint
 (from the resource/scope `schema_url`'s semconv registry), else the type of
 the first value ever observed for it — and never changes once established.
@@ -824,6 +831,13 @@ may run past `size` to finish such a tie group. The `trace` envelope counts
 whole traces: `size` is a number of traces and a trace never spans two pages.
 Lead with the time column in a custom `order` for large walks: only a leading
 time key prunes files.
+
+**Log scan cost.** Even with `"fields": ["timestamp", "severity_text"]`,
+each page still reads and hashes `body` for the sort. Omitting it reduces
+the response size but can leave [scan costs](../contributing/benchmarking.md#log-page-scan-cost)
+high for wide logs. The hash lets the cursor advance through lines that
+share all earlier keys without treating them as one oversized tie group.
+Use a narrow time range to limit how much data each page revisits.
 
 **What can be paginated.** Only a single `rows` or `trace` document whose
 pipeline uses `where`, `extract`, `correlate`, `match` and `order`, plus at
