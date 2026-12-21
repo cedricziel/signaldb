@@ -31,6 +31,11 @@ export function UserMenu({
   expanded = true,
 }: Props) {
   const [open, setOpen] = useState(false);
+  // Held here, not in the popover, so closing and reopening the menu
+  // mid-request can't reset it: a second click would get a 204 for the
+  // already-revoked session and navigate to /login over the first click's
+  // provider logout.
+  const [signingOut, setSigningOut] = useState(false);
   const toggle = () => setOpen((prev) => !prev);
   const close = () => setOpen(false);
 
@@ -75,7 +80,13 @@ export function UserMenu({
         </button>
       )}
       {open && (
-        <UserMenuPopover who={who} role={role} onClose={close} />
+        <UserMenuPopover
+          who={who}
+          role={role}
+          onClose={close}
+          signingOut={signingOut}
+          setSigningOut={setSigningOut}
+        />
       )}
     </span>
   );
@@ -85,9 +96,17 @@ interface PopoverProps {
   who: WhoamiIdentityResponse;
   role: string | undefined;
   onClose: () => void;
+  signingOut: boolean;
+  setSigningOut: (signingOut: boolean) => void;
 }
 
-function UserMenuPopover({ who, role, onClose }: PopoverProps) {
+function UserMenuPopover({
+  who,
+  role,
+  onClose,
+  signingOut,
+  setSigningOut,
+}: PopoverProps) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const backdropRef = useRef<HTMLSpanElement>(null);
@@ -103,11 +122,16 @@ function UserMenuPopover({ who, role, onClose }: PopoverProps) {
 
   const handleSignOut = async () => {
     setSignOutError(null);
+    setSigningOut(true);
     try {
-      await deleteSession();
+      const endSessionUrl = await deleteSession();
       clearPersistedTenantContext();
       clearRecentQueries();
       client.clear();
+      if (endSessionUrl) {
+        window.location.assign(endSessionUrl);
+        return;
+      }
       navigate("/login");
       window.location.reload();
     } catch (err) {
@@ -115,6 +139,7 @@ function UserMenuPopover({ who, role, onClose }: PopoverProps) {
       // the menu open rather than reloading into a page that still thinks
       // it's signed in.
       setSignOutError(toErrorMessage(err));
+      setSigningOut(false);
     }
   };
 
@@ -176,6 +201,7 @@ function UserMenuPopover({ who, role, onClose }: PopoverProps) {
           </Link>
           <button
             className="user-menu-item user-menu-signout"
+            disabled={signingOut}
             onClick={() => void handleSignOut()}
           >
             <span>Sign out</span>

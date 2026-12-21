@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
 import type { WhoamiIdentityResponse } from "../../api/session";
+import { client as generatedClient } from "../../api/gen/client.gen";
 import { renderWithClient, stubFetchRoutes } from "../../test/render";
 import { UserMenu } from "./UserMenu";
 
@@ -168,6 +169,82 @@ describe("UserMenu", () => {
       await waitFor(() =>
         expect(localStorage.getItem("sdb.recentQueries")).toBeNull(),
       );
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
+
+  it("navigates to the provider's end-session URL after an SSO sign-out", async () => {
+    const url = "https://idp.example/logout?client_id=signaldb";
+    stubFetchRoutes([
+      {
+        match: "/ui/session",
+        method: "DELETE",
+        body: { end_session_url: url },
+      },
+    ]);
+    const originalLocation = window.location;
+    const assignSpy = vi.fn();
+    const reloadSpy = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...originalLocation, assign: assignSpy, reload: reloadSpy },
+    });
+    try {
+      renderUserMenu(ADMIN_PROPS);
+      await userEvent.click(
+        await screen.findByRole("button", { name: /jane doe/i }),
+      );
+      await userEvent.click(screen.getByText("Sign out"));
+      await waitFor(() => expect(assignSpy).toHaveBeenCalledWith(url));
+      expect(reloadSpy).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
+
+  it("ignores further Sign out clicks while the first is in flight, even after reopening the menu", async () => {
+    let deleteCalls = 0;
+    let resolveDelete = () => {};
+    const fn = vi.fn().mockImplementation(async () => {
+      deleteCalls += 1;
+      return new Promise<Response>((res) => {
+        resolveDelete = () => res(new Response(null, { status: 204 }));
+      });
+    });
+    vi.stubGlobal("fetch", fn);
+    generatedClient.setConfig({ baseUrl: "http://localhost", fetch: fn });
+    const originalLocation = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...originalLocation, reload: vi.fn() },
+    });
+    try {
+      renderUserMenu(ADMIN_PROPS);
+      await userEvent.click(
+        await screen.findByRole("button", { name: /jane doe/i }),
+      );
+      const signOut = screen.getByRole("button", { name: "Sign out" });
+      await userEvent.click(signOut);
+      expect(signOut).toBeDisabled();
+      await userEvent.click(signOut);
+      expect(deleteCalls).toBe(1);
+
+      // Closing and reopening the menu must not re-arm the button.
+      await userEvent.keyboard("{Escape}");
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /jane doe/i }));
+      const reopened = screen.getByRole("button", { name: "Sign out" });
+      expect(reopened).toBeDisabled();
+      await userEvent.click(reopened);
+      expect(deleteCalls).toBe(1);
+      resolveDelete();
     } finally {
       Object.defineProperty(window, "location", {
         configurable: true,

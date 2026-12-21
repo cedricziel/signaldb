@@ -106,6 +106,17 @@ describe("deleteSession", () => {
     expect(req.method).toBe("DELETE");
   });
 
+  it("resolves to undefined when logout stays local", async () => {
+    mockFetchOnce(null, 204);
+    await expect(deleteSession()).resolves.toBeUndefined();
+  });
+
+  it("resolves to the provider's end-session URL when there is one", async () => {
+    const url = "https://idp.example/logout?client_id=signaldb";
+    mockFetchOnce({ end_session_url: url });
+    await expect(deleteSession()).resolves.toBe(url);
+  });
+
   it("throws on failure", async () => {
     mockFetchOnce({}, 500);
     await expect(deleteSession()).rejects.toThrow(/Logout failed \(500\)/);

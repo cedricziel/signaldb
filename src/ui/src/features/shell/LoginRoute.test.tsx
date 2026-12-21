@@ -464,6 +464,48 @@ describe("LoginRoute", () => {
     await waitFor(() => expect(hrefSetter).toHaveBeenCalledWith("/login"));
   });
 
+  it("navigates to the provider's end-session URL after an SSO sign-out", async () => {
+    const url = "https://idp.example/logout?client_id=signaldb";
+    stubFetchRoutes([
+      {
+        match: SESSION,
+        method: "GET",
+        body: {
+          user: {
+            id: "1",
+            email: "alice@example.com",
+            display_name: "Alice",
+            is_instance_admin: false,
+          },
+          tenant: null,
+          dataset: null,
+          memberships: [],
+        },
+      },
+      { match: SESSION, method: "DELETE", body: { end_session_url: url } },
+    ]);
+    const assignSpy = vi.fn();
+    const hrefSetter = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        ...originalLocation,
+        assign: assignSpy,
+        set href(value: string) {
+          hrefSetter(value);
+        },
+      },
+    });
+
+    renderLoginRoute("/login");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Sign out" }),
+    );
+
+    await waitFor(() => expect(assignSpy).toHaveBeenCalledWith(url));
+    expect(hrefSetter).not.toHaveBeenCalled();
+  });
+
   it("disables sign-out and shows pending text while the request is in flight, and ignores a repeat click", async () => {
     const { resolveDelete, deleteCalls } = stubSessionWithDeferredSignOut();
     const hrefSetter = mockLocationHref();

@@ -16,8 +16,8 @@
 
 ## 4. UI
 
-- [ ] 4.1 Failing vitest coverage for `deleteSession` returning the URL and for `UserMenu`/`LoginRoute` navigating to it
-- [ ] 4.2 Return the optional URL from `deleteSession` and navigate with `window.location.assign`
+- [x] 4.1 Failing vitest coverage for `deleteSession` returning the URL and for `UserMenu`/`LoginRoute` navigating to it
+- [x] 4.2 Return the optional URL from `deleteSession` and navigate with `window.location.assign`
 
 ## 5. Docs
 

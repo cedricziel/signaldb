@@ -140,8 +140,12 @@ export function LoginRoute() {
                 setSignOutError(null);
                 setSigningOut(true);
                 void deleteSession()
-                  .then(() => {
-                    window.location.href = "/login";
+                  .then((endSessionUrl) => {
+                    if (endSessionUrl) {
+                      window.location.assign(endSessionUrl);
+                    } else {
+                      window.location.href = "/login";
+                    }
                   })
                   .catch((err: unknown) => {
                     setSigningOut(false);
