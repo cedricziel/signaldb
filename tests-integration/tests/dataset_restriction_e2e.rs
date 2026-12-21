@@ -330,8 +330,7 @@ async fn app_with_session(email: &str, role: MembershipRole) -> (axum::Router, C
             &user.id,
             &hash_session_token(&cookie),
             chrono::Utc::now() + chrono::Duration::hours(1),
-            None,
-            None,
+            common::catalog::SessionOrigin::Unspecified,
         )
         .await
         .unwrap();

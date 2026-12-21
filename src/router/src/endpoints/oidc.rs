@@ -32,7 +32,7 @@ use chrono::Utc;
 use common::auth::{
     SESSION_TTL, generate_session_token, hash_session_token, session_cookie_header,
 };
-use common::catalog::{MembershipRole, SessionAuthMethod, UserRecord};
+use common::catalog::{MembershipRole, SessionOrigin, UserRecord};
 use common::config::{DEFAULT_OIDC_PROVIDER_ID, OidcProviderConfig, PublicEndpointsConfig};
 use serde::Deserialize;
 use serde_json::json;
@@ -602,8 +602,11 @@ async fn callback_for(
             &user.id,
             &token_hash,
             expires_at,
-            Some(SessionAuthMethod::Oidc),
-            Some(&runtime.issuer_url),
+            SessionOrigin::Oidc {
+                issuer: Some(&runtime.issuer_url),
+                sid: identity.sid.as_deref(),
+                subject: Some(&identity.subject),
+            },
         )
         .await
     {
@@ -1617,6 +1620,84 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
             linked.password_hash.as_deref(),
             Some(password_hash.as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn callback_records_the_provider_sid_and_subject_on_the_session() {
+        for sid in [Some("provider-session-1"), None] {
+            let server = MockServer::start().await;
+            mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+            let state = test_state(Some(oidc_config(
+                server.uri(),
+                Some(REDIRECT_URL.to_string()),
+            )))
+            .await;
+            wait_for_ready(&state).await;
+            let catalog = state.catalog().clone();
+            let user = catalog
+                .create_user("alice@example.com", Some("Alice"), None, false)
+                .await
+                .unwrap();
+            catalog
+                .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
+                .await
+                .unwrap();
+
+            let app = create_router(state);
+            let login = drive_start(&app, None).await;
+            let id_token = match sid {
+                Some(sid) => sign_id_token_with_group_claim(
+                    KEY_1_PEM,
+                    "kid1",
+                    &server.uri(),
+                    "test-client",
+                    "idp-subject-1",
+                    &login.nonce,
+                    "alice@example.com",
+                    "sid",
+                    json!(sid),
+                ),
+                None => sign_id_token(
+                    KEY_1_PEM,
+                    "kid1",
+                    &server.uri(),
+                    "test-client",
+                    "idp-subject-1",
+                    &login.nonce,
+                    Some("alice@example.com"),
+                    Some(true),
+                    Some("Alice"),
+                    chrono::Duration::minutes(5),
+                ),
+            };
+            mount_token_response(&server, &id_token).await;
+
+            let response = drive_callback(
+                &app,
+                Some("test-code"),
+                Some(&login.state),
+                Some(&login.pending_cookie),
+            )
+            .await;
+            assert_session_issued(&response);
+
+            let set_cookie = response
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .map(|v| v.to_str().unwrap().to_string())
+                .find(|v| v.starts_with("signaldb_session="))
+                .expect("session cookie set");
+            let token = cookie_pair(&set_cookie).trim_start_matches(&format!("{SESSION_COOKIE}="));
+            let session = catalog
+                .get_valid_session(&hash_session_token(token))
+                .await
+                .unwrap()
+                .expect("callback session is valid");
+            assert_eq!(session.oidc_sid.as_deref(), sid);
+            assert_eq!(session.oidc_subject.as_deref(), Some("idp-subject-1"));
+            assert_eq!(session.oidc_issuer.as_deref(), Some(server.uri().as_str()));
+        }
     }
 
     #[tokio::test]
@@ -3795,8 +3876,15 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
                 &user.id,
                 &token_hash,
                 Utc::now() + chrono::Duration::hours(1),
-                auth_method,
-                oidc_issuer,
+                match (auth_method, oidc_issuer) {
+                    (Some(SessionAuthMethod::Oidc), issuer) => SessionOrigin::Oidc {
+                        issuer,
+                        sid: None,
+                        subject: None,
+                    },
+                    (Some(SessionAuthMethod::Password), _) => SessionOrigin::Password,
+                    (None, _) => SessionOrigin::Unspecified,
+                },
             )
             .await
             .unwrap();

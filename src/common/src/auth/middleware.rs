@@ -665,8 +665,7 @@ mod tests {
                 &user.id,
                 &hash_session_token(&cookie),
                 Utc::now() + Duration::hours(1),
-                None,
-                None,
+                crate::catalog::SessionOrigin::Unspecified,
             )
             .await
             .unwrap();
@@ -758,8 +757,7 @@ mod tests {
                 &user.id,
                 &hash_session_token(&cookie),
                 expires_at,
-                None,
-                None,
+                crate::catalog::SessionOrigin::Unspecified,
             )
             .await
             .unwrap();

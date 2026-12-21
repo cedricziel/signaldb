@@ -414,6 +414,9 @@ pub struct VerifiedIdentity {
     /// nor userinfo asserted a usable claim, so the login-time sync can
     /// leave mapped memberships alone instead of revoking them.
     pub groups: Option<Vec<String>>,
+    /// The provider's session ID, from the ID token only (never userinfo):
+    /// back-channel logout tokens name sessions by it.
+    pub sid: Option<String>,
 }
 
 /// The parts of a fresh authorization request the start endpoint needs:
@@ -755,6 +758,8 @@ struct AssertedClaims {
     email_verified: Option<bool>,
     name: Option<String>,
     groups: Option<Vec<String>>,
+    /// Only ever set from the ID token.
+    sid: Option<String>,
 }
 
 impl AssertedClaims {
@@ -772,6 +777,7 @@ impl AssertedClaims {
                 .and_then(|n| n.get(None))
                 .map(|n| n.as_str().to_string()),
             groups: extract_groups(additional, group_claim),
+            sid: None,
         }
     }
 
@@ -779,13 +785,19 @@ impl AssertedClaims {
         claims: &GroupsIdTokenClaims,
         group_claim: Option<&str>,
     ) -> (SubjectIdentifier, Self) {
-        let asserted = Self::from_parts(
+        let mut asserted = Self::from_parts(
             claims.email(),
             claims.email_verified(),
             claims.name(),
             claims.additional_claims(),
             group_claim,
         );
+        asserted.sid = claims
+            .additional_claims()
+            .0
+            .get("sid")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
         (claims.subject().clone(), asserted)
     }
 
@@ -830,6 +842,7 @@ impl AssertedClaims {
             email_verified,
             name: self.name.or(fallback.name),
             groups: self.groups.or(fallback.groups),
+            sid: self.sid,
         }
     }
 
@@ -840,6 +853,7 @@ impl AssertedClaims {
             email_verified: self.email_verified.unwrap_or(false),
             name: self.name,
             groups: self.groups,
+            sid: self.sid,
         }
     }
 }
@@ -1396,6 +1410,7 @@ DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
             email_verified: verified,
             name: None,
             groups: groups.map(|g| g.iter().map(|s| s.to_string()).collect()),
+            sid: None,
         }
     }
 
