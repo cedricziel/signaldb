@@ -1,0 +1,26 @@
+# Whitespace control settings to simplify the definition of templates
+whitespace_control:
+  trim_blocks: true
+  lstrip_blocks: true
+
+# Configuration for the comment formatting
+comment_formats:
+  rust:
+    format: markdown
+    prefix: "/// "
+    trim: true
+    remove_trailing_dots: true
+    escape_square_brackets: true
+default_comment_format: rust
+
+params:
+  exclude_root_namespace: []
+  excluded_attributes: []
+
+templates:
+  - pattern: attribute.rs.j2
+    filter: >
+      semconv_grouped_attributes($params)
+      | map(.attributes[]) | map(select(.name | startswith("signaldb.")))
+      | unique_by(.name) | sort_by(.name)
+    application_mode: single

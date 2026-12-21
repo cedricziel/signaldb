@@ -322,6 +322,8 @@ jobs:
     if: needs.changes.outputs.core == 'true'
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Reach the common release tag for registry evolution.
 
       - name: Check for duplicate tests
         run: python3 scripts/check-test-duplicates.py
@@ -401,6 +403,17 @@ jobs:
         run: |
           docker run --rm -v "$PWD/otel/registry:/registry" \
             "$WEAVER_IMAGE" registry check -r /registry
+
+      - name: Check generated SignalDB attribute constants
+        run: |
+          scripts/weaver-registry.sh generate
+          git ls-files --error-unmatch src/common/src/self_monitoring/attribute.rs
+          git diff --exit-code -- src/common/src/self_monitoring/attribute.rs
+
+      - name: Check released SignalDB attribute compatibility
+        run: |
+          python3 scripts/test-weaver-evolution.py
+          scripts/weaver-registry.sh diff
 
       # SignalDB groups over the GenAI conventions, kept in a separate
       # registry (see its manifest).

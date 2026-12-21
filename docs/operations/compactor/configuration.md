@@ -531,6 +531,24 @@ The guardrails live in the decision engine and apply in both modes: machine-gene
 
 **Recommendation:** run with `dry_run = true` for several compaction cycles and review the `Typed attribute promotion decision` log lines. Flip to `false` only once the keys they announce are ones you want as columns.
 
+### Tenant and dataset promotion budgets
+
+Use `tenant_overrides` and its nested `dataset_overrides` map with tenant and dataset IDs, as for retention. Each of `max_labels_per_table`, `max_promotions_per_cycle` and `promote_streak` uses the dataset value if present, then the tenant value, then the global value. All other promotion settings stay global.
+
+```toml
+[compactor.attr_promotion.tenant_overrides.acme]
+max_labels_per_table = 64
+max_promotions_per_cycle = 8
+
+[compactor.attr_promotion.tenant_overrides.acme.dataset_overrides."wide.events"]
+max_labels_per_table = 500
+promote_streak = 1
+```
+
+With the global settings above, each table in Acme's `wide.events` dataset can promote up to eight columns after one qualifying cycle, within a budget of 500 columns. Other Acme datasets have a budget of 64 and require three cycles. Other tenants keep the global budget of 32.
+
+Lowering the budget can demote the least recently queried columns on the next active rewrite. The typed maps retain the values, so the same attribute names remain queryable. Setting `max_promotions_per_cycle = 0` pauses new promotions while still allowing demotion.
+
 ## Environment Variables
 
 All scalar configuration can be overridden via environment variables.

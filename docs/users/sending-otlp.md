@@ -29,6 +29,8 @@ JSON bodies, authenticated) — see
 
 ## Prerequisites
 
+In monolithic mode, wait for `All services started successfully` before sending exports. Ctrl+C gives in-flight OTLP requests up to ten seconds to finish while the writer is still running.
+
 - A running SignalDB acceptor (standalone `signaldb acceptor` or the
   monolithic `signaldb` binary). Default ports: gRPC 4317, HTTP 4318.
 - An API key and tenant ID. See [Authentication](authentication.md) for how

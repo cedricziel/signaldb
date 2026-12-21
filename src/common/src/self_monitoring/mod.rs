@@ -4,6 +4,7 @@
 //! telemetry through the normal OTLP write pipeline (dogfooding).
 
 pub mod app_metrics;
+pub mod attribute;
 pub mod metrics;
 pub mod profiling;
 // Self-profiling samples CPU via pyroscope's pprof-rs backend, which (like

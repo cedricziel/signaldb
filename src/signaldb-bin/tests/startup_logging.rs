@@ -1,6 +1,16 @@
 use std::process::Command;
 
+// All monolith subprocesses reserve the same service ports at startup.
+fn reserve_ports() -> std::fs::File {
+    // Separate test processes can run this binary concurrently.
+    let path = std::path::Path::new(env!("CARGO_BIN_EXE_signaldb")).with_extension("ports.lock");
+    let file = std::fs::File::create(path).unwrap();
+    file.lock().unwrap();
+    file
+}
+
 fn startup_failure(discovery: &str) -> String {
+    let _ports = reserve_ports();
     let work = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_signaldb"))
         .current_dir(work.path())
@@ -66,5 +76,90 @@ fn malformed_passwords_do_not_leak_prefixes_on_startup_failure() {
                 "startup exposed synthetic marker {marker}"
             );
         }
+    }
+}
+
+#[test]
+fn occupied_writer_port_fails_before_catalog_registration() {
+    let _ports = reserve_ports();
+    let _occupied = std::net::TcpListener::bind("0.0.0.0:50051").unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_signaldb"))
+        .current_dir(work.path())
+        .env_clear()
+        .env("RUST_LOG", "info")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("occupied writer port did not stop startup");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let logs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(logs.contains("Failed to bind Writer Flight"));
+    assert!(!logs.contains("Connecting to catalog database"));
+    assert!(!logs.contains("All services started successfully"));
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_drains_both_otlp_servers_and_flushes_wals() {
+    use std::time::{Duration, Instant};
+    let _ports = reserve_ports();
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().join("startup.log");
+    let file = std::fs::File::create(&path).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_signaldb"))
+        .current_dir(work.path())
+        .env_clear()
+        .env("RUST_LOG", "info")
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .spawn()
+        .unwrap();
+    let logs = || std::fs::read_to_string(&path).unwrap();
+    let mut deadline = Instant::now() + Duration::from_secs(30);
+    let mut sent = false;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(sent && status.success(), "monolith exited with {status}");
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("monolith timed out, SIGINT sent = {sent}");
+        }
+        if !sent && logs().contains("All services started successfully") {
+            sent = Command::new("kill")
+                .arg("-INT")
+                .arg(child.id().to_string())
+                .status()
+                .is_ok_and(|status| status.success());
+            if !sent {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("Failed to signal monolith");
+            }
+            deadline = Instant::now() + Duration::from_secs(10);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = logs();
+    let flush = output.find("Flushed acceptor and writer WALs").unwrap();
+    for protocol in ["gRPC", "HTTP"] {
+        assert!(output[..flush].contains(&format!("Shutting down OTLP/{protocol} acceptor")));
     }
 }

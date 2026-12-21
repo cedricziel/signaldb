@@ -38,6 +38,8 @@ sources:
 - Periodic heartbeats maintain liveness via `last_seen` timestamp updates
 - Other services query the catalog for active service endpoints, filtering out rows whose `last_seen` is older than the discovery TTL
 - Graceful shutdown deletes the row (`deregister_ingester`); crashed services never deregister, so a background reaper (`reap_stale_ingesters`, issue #555) deletes rows whose heartbeat is 2x TTL stale
+- The monolith reserves all enabled sockets before starting the first heartbeat. An occupied port prevents registration. During shutdown, shared Flight transports explicitly stop their heartbeat and reaper and remove their own rows.
+
 - The monolith opens one `Catalog` on the router. Each call to `register_peer` shares its pool and starts a separate registration and heartbeat. This keeps tenant records, keys and service discovery visible across services even with in-memory SQLite.
 - Standalone processes open independent pools against a shared database. An on-disk SQLite catalog caps its pool at `SQLITE_CATALOG_MAX_CONNECTIONS` (8) and retries `SQLITE_BUSY`/`SQLITE_LOCKED` with short backoff (`retry_on_sqlite_busy`) on the heartbeat, reap, and compaction-lease renew/expire writes, on top of the `journal_mode = wal` + `busy_timeout = 10s` already set on every connection; a failure logs at WARN and escalates to ERROR only once it has persisted past the registration/lease TTL (issue #1495)
 

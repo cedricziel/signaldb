@@ -556,6 +556,7 @@ mod tests {
             // anti-flapping guard doesn't reject them. Idle/demotion
             // behavior gets its own tests with a non-zero value.
             demote_after_idle: std::time::Duration::ZERO,
+            tenant_overrides: Default::default(),
         }
     }
 

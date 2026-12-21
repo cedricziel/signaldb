@@ -55,8 +55,7 @@ pub struct AttrPromotionConfig {
     #[serde(default = "default_true")]
     pub dry_run: bool,
 
-    /// Schema-width budget: maximum materialized `label_<key>` columns per
-    /// table, including the pinned `[schema.materialized_labels]` entries.
+    /// Per-table width shared by promoted attributes and labels, including pins.
     #[serde(default = "default_attr_promotion_max_labels")]
     pub max_labels_per_table: usize,
 
@@ -86,6 +85,54 @@ pub struct AttrPromotionConfig {
         default = "default_attr_promotion_demote_after_idle"
     )]
     pub demote_after_idle: Duration,
+
+    /// Per-tenant budgets keyed by tenant ID.
+    #[serde(default)]
+    pub tenant_overrides: HashMap<String, TenantAttrPromotionConfig>,
+}
+
+/// A tenant's budget and any dataset-specific exceptions.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TenantAttrPromotionConfig {
+    #[serde(flatten)]
+    pub budget: AttrPromotionOverrides,
+    #[serde(default)]
+    pub dataset_overrides: HashMap<String, AttrPromotionOverrides>,
+}
+
+/// Each omitted setting inherits independently from the enclosing scope.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AttrPromotionOverrides {
+    pub max_labels_per_table: Option<usize>,
+    pub max_promotions_per_cycle: Option<usize>,
+    pub promote_streak: Option<i64>,
+}
+
+impl AttrPromotionConfig {
+    /// Resolve the policy for one rewrite without copying the override maps.
+    pub fn for_dataset(&self, tenant_id: &str, dataset_id: &str) -> Self {
+        let mut policy = Self {
+            tenant_overrides: HashMap::new(),
+            ..*self
+        };
+        if let Some(tenant) = self.tenant_overrides.get(tenant_id) {
+            policy.apply_budget(&tenant.budget);
+            if let Some(dataset) = tenant.dataset_overrides.get(dataset_id) {
+                policy.apply_budget(dataset);
+            }
+        }
+        policy
+    }
+
+    fn apply_budget(&mut self, budget: &AttrPromotionOverrides) {
+        self.max_labels_per_table = budget
+            .max_labels_per_table
+            .unwrap_or(self.max_labels_per_table);
+        self.max_promotions_per_cycle = budget
+            .max_promotions_per_cycle
+            .unwrap_or(self.max_promotions_per_cycle);
+        self.promote_streak = budget.promote_streak.unwrap_or(self.promote_streak);
+    }
 }
 
 impl Default for AttrPromotionConfig {
@@ -99,6 +146,7 @@ impl Default for AttrPromotionConfig {
             promote_streak: default_attr_promotion_promote_streak(),
             max_promotions_per_cycle: default_attr_promotion_max_per_cycle(),
             demote_after_idle: default_attr_promotion_demote_after_idle(),
+            tenant_overrides: HashMap::new(),
         }
     }
 }
@@ -3432,6 +3480,44 @@ mod tests {
     use super::*;
     use figment::Jail;
     use std::time::Duration;
+
+    #[test]
+    fn attr_promotion_inherits_each_budget_setting_by_id() {
+        let config: Configuration = Figment::from(Serialized::defaults(Configuration::default()))
+            .merge(Toml::string(
+                r#"
+            [compactor.attr_promotion]
+            max_labels_per_table = 24
+            max_promotions_per_cycle = 2
+            promote_streak = 5
+
+            [compactor.attr_promotion.tenant_overrides.acme]
+            max_labels_per_table = 64
+            max_promotions_per_cycle = 8
+
+            [compactor.attr_promotion.tenant_overrides.acme.dataset_overrides."wide.events"]
+            max_labels_per_table = 500
+            promote_streak = 1
+
+            [compactor.attr_promotion.tenant_overrides.acme.dataset_overrides.archive]
+            max_promotions_per_cycle = 0
+            "#,
+            ))
+            .extract()
+            .unwrap();
+        let budget = |tenant, dataset| {
+            let resolved = config.compactor.attr_promotion.for_dataset(tenant, dataset);
+            (
+                resolved.max_labels_per_table,
+                resolved.max_promotions_per_cycle,
+                resolved.promote_streak,
+            )
+        };
+        assert_eq!(budget("acme", "wide.events"), (500, 8, 1));
+        assert_eq!(budget("acme", "archive"), (64, 0, 5));
+        assert_eq!(budget("acme", "other"), (64, 8, 5));
+        assert_eq!(budget("other", "wide.events"), (24, 2, 5));
+    }
 
     #[test]
     fn test_default_configuration_enables_sqlite() {

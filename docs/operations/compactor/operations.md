@@ -953,6 +953,8 @@ With [`[compactor.attr_promotion]`](configuration.md#attribute-promotion-configu
 
 A promoted column is a **copy**. The key's typed map (`{container}_str`/`_int`/`_double`/`_bool`) stays its one home and keeps every value; the column only duplicates it so filters can use column statistics. Demotion therefore drops the column in a metadata-only commit, loses nothing, and does not change query results.
 
+For each rewrite, the compactor resolves `max_labels_per_table`, `max_promotions_per_cycle` and `promote_streak` independently. It checks the [dataset and tenant overrides](configuration.md#tenant-and-dataset-promotion-budgets) in that order, then uses the global value for any setting still missing. Both demotion and promotion use the resulting table budget.
+
 A (level, key) is promoted when all of these hold for `promote_streak` consecutive cycles: it has a canonical type at that level, the table has that level's attribute container, the key is not machine-generated-looking or capped by the analyzer, its presence is at least `min_presence`, it has at least `min_query_hits` query hits, and it was queried within `demote_after_idle`. Candidates are ranked by `query_hits × presence`; at most `max_promotions_per_cycle` are promoted per cycle, within `max_labels_per_table`.
 
 Demotion runs before promotion in each cycle:

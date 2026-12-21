@@ -1176,7 +1176,9 @@ for the pruning rules.
 - `Skipping promoted attribute column: name already taken by a field of a different origin` — another column already holds that name. It is never retyped or reused; the key stays in its typed map.
 - `Promoted attribute column already exists with a different type; left unchanged` — the key was repinned to a new canonical type after promotion. The rewrite leaves the column null and the querier ignores it; demotion removes it once it goes idle.
 
-**How to stop promotions:** set `[compactor.attr_promotion].dry_run = true` (decisions are still logged, nothing changes) or `enabled = false` (no decision pass at all). Columns already added stay in place; they are nullable and harmless to queries.
+**Promotions differ across datasets.** Check the [budget overrides](configuration.md#tenant-and-dataset-promotion-budgets) under the tenant and dataset IDs. If a storage slug differs from its ID, an override keyed by that slug will miss the intended table. A dataset can inherit a tenant's cycle limit even when it sets its own table width.
+
+**To pause new promotions for one dataset**, set `max_promotions_per_cycle = 0` in its override. Idle and over-budget demotions continue. To pause all schema changes from promotion and demotion across all datasets, set `[compactor.attr_promotion].dry_run = true` (decisions are still logged, nothing changes) or `enabled = false` (no decision pass at all). Columns already added stay in place; they are nullable and harmless to queries.
 
 **Removing a promoted column:** a promoted column not queried within `demote_after_idle` (default `7d`) is dropped at the next rewrite, and the least recently queried ones are dropped while the table is over `max_labels_per_table`. Dropping loses no data: the typed map still holds every value. Unpinned `label_<key>` columns with no query hits are dropped the same way; pin a key in `[schema.materialized_labels]` to keep its label column.
 

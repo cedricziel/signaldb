@@ -618,7 +618,11 @@ impl ServiceBootstrap {
     }
 
     /// Gracefully shutdown the service and deregister from catalog
-    pub async fn shutdown(mut self) -> Result<()> {
+    pub async fn shutdown(self) -> Result<()> {
+        self.stop_registration().await
+    }
+
+    pub(crate) async fn stop_registration(&self) -> Result<()> {
         tracing::info!(
             signaldb.service.type = %self.service_type,
             service.instance.id = %self.service_id,
@@ -626,10 +630,10 @@ impl ServiceBootstrap {
         );
 
         // Stop heartbeat and reaper tasks
-        if let Some(handle) = self.heartbeat_handle.take() {
+        if let Some(handle) = self.heartbeat_handle.as_ref() {
             handle.abort();
         }
-        if let Some(handle) = self.reaper_handle.take() {
+        if let Some(handle) = self.reaper_handle.as_ref() {
             handle.abort();
         }
 

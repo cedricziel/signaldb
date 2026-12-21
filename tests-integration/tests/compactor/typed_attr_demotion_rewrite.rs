@@ -40,6 +40,9 @@ use tests_integration::compaction_helpers::{
     typed_container_fields,
 };
 
+// Override maps use IDs while compaction candidates and stats use namespace slugs.
+const TENANT_ID: &str = "tenant-one";
+const DATASET_ID: &str = "dataset-one";
 const TENANT: &str = "t1";
 const DATASET: &str = "d1";
 const TABLE: &str = "logs";
@@ -164,13 +167,18 @@ async fn write_file(
 }
 
 fn attr_config(dry_run: bool, max_labels_per_table: usize) -> common::config::AttrPromotionConfig {
-    common::config::AttrPromotionConfig {
+    let mut config = common::config::AttrPromotionConfig {
         enabled: true,
         dry_run,
-        max_labels_per_table,
-        demote_after_idle: std::time::Duration::from_secs(7 * 24 * 3600),
         ..Default::default()
-    }
+    };
+    let tenant = config.tenant_overrides.entry(TENANT_ID.into()).or_default();
+    let dataset = tenant
+        .dataset_overrides
+        .entry(DATASET_ID.into())
+        .or_default();
+    dataset.max_labels_per_table = Some(max_labels_per_table);
+    config
 }
 
 /// A fresh in-memory catalog with a typed-layout logs table (three rows:
@@ -185,7 +193,7 @@ async fn setup(
 )> {
     let mut config = common::testing::TestConfigBuilder::new()
         .in_memory()
-        .with_tenant(TENANT, DATASET)
+        .with_tenant_and_slugs(TENANT_ID, TENANT, DATASET_ID, DATASET)
         .build();
     config.compactor.attr_promotion = attr_config(dry_run, max_labels_per_table);
     let catalog_manager = Arc::new(CatalogManager::new(config).await?);
@@ -401,7 +409,7 @@ async fn over_budget_demotes_the_less_recently_queried_column_first() -> Result<
     seed_query_demand(
         &service_catalog,
         "retries",
-        chrono::Utc::now() - chrono::Duration::minutes(1),
+        chrono::Utc::now() - chrono::Duration::hours(2),
     )
     .await?;
     seed_query_demand(
@@ -419,17 +427,21 @@ async fn over_budget_demotes_the_less_recently_queried_column_first() -> Result<
         schema
             .fields()
             .iter()
-            .any(|f| f.name == "attr_record_retries"),
+            .any(|f| f.name == "attr_record_attempts"),
         "the more recently queried column must survive within budget"
     );
     assert!(
         !schema
             .fields()
             .iter()
-            .any(|f| f.name == "attr_record_attempts"),
+            .any(|f| f.name == "attr_record_retries"),
         "the less recently queried column must be demoted to stay within budget"
     );
 
+    let retries = retries_by_body(table).await?;
+    assert_eq!(retries.get("r3"), Some(&Some(3)));
+    assert_eq!(retries.get("r7"), Some(&Some(7)));
+    assert_eq!(retries.get("rnull"), Some(&None));
     Ok(())
 }
 

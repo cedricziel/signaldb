@@ -1,6 +1,6 @@
 use acceptor::{
     GrpcAcceptorConfig, HttpAcceptorConfig, init_acceptor_resources_with_bootstrap,
-    serve_otlp_grpc, serve_otlp_http,
+    serve_otlp_grpc_on, serve_otlp_http_on,
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -11,12 +11,13 @@ use common::service_bootstrap::{ServiceBootstrap, ServiceType};
 use common::wal::WalConfig;
 use common::wal::manager::WalManager;
 use compactor::service::CompactorService;
+use listeners::{Listeners, bind};
 use querier::QuerierFlightService;
 use router::{RouterAppState, create_flight_service, create_router};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::oneshot;
-use tonic::transport::Server;
+mod listeners;
 use writer::IcebergWriterFlightService;
 
 mod wal_cli;
@@ -135,8 +136,48 @@ async fn main() -> Result<()> {
         }
     };
 
-    // Initialize router service bootstrap for catalog-based discovery
-    let flight_addr = SocketAddr::from(([0, 0, 0, 0], 50053));
+    // Reserve all sockets before publishing any discovery rows or starting heartbeats.
+    let addr = |port| SocketAddr::from(([0, 0, 0, 0], port));
+    let writer_flight_addr = addr(50051);
+    let flight_addr = addr(50053);
+    let querier_flight_addr = addr(50054);
+    let grpc_addr = addr(common::endpoints::DEFAULT_OTLP_GRPC_PORT);
+    let http_addr = addr(common::endpoints::DEFAULT_OTLP_HTTP_PORT);
+    let writer_listener = bind("Writer Flight", writer_flight_addr).await?;
+    let router_listener = bind("Router Flight", flight_addr).await?;
+    let querier_listener = bind("Querier Flight", querier_flight_addr).await?;
+    let grpc_listener = bind("OTLP/gRPC", grpc_addr).await?;
+    let http_listener = bind("OTLP/HTTP", http_addr).await?;
+    let api_listener = bind(
+        "HTTP router",
+        addr(common::endpoints::DEFAULT_ROUTER_HTTP_PORT),
+    )
+    .await?;
+    let compactor_flight_addr = addr(50055);
+    let compactor_listeners = if config.compactor.enabled {
+        let flight = bind("Compactor Flight", compactor_flight_addr).await?;
+        let metrics = if config.compactor.metrics_addr.is_empty() {
+            None
+        } else {
+            Some(
+                bind(
+                    "Compactor metrics",
+                    config
+                        .compactor
+                        .metrics_addr
+                        .parse()
+                        .context("Invalid compactor metrics_addr")?,
+                )
+                .await?,
+            )
+        };
+        Some((flight, metrics))
+    } else {
+        None
+    };
+    let mut ingress = Listeners::new()?;
+    let mut backends = Listeners::new()?;
+
     let router_bootstrap =
         ServiceBootstrap::from_bind_addr(config.clone(), ServiceType::Router, flight_addr)
             .await
@@ -209,18 +250,10 @@ async fn main() -> Result<()> {
     }
 
     let (otlp_grpc_init_tx, otlp_grpc_init_rx) = oneshot::channel::<()>();
-    let (_otlp_grpc_shutdown_tx, otlp_grpc_shutdown_rx) = oneshot::channel::<()>();
     let (otlp_grpc_stopped_tx, _otlp_grpc_stopped_rx) = oneshot::channel::<()>();
 
     let (otlp_http_init_tx, otlp_http_init_rx) = oneshot::channel::<()>();
-    let (_otlp_http_shutdown_tx, otlp_http_shutdown_rx) = oneshot::channel::<()>();
     let (otlp_http_stopped_tx, _otlp_http_stopped_rx) = oneshot::channel::<()>();
-
-    // Shutdown channels for Flight services and HTTP router
-    let (router_flight_shutdown_tx, router_flight_shutdown_rx) = oneshot::channel::<()>();
-    let (writer_flight_shutdown_tx, writer_flight_shutdown_rx) = oneshot::channel::<()>();
-    let (querier_flight_shutdown_tx, querier_flight_shutdown_rx) = oneshot::channel::<()>();
-    let (http_router_shutdown_tx, http_router_shutdown_rx) = oneshot::channel::<()>();
 
     // Create shared catalog manager for consistent metadata across services.
     // Attach the SQL catalog as the tenant source so admin-API (database)
@@ -248,6 +281,7 @@ async fn main() -> Result<()> {
     // are opened now so their pending entries drain.
     let writer_wal_manager = Arc::new(
         WalManager::uniform(writer_wal_config)
+            .with_flush_runtime(tokio::runtime::Handle::current())
             .with_max_instances(config.wal.max_instances)
             .with_role("writer"),
     );
@@ -288,7 +322,6 @@ async fn main() -> Result<()> {
 
     // Initialize Writer service bootstrap for catalog-based discovery
     // This registers the Writer with Storage capability so the Acceptor can discover it
-    let writer_flight_addr = SocketAddr::from(([0, 0, 0, 0], 50051));
     let writer_bootstrap = router_bootstrap
         .register_writer_peer(writer_flight_addr, writer_identity)
         .await
@@ -299,7 +332,6 @@ async fn main() -> Result<()> {
     );
 
     // Initialize Querier service bootstrap for catalog-based discovery
-    let querier_flight_addr = SocketAddr::from(([0, 0, 0, 0], 50054));
     let querier_bootstrap = router_bootstrap
         .register_peer(ServiceType::Querier, querier_flight_addr)
         .await
@@ -352,12 +384,11 @@ async fn main() -> Result<()> {
     .context("Failed to create querier flight service")?;
 
     // Initialize compactor service (optional, controlled by config)
-    let compactor_handle = if config.compactor.enabled {
+    let compactor_handle = if let Some((flight, metrics)) = compactor_listeners {
         tracing::info!("Compactor enabled, initializing service");
 
         // Register with the real Flight address so operators can reach the
         // compactor's do_action control surface through the router ops API.
-        let compactor_flight_addr = SocketAddr::from(([0, 0, 0, 0], 50055));
         let compactor_bootstrap = router_bootstrap
             .register_peer(ServiceType::Compactor, compactor_flight_addr)
             .await
@@ -387,50 +418,22 @@ async fn main() -> Result<()> {
         // The blanket "Flight ports are UNAUTHENTICATED" startup warning
         // below covers this port too ([auth].internal_service_key gates all
         // in-process Flight servers identically).
-        let compactor_flight_handle = tokio::spawn(async move {
-            tracing::info!("Starting Compactor Flight service on {compactor_flight_addr}");
-            let serve = match compactor_flight_auth {
-                Some(interceptor) => {
-                    Server::builder()
-                        .add_service(common::flight::flight_service_server_with_interceptor(
-                            compactor_flight_service,
-                            move |req| interceptor.intercept(req),
-                        ))
-                        .serve(compactor_flight_addr)
-                        .await
-                }
-                None => {
-                    Server::builder()
-                        .add_service(common::flight::flight_service_server(
-                            compactor_flight_service,
-                        ))
-                        .serve(compactor_flight_addr)
-                        .await
-                }
-            };
-            if let Err(e) = serve {
-                tracing::error!("Compactor Flight service error: {e}");
-            }
-        });
-
-        let mut compactor_tasks = vec![compactor_flight_handle];
-
-        // Observability endpoint (Prometheus /metrics, /status, /health).
-        if !config.compactor.metrics_addr.is_empty() {
-            let metrics_addr: SocketAddr =
-                config.compactor.metrics_addr.parse().with_context(|| {
-                    format!(
-                        "Invalid compactor metrics_addr: {}",
-                        config.compactor.metrics_addr
-                    )
-                })?;
-            let observability_state =
-                compactor_service.observability_state(compactor_bootstrap.service_id());
-            compactor_tasks.push(tokio::spawn(async move {
-                if let Err(e) = compactor::http::serve(metrics_addr, observability_state).await {
-                    tracing::error!("Compactor observability HTTP endpoint error: {e:#}");
-                }
-            }));
+        backends.flight(
+            "Compactor Flight",
+            flight,
+            compactor_flight_service,
+            compactor_flight_auth,
+        );
+        if let Some(listener) = metrics {
+            let state = compactor_service.observability_state(compactor_bootstrap.service_id());
+            backends.spawn("Compactor metrics", |stop| async move {
+                axum::serve(listener, compactor::http::router(state))
+                    .with_graceful_shutdown(async {
+                        let _ = stop.await;
+                    })
+                    .await?;
+                Ok(())
+            });
         }
 
         // The full lifecycle loop: compaction planning AND execution,
@@ -438,9 +441,9 @@ async fn main() -> Result<()> {
         // snapshot expiration), and orphan cleanup. The previous wiring ran
         // only the planner, so monolithic deployments never enforced
         // retention (issue #959).
-        compactor_tasks.push(tokio::spawn(compactor_service.run_lifecycle_loop()));
+        let lifecycle = tokio::spawn(compactor_service.run_lifecycle_loop());
 
-        Some((compactor_tasks, compactor_bootstrap))
+        Some((lifecycle, compactor_bootstrap))
     } else {
         tracing::info!("Compactor disabled in configuration");
         None
@@ -452,8 +455,6 @@ async fn main() -> Result<()> {
         "acceptor",
         std::env::var("ACCEPTOR_WAL_DIR").ok().map(Into::into),
     );
-    let grpc_addr = SocketAddr::from(([0, 0, 0, 0], common::endpoints::DEFAULT_OTLP_GRPC_PORT));
-    let http_addr = SocketAddr::from(([0, 0, 0, 0], common::endpoints::DEFAULT_OTLP_HTTP_PORT));
     let acceptor_bootstrap = router_bootstrap
         .register_peer(ServiceType::Acceptor, grpc_addr)
         .await
@@ -472,15 +473,14 @@ async fn main() -> Result<()> {
         resources: grpc_resources,
         max_decoding_message_size: config.acceptor.max_request_body_bytes as usize,
     };
-    let grpc_handle = tokio::spawn(async move {
-        serve_otlp_grpc(
+    ingress.spawn("OTLP/gRPC", |stop| {
+        serve_otlp_grpc_on(
+            grpc_listener,
             grpc_config,
             otlp_grpc_init_tx,
-            otlp_grpc_shutdown_rx,
+            stop,
             otlp_grpc_stopped_tx,
         )
-        .await
-        .expect("Failed to start OTLP/gRPC server");
     });
 
     // Start OTLP/HTTP server (with Prometheus remote_write support)
@@ -497,33 +497,25 @@ async fn main() -> Result<()> {
         type_snapshots: http_resources.type_snapshots,
         max_request_body_bytes: config.acceptor.max_request_body_bytes as usize,
     };
-    let http_handle = tokio::spawn(async move {
-        serve_otlp_http(
+    ingress.spawn("OTLP/HTTP", |stop| {
+        serve_otlp_http_on(
+            http_listener,
             http_config,
             otlp_http_init_tx,
-            otlp_http_shutdown_rx,
+            stop,
             otlp_http_stopped_tx,
         )
-        .await
-        .expect("Failed to start OTLP/HTTP server");
     });
 
     // Start HTTP router
     let app = create_router(state.clone());
-    let http_router_addr =
-        SocketAddr::from(([0, 0, 0, 0], common::endpoints::DEFAULT_ROUTER_HTTP_PORT));
-    let http_router_handle = tokio::spawn(async move {
-        tracing::info!("Starting HTTP router on {http_router_addr}");
-        let listener = tokio::net::TcpListener::bind(http_router_addr)
-            .await
-            .expect("Failed to bind HTTP router");
-        axum::serve(listener, app.into_make_service())
+    ingress.spawn("HTTP router", |stop| async move {
+        axum::serve(api_listener, app.into_make_service())
             .with_graceful_shutdown(async {
-                http_router_shutdown_rx.await.ok();
-                tracing::info!("HTTP router shutting down gracefully");
+                let _ = stop.await;
             })
-            .await
-            .expect("HTTP router error");
+            .await?;
+        Ok(())
     });
 
     // Flight authentication (shared across the router/querier/writer
@@ -545,126 +537,42 @@ async fn main() -> Result<()> {
     let internal_flight_auth =
         internal_service_key.map(common::flight::auth::FlightAuthInterceptor::internal_only);
 
-    // Start Router Flight service
-    let flight_service = create_flight_service(state);
-    let router_flight_auth = tenant_flight_auth.clone();
-    let flight_handle = tokio::spawn(async move {
-        tracing::info!("Starting Router Flight service on {flight_addr}");
+    ingress.flight(
+        "Router Flight",
+        router_listener,
+        create_flight_service(state),
+        tenant_flight_auth.clone(),
+    );
+    backends.flight(
+        "Writer Flight",
+        writer_listener,
+        writer_flight_service,
+        internal_flight_auth,
+    );
+    backends.flight(
+        "Querier Flight",
+        querier_listener,
+        querier_flight_service,
+        tenant_flight_auth,
+    );
 
-        let shutdown = async {
-            router_flight_shutdown_rx.await.ok();
-            tracing::info!("Router Flight service shutting down gracefully");
-        };
-        let serve = match router_flight_auth {
-            Some(interceptor) => {
-                Server::builder()
-                    .add_service(common::flight::flight_service_server_with_interceptor(
-                        flight_service,
-                        move |req| interceptor.intercept(req),
-                    ))
-                    .serve_with_shutdown(flight_addr, shutdown)
-                    .await
-            }
-            None => {
-                Server::builder()
-                    .add_service(common::flight::flight_service_server(flight_service))
-                    .serve_with_shutdown(flight_addr, shutdown)
-                    .await
-            }
-        };
-        match serve {
-            Ok(_) => tracing::info!("Router Flight service stopped"),
-            Err(e) => tracing::error!("Router Flight service error: {e}"),
-        }
-    });
-
-    // Start Writer Flight service (internal callers only)
-    let writer_flight_handle = tokio::spawn(async move {
-        tracing::info!("Starting Writer Flight service on {writer_flight_addr}");
-
-        let shutdown = async {
-            writer_flight_shutdown_rx.await.ok();
-            tracing::info!("Writer Flight service shutting down gracefully");
-        };
-        let serve = match internal_flight_auth {
-            Some(interceptor) => {
-                Server::builder()
-                    .add_service(common::flight::flight_service_server_with_interceptor(
-                        writer_flight_service,
-                        move |req| interceptor.intercept(req),
-                    ))
-                    .serve_with_shutdown(writer_flight_addr, shutdown)
-                    .await
-            }
-            None => {
-                Server::builder()
-                    .add_service(common::flight::flight_service_server(writer_flight_service))
-                    .serve_with_shutdown(writer_flight_addr, shutdown)
-                    .await
-            }
-        };
-        match serve {
-            Ok(_) => tracing::info!("Writer Flight service stopped"),
-            Err(e) => tracing::error!("Writer Flight service error: {e}"),
-        }
-    });
-
-    // Start Querier Flight service
-    let querier_flight_handle = tokio::spawn(async move {
-        tracing::info!("Starting Querier Flight service on {querier_flight_addr}");
-
-        let shutdown = async {
-            querier_flight_shutdown_rx.await.ok();
-            tracing::info!("Querier Flight service shutting down gracefully");
-        };
-        let serve = match tenant_flight_auth {
-            Some(interceptor) => {
-                Server::builder()
-                    .add_service(common::flight::flight_service_server_with_interceptor(
-                        querier_flight_service,
-                        move |req| interceptor.intercept(req),
-                    ))
-                    .serve_with_shutdown(querier_flight_addr, shutdown)
-                    .await
-            }
-            None => {
-                Server::builder()
-                    .add_service(common::flight::flight_service_server(
-                        querier_flight_service,
-                    ))
-                    .serve_with_shutdown(querier_flight_addr, shutdown)
-                    .await
-            }
-        };
-        match serve {
-            Ok(_) => tracing::info!("Querier Flight service stopped"),
-            Err(e) => tracing::error!("Querier Flight service error: {e}"),
-        }
-    });
-
-    // Wait for OTLP servers to initialize
-    otlp_grpc_init_rx
-        .await
-        .context("Failed to receive init signal from OTLP/gRPC server")?;
-    otlp_http_init_rx
-        .await
-        .context("Failed to receive init signal from OTLP/HTTP server")?;
-
-    tracing::info!("All services started successfully");
-
-    // Wait for ctrl+c
-    tokio::signal::ctrl_c()
-        .await
-        .context("Failed to listen for ctrl+c signal")?;
-    tracing::info!("Shutting down service discovery and other services");
+    let result = listeners::supervise(
+        &mut ingress,
+        &mut backends,
+        async {
+            tokio::try_join!(otlp_grpc_init_rx, otlp_http_init_rx)
+                .context("OTLP initialization failed")?;
+            Ok(())
+        },
+        tokio::signal::ctrl_c(),
+    )
+    .await;
 
     // Shutdown compactor first (if it was running)
-    if let Some((compactor_tasks, compactor_bootstrap)) = compactor_handle {
+    if let Some((lifecycle, compactor_bootstrap)) = compactor_handle {
         tracing::info!("Stopping compactor tasks");
-        for task in compactor_tasks {
-            task.abort();
-            let _ = task.await;
-        }
+        lifecycle.abort();
+        let _ = lifecycle.await;
 
         if let Err(e) = compactor_bootstrap.shutdown().await {
             tracing::error!("Failed to shutdown compactor service bootstrap: {e}");
@@ -679,27 +587,16 @@ async fn main() -> Result<()> {
         tracing::error!("Failed to shutdown writer service bootstrap: {e}");
     }
 
-    // Unregister querier Flight service and shutdown bootstrap
-    if let Err(e) = querier_flight_transport
-        .unregister_service(querier_service_id)
+    if let Err(e) = querier_flight_transport.stop_registration().await {
+        tracing::error!("Failed to unregister querier: {e}");
+    }
+    if let Err(e) = acceptor_resources
+        .flight_transport
+        .stop_registration()
         .await
     {
-        tracing::error!("Failed to unregister querier Flight service: {e}");
+        tracing::error!("Failed to unregister acceptor: {e}");
     }
-
-    // Signal servers to shutdown gracefully
-    let _ = http_router_shutdown_tx.send(());
-    let _ = router_flight_shutdown_tx.send(());
-    let _ = writer_flight_shutdown_tx.send(());
-    let _ = querier_flight_shutdown_tx.send(());
-
-    // Wait for servers to stop
-    let _ = grpc_handle.await;
-    let _ = http_handle.await;
-    let _ = http_router_handle.await;
-    let _ = flight_handle.await;
-    let _ = writer_flight_handle.await;
-    let _ = querier_flight_handle.await;
 
     // Stop background WAL processing task to release Arc<Wal> reference
     tracing::info!("Stopping background WAL processing task");
@@ -708,16 +605,24 @@ async fn main() -> Result<()> {
     writer_reconciler_handle.abort();
     let _ = writer_reconciler_handle.await;
 
-    writer_wal_manager
+    let acceptor_flush = acceptor_resources
+        .wal_manager
         .flush_all()
         .await
-        .context("Failed to flush Writer WALs during shutdown")?;
+        .context("Failed to flush acceptor WALs during shutdown");
+    let writer_flush = writer_wal_manager
+        .flush_all()
+        .await
+        .context("Failed to flush Writer WALs during shutdown");
 
+    if acceptor_flush.is_ok() && writer_flush.is_ok() {
+        tracing::info!("Flushed acceptor and writer WALs");
+    }
     if let Some(telemetry) = _telemetry {
         telemetry.shutdown();
     }
 
-    Ok(())
+    result.and(acceptor_flush).and(writer_flush)
 }
 
 #[cfg(test)]

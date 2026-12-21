@@ -30,6 +30,10 @@ sources:
 
 # SignalDB Multi-Tenancy & Authentication
 
+The monolith passes prebound sockets to `serve_otlp_grpc_on` and
+`serve_otlp_http_on`. Both use the same tenant authenticator and limits
+as the standalone acceptor.
+
 Read `docs/users/authentication.md` for the credential model (API keys,
 session cookies, OAuth tokens with single- vs multi-tenant grants), headers,
 error codes, API-key scopes (incl. `tenant:manage`, which a legacy unscoped
