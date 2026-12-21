@@ -82,12 +82,14 @@ export async function createSession(
   );
 }
 
-/** Log out: the server clears the session cookie. */
-export async function deleteSession(): Promise<void> {
-  unwrapSdkResult(
+/** Log out: the server clears the session cookie. Resolves to the identity
+ * provider's end-session URL when the browser must also sign out there. */
+export async function deleteSession(): Promise<string | undefined> {
+  const data = unwrapSdkResult(
     await deleteSessionSdk(),
     (status) => `Logout failed (${status})`,
   );
+  return data?.end_session_url;
 }
 
 /** Fetch the authenticated tenant and its datasets. Throws `ApiError`

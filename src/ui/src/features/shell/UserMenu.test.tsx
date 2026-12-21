@@ -176,6 +176,38 @@ describe("UserMenu", () => {
     }
   });
 
+  it("navigates to the provider's end-session URL after an SSO sign-out", async () => {
+    const url = "https://idp.example/logout?client_id=signaldb";
+    stubFetchRoutes([
+      {
+        match: "/ui/session",
+        method: "DELETE",
+        body: { end_session_url: url },
+      },
+    ]);
+    const originalLocation = window.location;
+    const assignSpy = vi.fn();
+    const reloadSpy = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...originalLocation, assign: assignSpy, reload: reloadSpy },
+    });
+    try {
+      renderUserMenu(ADMIN_PROPS);
+      await userEvent.click(
+        await screen.findByRole("button", { name: /jane doe/i }),
+      );
+      await userEvent.click(screen.getByText("Sign out"));
+      await waitFor(() => expect(assignSpy).toHaveBeenCalledWith(url));
+      expect(reloadSpy).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
+
   it("keeps the history when sign-out fails", async () => {
     stubFetchRoutes([
       {

@@ -104,10 +104,14 @@ function UserMenuPopover({ who, role, onClose }: PopoverProps) {
   const handleSignOut = async () => {
     setSignOutError(null);
     try {
-      await deleteSession();
+      const endSessionUrl = await deleteSession();
       clearPersistedTenantContext();
       clearRecentQueries();
       client.clear();
+      if (endSessionUrl) {
+        window.location.assign(endSessionUrl);
+        return;
+      }
       navigate("/login");
       window.location.reload();
     } catch (err) {
