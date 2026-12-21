@@ -12,8 +12,8 @@
 
 ## 3. Contract and clients
 
-- [ ] 3.1 Add the utoipa annotation, regenerate `api/signaldb-api.json`, the Rust SDK and the TypeScript client (`cargo xtask generate`)
-- [ ] 3.2 UI and CLI: no change; the identity provider is the only client (scoped out)
+- [x] 3.1 Add the utoipa annotation, regenerate `api/signaldb-api.json`, the Rust SDK and the TypeScript client (`cargo xtask generate`)
+- [x] 3.2 UI and CLI: no change; the identity provider is the only client (scoped out)
 
 ## 4. Docs
 

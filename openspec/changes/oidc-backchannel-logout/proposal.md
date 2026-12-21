@@ -22,8 +22,8 @@ sessions they already hold here.
   that subject at that provider.
 - Responses carry `Cache-Control: no-store`: `200` on success (also when no
   session matches), `400` with an error JSON body for an invalid token.
-- A replayed `jti` is refused by a bounded in-memory cache per router
-  process.
+- A replayed `jti` is refused by a bounded in-memory cache per provider
+  in each router process.
 - No new setting: the endpoint does nothing until an operator registers its
   URL at the provider. The operator guide names the URL to register.
 
