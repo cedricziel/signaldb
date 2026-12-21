@@ -33,14 +33,14 @@ use common::{
     },
     ratelimit::TenantRateLimiter,
     storage_usage::StorageUsageTracker,
-    wal::{Wal, WalOperation, record_batch_to_bytes},
+    wal::Wal,
 };
 use datafusion::arrow::{error::ArrowError, record_batch::RecordBatch};
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 
 use super::WalManager;
-use super::forward::{forward_batch_to_writer, spawn_retire_resend};
-use super::retry_dedup::{RetryDedup, stamp_batch_fingerprint};
+use super::forward::{MetricSource, PreparedBatch, Route};
+use super::retry_dedup::RetryDedup;
 
 /// Header indicating remote_write protocol version
 pub const HEADER_REMOTE_WRITE_VERSION: &str = "X-Prometheus-Remote-Write-Version";
@@ -286,12 +286,12 @@ impl PrometheusHandler {
                 PrometheusError::ConversionError(error.to_string())
             })?;
 
-            let batch_bytes = record_batch_to_bytes(&record_batch).map_err(|e| {
+            let batch = PreparedBatch::new(record_batch).map_err(|e| {
                 tracing::error!(error = ?e, "Failed to serialize record batch");
                 PrometheusError::SerializationError(e.to_string())
             })?;
 
-            converted.push((metric_type, target_table, record_batch, batch_bytes));
+            converted.push((metric_type, target_table, batch));
         }
 
         // Phase 2: every partition converted successfully — append, flush,
@@ -300,115 +300,27 @@ impl PrometheusHandler {
         // retrying the whole request is safe even if an earlier partition
         // in this phase already landed (at-least-once tolerates the
         // duplicate).
-        for (metric_type, target_table, record_batch, batch_bytes) in converted {
-            let mut wal_metadata = serde_json::json!({
-                "schema_version": "v1",
-                "signal_type": "metrics",
-                "metric_type": metric_type,
-                "target_table": target_table,
-                "tenant_id": tenant_context.tenant_id,
-                "dataset_id": tenant_context.dataset_id,
-            });
-            // Keep the distributed-trace context with the WAL entry so retry
-            // processing after a failed Flight forward retains it.
-            if let Some((traceparent, tracestate)) =
-                common::flight::trace_context::current_trace_context_fields()
-            {
-                wal_metadata["traceparent"] = traceparent.into();
-                if let Some(tracestate) = tracestate {
-                    wal_metadata["tracestate"] = tracestate.into();
-                }
-            }
-            let ingest_id = stamp_batch_fingerprint(
-                &mut wal_metadata,
-                &tenant_context.tenant_id,
-                &tenant_context.dataset_id,
-                &WalOperation::WriteMetrics,
-                &batch_bytes,
-            );
-            let wal_metadata_str = serde_json::to_string(&wal_metadata).ok();
-            let wal_entry_id = wal
-                .append(
-                    WalOperation::WriteMetrics,
-                    batch_bytes.clone(),
-                    wal_metadata_str,
+        for (metric_type, target_table, batch) in converted {
+            let route = Route::Metrics {
+                metric_type: &metric_type,
+                target_table: &target_table,
+                source: MetricSource::Prometheus,
+            };
+            batch
+                .durable_forward(
+                    tenant_context,
+                    wal,
+                    &self.flight_transport,
+                    &self.retry_dedup,
+                    route,
                 )
                 .await
-                .map_err(|e| {
-                    tracing::error!(error = ?e, "Failed to write to WAL");
-                    PrometheusError::WalError(e.to_string())
+                .map_err(|error| {
+                    tracing::error!(%metric_type, ?error, "Failed to persist partition");
+                    // Keep the original WAL error in the HTTP response.
+                    let cause = error.source().unwrap_or(error.as_ref());
+                    PrometheusError::WalError(cause.to_string())
                 })?;
-
-            wal.flush().await.map_err(|e| {
-                tracing::error!(error = ?e, "Failed to flush WAL");
-                PrometheusError::WalError(e.to_string())
-            })?;
-
-            tracing::debug!(
-                wal_entry_id = %wal_entry_id,
-                metric_type = %metric_type,
-                "Written to WAL"
-            );
-
-            // A remote_write retry of a partition already accepted is retired
-            // instead of forwarded (see `retry_dedup`).
-            if self.retry_dedup.is_resend(ingest_id) {
-                if let Err(e) = spawn_retire_resend(
-                    wal.clone(),
-                    wal_entry_id,
-                    &tenant_context.tenant_id,
-                    &WalOperation::WriteMetrics,
-                )
-                .await
-                {
-                    tracing::error!(wal_entry_id = %wal_entry_id, error = %e, "Retire task for resent metrics did not complete");
-                }
-                continue;
-            }
-
-            let mut metadata = serde_json::json!({
-                "schema_version": "v1",
-                "signal_type": "metrics",
-                "metric_type": metric_type,
-                "target_table": target_table,
-                "tenant_id": tenant_context.tenant_id,
-                "dataset_id": tenant_context.dataset_id,
-                "source": "prometheus_remote_write"
-            });
-            if let Some((traceparent, tracestate)) =
-                common::flight::trace_context::current_trace_context_fields()
-            {
-                metadata["traceparent"] = traceparent.into();
-                if let Some(tracestate) = tracestate {
-                    metadata["tracestate"] = tracestate.into();
-                }
-            }
-
-            // Forward to writer via Flight
-            match forward_batch_to_writer(
-                &self.flight_transport,
-                record_batch,
-                Some(batch_bytes),
-                Some(&metadata.to_string()),
-                ingest_id,
-            )
-            .await
-            {
-                Ok(()) => {
-                    // Mark WAL entry as processed
-                    if let Err(e) = wal.mark_processed(wal_entry_id).await {
-                        tracing::warn!(error = ?e, wal_entry_id = %wal_entry_id, "Failed to mark WAL entry as processed");
-                    }
-                    tracing::debug!(
-                        metric_type = %metric_type,
-                        target_table = %target_table,
-                        "Successfully forwarded to writer"
-                    );
-                }
-                Err(e) => {
-                    tracing::error!(error = ?e, "Failed to forward via Flight - data remains in WAL for retry");
-                }
-            }
         }
 
         Ok(())
@@ -795,6 +707,33 @@ mod tests {
                 2,
                 "both partitions should have landed durably"
             );
+            let mut types = Vec::new();
+            for entry in wal.get_entries().await.unwrap() {
+                assert!(
+                    !entry.processed,
+                    "a missing writer must leave work for retry"
+                );
+                let metadata: serde_json::Value =
+                    serde_json::from_str(entry.metadata.as_deref().unwrap()).unwrap();
+                assert_eq!(metadata["schema_version"], "v1");
+                assert_eq!(metadata["signal_type"], "metrics");
+                assert_eq!(metadata["tenant_id"], TEST_TENANT);
+                assert_eq!(metadata["dataset_id"], TEST_DATASET);
+                let kind = metadata["metric_type"].as_str().unwrap();
+                assert_eq!(metadata["target_table"], format!("otel_metrics_{kind}"));
+                assert!(metadata.get("source").is_none());
+                let bytes = wal.read_entry_data(&entry).await.unwrap();
+                let fingerprint = crate::handler::retry_dedup::batch_fingerprint(
+                    TEST_TENANT,
+                    TEST_DATASET,
+                    &entry.operation,
+                    &bytes,
+                );
+                assert_eq!(metadata["ingest_id"], fingerprint.to_string());
+                types.push(kind.to_owned());
+            }
+            types.sort();
+            assert_eq!(types, ["gauge", "sum"]);
         }
     }
 }

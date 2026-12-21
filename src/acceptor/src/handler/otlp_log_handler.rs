@@ -12,14 +12,13 @@ use common::auth::TenantContext;
 use common::flight::conversion::otlp_logs_to_arrow;
 use common::flight::transport::InMemoryFlightTransport;
 use common::processors::ProcessorRegistry;
-use common::wal::{WalOperation, record_batch_to_bytes};
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 
 use super::WalManager;
-use super::forward::{spawn_forward_and_mark, spawn_retire_resend};
+use super::forward::{PreparedBatch, Route};
 use super::ingest_error::IngestError;
 use super::processors_apply::apply_log_processors;
-use super::retry_dedup::{RetryDedup, stamp_batch_fingerprint};
+use super::retry_dedup::RetryDedup;
 use crate::attribute_limits::{TenantAttributeLimits, cap_logs, record_drops};
 
 pub struct LogHandler {
@@ -158,81 +157,18 @@ impl LogHandler {
             .context("Failed to convert OTLP logs to Arrow")
             .map_err(IngestError::Invalid)?;
 
-        // Add schema version metadata (v1 for OTLP conversion)
-        let mut metadata = serde_json::json!({
-            "schema_version": "v1",
-            "signal_type": "logs",
-            "tenant_id": tenant_context.tenant_id,
-            "dataset_id": tenant_context.dataset_id,
-        });
-        if let Some((traceparent, tracestate)) =
-            common::flight::trace_context::current_trace_context_fields()
-        {
-            metadata["traceparent"] = traceparent.into();
-            if let Some(tracestate) = tracestate {
-                metadata["tracestate"] = tracestate.into();
-            }
-        }
-
-        // Step 1: Write to WAL first for durability
-        let batch_bytes = record_batch_to_bytes(&record_batch)
+        PreparedBatch::new(record_batch)
             .context("Failed to serialize record batch")
-            .map_err(IngestError::Unavailable)?;
-
-        let ingest_id = stamp_batch_fingerprint(
-            &mut metadata,
-            &tenant_context.tenant_id,
-            &tenant_context.dataset_id,
-            &WalOperation::WriteLogs,
-            &batch_bytes,
-        );
-        // Serialize metadata for WAL storage (enables background processor routing)
-        let metadata_str = serde_json::to_string(&metadata).ok();
-        let wal_entry_id = wal
-            .append(
-                WalOperation::WriteLogs,
-                batch_bytes.clone(),
-                metadata_str.clone(),
+            .map_err(IngestError::Unavailable)?
+            .durable_forward(
+                tenant_context,
+                &wal,
+                &self.flight_transport,
+                &self.retry_dedup,
+                Route::Logs,
             )
             .await
-            .context("Failed to write logs to WAL")
             .map_err(IngestError::Unavailable)?;
-
-        // Flush WAL to ensure durability
-        wal.flush()
-            .await
-            .context("Failed to flush WAL")
-            .map_err(IngestError::Unavailable)?;
-
-        tracing::debug!(entry_id = %wal_entry_id, "Logs written to WAL");
-
-        // Step 2: Forward from WAL to writer via Flight, detached from this
-        // request future so a client disconnect cannot cancel it after the
-        // flush above (issue #1734). Awaiting the handle keeps behavior for
-        // connected clients unchanged. A client's resend of a batch already
-        // accepted is retired instead (see `retry_dedup`).
-        let forward_task = if self.retry_dedup.is_resend(ingest_id) {
-            spawn_retire_resend(
-                wal,
-                wal_entry_id,
-                &tenant_context.tenant_id,
-                &WalOperation::WriteLogs,
-            )
-        } else {
-            spawn_forward_and_mark(
-                self.flight_transport.clone(),
-                wal,
-                wal_entry_id,
-                ingest_id,
-                record_batch,
-                batch_bytes,
-                metadata_str,
-                "logs",
-            )
-        };
-        if let Err(e) = forward_task.await {
-            tracing::error!(entry_id = %wal_entry_id, error = %e, "Forward-and-mark task for logs did not complete");
-        }
 
         // Data is durable in the WAL at this point; forward failures are
         // recovered by the retry consumer, so the export is acknowledged.
@@ -308,7 +244,7 @@ mod wal_bytes_tests {
         let request = sample_log_request();
 
         let expected_batch = otlp_logs_to_arrow(&request).unwrap();
-        let expected_bytes = record_batch_to_bytes(&expected_batch).unwrap();
+        let expected_bytes = common::wal::record_batch_to_bytes(&expected_batch).unwrap();
 
         handler
             .handle_grpc_otlp_logs(&tenant_context, request)

@@ -16,15 +16,14 @@ use common::auth::TenantContext;
 use common::flight::conversion::otlp_metrics_to_arrow;
 use common::flight::transport::InMemoryFlightTransport;
 use common::processors::ProcessorRegistry;
-use common::wal::{WalOperation, record_batch_to_bytes};
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 
 use super::WalManager;
-use super::forward::{spawn_forward_and_mark, spawn_retire_resend};
+use super::forward::{MetricSource, PreparedBatch, Route};
 use super::ingest_error::IngestError;
 use super::metrics_partition;
 use super::processors_apply::apply_metric_processors;
-use super::retry_dedup::{RetryDedup, stamp_batch_fingerprint};
+use super::retry_dedup::RetryDedup;
 use crate::attribute_limits::{TenantAttributeLimits, cap_metrics, record_drops};
 
 pub struct MetricsHandler {
@@ -203,120 +202,30 @@ impl MetricsHandler {
                 }
             };
 
-            let batch_bytes = match record_batch_to_bytes(&record_batch) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    tracing::error!(metric_type = %metric_type, error = %e, "Failed to serialize record batch");
-                    undurable.push(metric_type.clone());
+            let batch = match PreparedBatch::new(record_batch) {
+                Ok(batch) => batch,
+                Err(error) => {
+                    tracing::error!(%metric_type, %error, "Failed to serialize record batch");
+                    undurable.push(metric_type);
                     continue;
                 }
             };
-
-            let mut wal_metadata = serde_json::json!({
-                "schema_version": "v1",
-                "signal_type": "metrics",
-                "metric_type": metric_type,
-                "target_table": target_table,
-                "tenant_id": tenant_context.tenant_id,
-                "dataset_id": tenant_context.dataset_id,
-            });
-            // Keep the distributed-trace context with the WAL entry so retry
-            // processing after a failed Flight forward retains it.
-            if let Some((traceparent, tracestate)) =
-                common::flight::trace_context::current_trace_context_fields()
-            {
-                wal_metadata["traceparent"] = traceparent.into();
-                if let Some(tracestate) = tracestate {
-                    wal_metadata["tracestate"] = tracestate.into();
-                }
-            }
-            let ingest_id = stamp_batch_fingerprint(
-                &mut wal_metadata,
-                &tenant_context.tenant_id,
-                &tenant_context.dataset_id,
-                &WalOperation::WriteMetrics,
-                &batch_bytes,
-            );
-            let wal_metadata_str = serde_json::to_string(&wal_metadata).ok();
-            let wal_entry_id = match wal
-                .append(
-                    WalOperation::WriteMetrics,
-                    batch_bytes.clone(),
-                    wal_metadata_str,
+            if let Err(error) = batch
+                .durable_forward(
+                    tenant_context,
+                    &wal,
+                    &self.flight_transport,
+                    &self.retry_dedup,
+                    Route::Metrics {
+                        metric_type: &metric_type,
+                        target_table: &target_table,
+                        source: MetricSource::Otlp,
+                    },
                 )
                 .await
             {
-                Ok(id) => id,
-                Err(e) => {
-                    tracing::error!(metric_type = %metric_type, error = %e, "Failed to write metrics to WAL");
-                    undurable.push(metric_type.clone());
-                    continue;
-                }
-            };
-
-            if let Err(e) = wal.flush().await {
-                tracing::error!(metric_type = %metric_type, error = %e, "Failed to flush WAL");
-                undurable.push(metric_type.clone());
-                continue;
-            }
-
-            tracing::debug!(
-                metric_type = %metric_type,
-                entry_id = %wal_entry_id,
-                "Metrics written to WAL"
-            );
-
-            let resend = self.retry_dedup.is_resend(ingest_id);
-
-            let mut metadata = serde_json::json!({
-                "schema_version": "v1",
-                "signal_type": "metrics",
-                "metric_type": metric_type,
-                "target_table": target_table,
-                "tenant_id": tenant_context.tenant_id,
-                "dataset_id": tenant_context.dataset_id,
-            });
-            if let Some((traceparent, tracestate)) =
-                common::flight::trace_context::current_trace_context_fields()
-            {
-                metadata["traceparent"] = traceparent.into();
-                if let Some(tracestate) = tracestate {
-                    metadata["tracestate"] = tracestate.into();
-                }
-            }
-
-            // Step 2: Forward from WAL to writer via Flight, detached from
-            // this request future so a client disconnect cannot cancel it
-            // after the flush above (issue #1734). Awaiting the handle keeps
-            // behavior for connected clients unchanged. A client's resend of
-            // a partition already accepted is retired instead (see
-            // `retry_dedup`).
-            let forward_task = if resend {
-                spawn_retire_resend(
-                    wal.clone(),
-                    wal_entry_id,
-                    &tenant_context.tenant_id,
-                    &WalOperation::WriteMetrics,
-                )
-            } else {
-                spawn_forward_and_mark(
-                    self.flight_transport.clone(),
-                    wal.clone(),
-                    wal_entry_id,
-                    ingest_id,
-                    record_batch,
-                    batch_bytes,
-                    Some(metadata.to_string()),
-                    "metrics",
-                )
-            };
-            if let Err(e) = forward_task.await {
-                tracing::error!(
-                    metric_type = %metric_type,
-                    entry_id = %wal_entry_id,
-                    error = %e,
-                    "Forward-and-mark task for metrics did not complete"
-                );
+                tracing::error!(%metric_type, ?error, "Failed to persist metrics partition");
+                undurable.push(metric_type);
             }
         }
 
