@@ -510,8 +510,10 @@ pub async fn delete_session(
 }
 
 /// The provider logout URL for a just-revoked SSO session, or `None` when
-/// logout stays local (not an SSO session, the flag is off, the provider is
-/// unavailable or advertises no end-session endpoint).
+/// logout stays local (not an SSO session, its provider is no longer
+/// configured, the flag is off, the provider is unavailable or advertises no
+/// end-session endpoint). A session without a recorded issuer belongs to
+/// provider `default`.
 async fn provider_end_session_url(
     state: &RouterAppState,
     session: &UserSessionRecord,
@@ -520,9 +522,10 @@ async fn provider_end_session_url(
         return None;
     }
     let registry = state.oidc()?;
-    let runtime = registry
-        .get(DEFAULT_OIDC_PROVIDER_ID)
-        .or_else(|| registry.iter().next())?;
+    let runtime = match session.oidc_issuer.as_deref() {
+        Some(issuer) => registry.by_issuer(issuer)?,
+        None => registry.get(DEFAULT_OIDC_PROVIDER_ID)?,
+    };
     if !runtime.config.logout_at_provider {
         return None;
     }

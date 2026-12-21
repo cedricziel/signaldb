@@ -603,7 +603,7 @@ async fn callback_for(
             &token_hash,
             expires_at,
             Some(SessionAuthMethod::Oidc),
-            None,
+            Some(&runtime.issuer_url),
         )
         .await
     {
@@ -3680,6 +3680,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         logout_at_provider: bool,
         post_logout_redirect_url: Option<&str>,
         auth_method: Option<SessionAuthMethod>,
+        oidc_issuer: Option<&str>,
     ) -> (axum::response::Response, MockServer) {
         let server = MockServer::start().await;
         let end_session: &[(&str, &str)] = if advertise_end_session {
@@ -3710,7 +3711,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
                 &token_hash,
                 Utc::now() + chrono::Duration::hours(1),
                 auth_method,
-                None,
+                oidc_issuer,
             )
             .await
             .unwrap();
@@ -3752,7 +3753,8 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
 
     #[tokio::test]
     async fn logout_of_an_oidc_session_returns_the_end_session_url() {
-        let (response, server) = logout(true, true, None, Some(SessionAuthMethod::Oidc)).await;
+        let (response, server) =
+            logout(true, true, None, Some(SessionAuthMethod::Oidc), None).await;
 
         let url = end_session_url(response).await;
         assert!(
@@ -3776,6 +3778,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
             true,
             Some("https://app.example.com/signed-out"),
             Some(SessionAuthMethod::Oidc),
+            None,
         )
         .await;
 
@@ -3804,9 +3807,113 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
                 Some(SessionAuthMethod::Oidc),
             ),
         ] {
-            let (response, _server) = logout(advertise, flag, None, method).await;
+            let (response, _server) = logout(advertise, flag, None, method, None).await;
             assert_eq!(response.status(), StatusCode::NO_CONTENT, "{case}");
         }
+    }
+
+    #[tokio::test]
+    async fn logout_of_a_session_from_an_unconfigured_issuer_stays_local() {
+        let (response, _server) = logout(
+            true,
+            true,
+            None,
+            Some(SessionAuthMethod::Oidc),
+            Some("https://removed-provider.example.com"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn logout_of_an_sso_session_goes_to_the_provider_that_created_it() {
+        let corp = MockServer::start().await;
+        let partner = MockServer::start().await;
+        for server in [&corp, &partner] {
+            mount_discovery(
+                server,
+                vec![jwk_json(KEY_1_PEM, "kid1")],
+                &[("end_session_endpoint", "/logout")],
+            )
+            .await;
+        }
+        let mut corp_provider = provider("corp", corp.uri(), "corp-secret");
+        corp_provider.config.logout_at_provider = true;
+        let mut partner_provider = provider("partner", partner.uri(), "partner-secret");
+        partner_provider.config.logout_at_provider = true;
+        let public = PublicEndpointsConfig {
+            api_url: Some("https://signaldb.example.com".to_string()),
+            ..Default::default()
+        };
+        let state = test_state_with_public(
+            Some(list_config(vec![corp_provider, partner_provider])),
+            public,
+        )
+        .await;
+        wait_for_provider(&state, "corp").await;
+        wait_for_provider(&state, "partner").await;
+        let catalog = state.catalog().clone();
+        let user = catalog
+            .create_user("bob@example.com", Some("Bob"), None, false)
+            .await
+            .unwrap();
+        catalog
+            .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
+            .await
+            .unwrap();
+        let app = create_router(state);
+
+        let login = drive_start_at(&app, "/ui/session/oidc/partner", None).await;
+        let id_token = sign_id_token(
+            KEY_1_PEM,
+            "kid1",
+            &partner.uri(),
+            "partner-client",
+            "partner-subject",
+            &login.nonce,
+            Some("bob@example.com"),
+            Some(true),
+            Some("Bob"),
+            chrono::Duration::minutes(5),
+        );
+        mount_token_response(&partner, &id_token).await;
+        let response = drive_callback_at(
+            &app,
+            "/ui/session/oidc/partner",
+            Some("test-code"),
+            Some(&login.state),
+            Some(&login.pending_cookie),
+        )
+        .await;
+        assert_session_issued(&response);
+        let session_cookie = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| cookie_pair(v.to_str().unwrap()))
+            .find(|pair| pair.starts_with("signaldb_session="))
+            .expect("session cookie issued")
+            .to_string();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/ui/session")
+                    .header(header::COOKIE, session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let url = end_session_url(response).await;
+        assert!(
+            url.as_str()
+                .starts_with(&format!("{}/logout?", partner.uri())),
+            "{url}"
+        );
+        assert_eq!(query_param(&url, "client_id"), "partner-client");
     }
 
     fn provider(id: &str, issuer_url: String, client_secret: &str) -> OidcProvider {
