@@ -572,6 +572,28 @@ mod tests {
     }
 
     #[test]
+    fn exp_quantile_agrees_in_instant_and_rate_modes_with_recorded_extrema() {
+        let point = |count| {
+            HistPoint::Exp(
+                ExpHistogram {
+                    positive: Buckets {
+                        offset: 1,
+                        counts: vec![count],
+                    },
+                    min: Some(2.5),
+                    max: Some(3.0),
+                    ..Default::default()
+                },
+                None,
+            )
+        };
+        let pts = [pt(120, 5, 2, point(2)), pt(150, 5, 2, point(4))];
+        let instant = val(&pts, Mode::Instant, 150, 60).unwrap();
+        let rate = val(&pts, Mode::Rate, 150, 60).unwrap();
+        assert_eq!(quantile(&instant, 0.25), quantile(&rate, 0.25));
+    }
+
+    #[test]
     fn fractions() {
         let h = eb(&[2, 2, 0, 0], 1.0);
         assert_eq!(fraction(&h, 0.0, 1.0), 0.5);

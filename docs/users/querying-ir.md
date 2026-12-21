@@ -1661,6 +1661,11 @@ summary from `metric.quantiles`/`metric.quantile_values` instead, or narrow
 the selection with `metric.name`. Histogram rows that cannot be interpolated
 (unsorted bounds, a count list that doesn't match the bounds, negative
 counts) are skipped.
+
+For exponential histograms, both `instant` and `rate` interpolate over the
+full bucket range, as Prometheus does. A quantile can fall below the recorded
+minimum or above the recorded maximum.
+
 Explicit histograms with different bounds merge over the union of their
 bounds; exponential histograms merge by the OTel rule. More than 11,000
 evaluation instants is a 400.

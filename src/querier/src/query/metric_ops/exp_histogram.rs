@@ -259,6 +259,8 @@ impl ExpHistogram {
         })
     }
 
+    /// Interpolate over full buckets as Prometheus does. Rate deltas have no
+    /// recorded extrema, so using them here would also make modes disagree.
     pub fn quantile(&self, q: f64) -> f64 {
         if q.is_nan() {
             return f64::NAN;
@@ -307,8 +309,6 @@ impl ExpHistogram {
             seen += c;
         }
         value
-            .max(self.min.unwrap_or(f64::NEG_INFINITY))
-            .min(self.max.unwrap_or(f64::INFINITY))
     }
 }
 
@@ -395,13 +395,19 @@ mod tests {
     }
 
     #[test]
-    fn min_max_clamp_and_range() {
+    fn quantile_uses_prometheus_bucket_bounds_despite_recorded_extrema() {
         let h = ExpHistogram {
             min: Some(2.5),
             max: Some(3.0),
             ..hist(0, (1, &[10]), NONE)
         };
-        assert_eq!((h.quantile(0.0), h.quantile(1.0)), (2.5, 3.0));
+        // Prometheus HistogramQuantile interpolates in log2 space over (2, 4].
+        assert_eq!((h.quantile(0.0), h.quantile(1.0)), (2.0, 4.0));
+        assert!(close(h.quantile(0.75), 2f64.powf(1.75)));
+    }
+
+    #[test]
+    fn quantile_empty_and_out_of_range() {
         assert!(hist(0, NONE, NONE).quantile(0.5).is_nan());
         let h = hist(0, (1, &[1]), NONE);
         assert_eq!(h.quantile(-0.1), f64::NEG_INFINITY);
