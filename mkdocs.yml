@@ -91,11 +91,11 @@ nav:
           - architecture/decisions/04-router-advertisement.md
           - architecture/decisions/attribute-explorability.md
           - architecture/decisions/compactor-phase3-orphan-cleanup.md
+          - architecture/decisions/iceberg-compatibility.md
           - architecture/decisions/users-tenant-membership.md
   - Contributing:
       - contributing/rust.md
       - contributing/compat-crates.md
-      - contributing/iceberg-compatibility.md
       - contributing/benchmarking.md
       - contributing/ui-e2e-live.md
       - contributing/ui-page-stories.md

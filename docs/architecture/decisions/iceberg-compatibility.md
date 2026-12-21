@@ -1,3 +1,9 @@
+---
+audience: contributor
+type: decision-record
+status: record
+---
+
 # Apache Iceberg Rust compatibility
 
 **Keep the current fork.** As of 2026-12-21, Apache lacks a public transaction
@@ -44,7 +50,7 @@ as unplanned did not deliver the transaction. Until then, defer a migration spik
 4. **Ordering remains incomplete.** Transforms and per-file scan order IDs
    exist. The writer does not automatically record Parquet `sorting_columns`
    and manifest `sort_order_id`. The [provider scan](https://github.com/apache/datafusion-iceberg/blob/29178c05/crates/datafusion/src/read/scan.rs)
-   reports no ordering. Preserve the [per-file checks](../architecture/storage-layout.md#declared-sort-order)
+   reports no ordering. Preserve the [per-file checks](../storage-layout.md#declared-sort-order)
    so mixed or unattested files retain an explicit sort.
 5. **Metadata cleanup works on both core revisions.** The [SQL catalog](https://github.com/apache/iceberg-rust/blob/8b860060/crates/catalog/sql/src/catalog.rs)
    calls [best-effort deletion](https://github.com/apache/iceberg-rust/blob/8b860060/crates/iceberg/src/catalog/utils.rs)
@@ -71,7 +77,7 @@ as unplanned did not deliver the transaction. Until then, defer a migration spik
 
 ## Trace lookup and replay
 
-[The trace index](../architecture/storage-layout.md#trace-id-companion-table)
+[The trace index](../storage-layout.md#trace-id-companion-table)
 now has a writer. Preserve its 16 prefix shards, event-hour postings,
 `(trace_id, ts_hour)` order and `trace_id` blooms. The traces table still sorts
 by timestamp first. [Apache append](https://github.com/apache/iceberg-rust/blob/8b860060/crates/iceberg/src/transaction/append.rs)
