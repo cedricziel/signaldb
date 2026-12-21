@@ -21,6 +21,12 @@ export default tseslint.config(
       // reason rather than via a file-level exemption.
       "no-restricted-syntax": [
         "error",
+        {
+          selector:
+            "CallExpression[callee.name='expect'][arguments.0.type='Literal']",
+          message:
+            "Assert on the observed result. A literal cannot detect a regression.",
+        },
         ...[
           "CallExpression[callee.name='fetch']",
           "CallExpression[callee.object.name='window'][callee.property.name='fetch']",

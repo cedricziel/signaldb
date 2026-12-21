@@ -59,7 +59,7 @@ async function loadedDialog() {
 }
 
 const saveButton = () =>
-  screen.findByRole("button", { name: /regressed cases as eval set$/ });
+  screen.findByText(/regressed cases as eval set$/, { selector: "button" });
 
 describe("Save regressed cases as eval set", () => {
   it("creates a set from the regressed cases' originals", async () => {
@@ -68,7 +68,7 @@ describe("Save regressed cases as eval set", () => {
     );
     renderCompare();
     const button = await saveButton();
-    expect(button).toHaveTextContent("Save 1 regressed cases as eval set");
+    expect(button).toHaveAccessibleName("Save 1 regressed cases as eval set");
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
 

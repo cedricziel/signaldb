@@ -135,6 +135,7 @@ export default defineConfig(({ mode }) => {
     server: { port: 5173, proxy },
     test: {
       environment: "jsdom",
+      expect: { requireAssertions: true },
       setupFiles: "./src/test/setup.ts",
       css: false,
       // e2e/**, e2e-live/** and e2e-stories/** are Playwright specs (see
