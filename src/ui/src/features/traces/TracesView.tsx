@@ -224,7 +224,7 @@ function filterCacheKey(filters: TraceFilter[]): string {
 
 export function TracesView({ state, update }: Props) {
   if (state.trace !== "") {
-    return <TraceDetail state={state} update={update} />;
+    return <TraceDetail key={state.trace} state={state} update={update} />;
   }
   return <TraceSearch state={state} update={update} />;
 }
@@ -1112,17 +1112,17 @@ function TraceDetail({ state, update }: Props) {
     ? waterfall.rows.find((r) => r.span.spanId === hoveredSpanId)
     : undefined;
   const selectedRow =
-    waterfall.rows.find((r) => r.span.spanId === selected) ??
+    visibleRows.find((r) => r.span.spanId === selected) ??
     // An error span with no recorded exception (e.g. a root span that only
     // propagates a child's failure) would open to an empty Events section,
     // hiding the exception on whichever span actually recorded it.
-    waterfall.rows.find(
+    visibleRows.find(
       (r) =>
         r.span.status === "error" &&
         r.span.events.some((e) => e.name === "exception"),
     ) ??
-    waterfall.rows.find((r) => r.span.status === "error") ??
-    waterfall.rows[0];
+    visibleRows.find((r) => r.span.status === "error") ??
+    visibleRows[0];
 
   return (
     <div className="traceview">
@@ -1171,7 +1171,7 @@ function TraceDetail({ state, update }: Props) {
             Both
           </button>
         </div>
-        {selectedRow && (
+        {viewMode !== "map" && selectedRow && (
           <MobileFiltersToggle
             open={mobileDetail.open}
             onToggle={mobileDetail.toggle}
@@ -1458,7 +1458,8 @@ function SpanDetail({
       {
         label: "group by",
         ariaLabel: `Group by ${key}`,
-        onClick: () => update({ groupBy: key, group: "" }),
+        onClick: () =>
+          update({ trace: "", groupBy: key, group: "" }, { push: true }),
       },
     ];
     const field = facetableField(key);
