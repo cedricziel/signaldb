@@ -49,7 +49,7 @@ Build with `CARGO_INCREMENTAL=0` (keeps sccache hits high, matches CI) and stop 
 
 ## Workflow
 
-- Test Driven Development: write tests before implementing features; all tests pass before committing. Use testcontainers for integration tests involving external services.
+- Test Driven Development: write tests before implementing features; all tests pass before committing. Use testcontainers for integration tests involving external services. Follow [Choosing coverage](docs/contributing/rust.md#choosing-coverage) for all layers and run `python3 scripts/check-test-duplicates.py`.
 - Delegate implementation to the `oss:coder` subagent: any scoped "write/change code and make it pass" task — feature, fix, refactor, test. The orchestrating session plans, reviews the result (`rust-code-reviewer` for Rust), and integrates. Keep investigation, architecture, and gnarly debugging out of it (route those to `model: fable`). The task prompt must state the acceptance test, files in scope, and whether to push — a prompt checklist overrides inherited rules, so keep it complete or omit it.
 - Use semantic commits for all changes.
 - Docs owe updates when behavior changes; the `docs` skill and the TaskCompleted hook say which file.
