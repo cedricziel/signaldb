@@ -32,7 +32,8 @@ signaldb-cli query --sql "SELECT trace_id, span_name, service_name FROM traces L
 `query` takes exactly one language flag; `--sql` runs Arrow-Flight SQL. (The
 other flags — `--promql`, `--logql`, `--traceql`, `--ir` — run the
 corresponding query language and return its native JSON; `--trace-id`
-fetches one trace by ID instead of running a query. `--start`/`--end`
+fetches one trace by ID through [Query IR](querying-ir.md#submitting-a-query)
+with its span links, kind, and status messages. `--start`/`--end`
 switch `--promql`/`--logql` from an instant query to a range query, with
 `--step` as the resolution.) You get a pretty-printed table and a
 `10 row(s) returned.` summary on stderr. All flags can also come from the

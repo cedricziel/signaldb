@@ -3527,6 +3527,10 @@ async fn span_links_and_kind_read_back() {
     let producer_trace = [0xab_u8; 16];
     let consumer = Span {
         kind: SpanKind::Consumer as i32,
+        status: Some(Status {
+            code: 2,
+            message: "delivery failed".into(),
+        }),
         ..span_with_events_and_links("river.work/notify", 1, 1, None, &[], &[producer_trace])
     };
     let plain = span_with_events_and_links("op", 2, 1, None, &[], &[]);
@@ -3567,6 +3571,20 @@ async fn span_links_and_kind_read_back() {
     );
     assert_eq!(rows[1][0], "op");
     assert!(rows[1][2].is_null(), "a span without links: {body}");
+
+    // Use the same projection and full history window as a bare CLI lookup.
+    let id = hex::encode([1_u8; 16]);
+    let document = signaldb_sdk::trace_view::trace_document(&id, "0", "now");
+    let (status, body) = post_ir(&app, document).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let response = serde_json::from_value(body).unwrap();
+    let trace = signaldb_sdk::trace_view::tempo_trace_from_response(&id, response).unwrap();
+    let trace = serde_json::to_value(trace).unwrap();
+    let spans = trace["spanSets"][0]["spans"].as_array().unwrap();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0]["kind"], "Consumer");
+    assert_eq!(spans[0]["statusMessage"], "delivery failed");
+    assert_eq!(spans[0]["links"][0]["traceID"], hex::encode(producer_trace));
 }
 
 /// `match` is traces-only: on logs it is a 400 at validation.

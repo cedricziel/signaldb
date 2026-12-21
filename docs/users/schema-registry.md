@@ -244,6 +244,11 @@ caches each tenant/dataset/signal's resolved types for 30 seconds
 The acceptor's `partial_success` warning reads a separate snapshot on the same
 30-second refresh, so a warning can briefly lag a newly established type.
 
+To inspect a recorded span value, run `signaldb-cli query --trace-id <id>`.
+The CLI preserves typed attribute values in the Tempo JSON format. For
+example, a recorded integer HTTP status appears under
+`attributes["http.response.status_code"].value.intValue`.
+
 ## Add your own conventions
 
 Write a registry document. It is a Weaver semantic-convention file with the

@@ -47,8 +47,7 @@ pub struct QueryArgs {
     /// Execute a native Query IR JSON document (`POST /api/v1/query`).
     #[arg(long)]
     ir: bool,
-    /// Fetch one trace by ID instead of running a query
-    /// (`GET /tempo/api/traces/{trace_id}`).
+    /// Fetch one trace by ID across retained history via Query IR.
     #[arg(long, value_name = "TRACE_ID")]
     trace_id: Option<String>,
 
@@ -85,7 +84,7 @@ pub struct QueryArgs {
     #[arg(long)]
     step: Option<String>,
 
-    /// Router base URL (used by `--promql`/`--logql`/`--traceql`/`--ir`).
+    /// Router base URL (used by `--promql`/`--logql`/`--traceql`/`--ir`/`--trace-id`).
     #[arg(long, env = "SIGNALDB_URL", default_value = "http://localhost:3000")]
     url: String,
     /// Flight endpoint URL (used by `--sql`).
@@ -183,15 +182,23 @@ impl QueryArgs {
         }
     }
 
-    /// `--trace-id`: fetch one trace by ID (`query_single_trace`).
     async fn run_get_trace(&self, trace_id: &str) -> anyhow::Result<()> {
-        let v = self
-            .http_client()?
-            .query_single_trace()
-            .trace_id(trace_id)
-            .send()
-            .await;
-        print_json_response(v.map(|r| r.into_inner()), "query_single_trace")
+        use signaldb_sdk::trace_view::{tempo_trace_from_response, trace_document};
+
+        // Bare IDs have no time hint. Keep older retained traces reachable.
+        let request = serde_json::from_value(trace_document(trace_id, "0", "now"))?;
+        let response = submit_ir(
+            &self.url,
+            self.api_key.as_deref(),
+            self.tenant_id.as_deref(),
+            self.dataset_id.as_deref(),
+            request,
+        )
+        .await?;
+        let trace = tempo_trace_from_response(trace_id, response)
+            .with_context(|| format!("trace {trace_id} not found"))?;
+        println!("{}", serde_json::to_string_pretty(&trace)?);
+        Ok(())
     }
 
     /// Build the SDK HTTP client, carrying bearer/tenant/dataset on every
@@ -977,23 +984,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn trace_id_fetches_one_trace_via_sdk() {
+    async fn trace_id_reports_empty_rows_as_not_found() {
         let mut server = mockito::Server::new_async().await;
         let mock = server
-            .mock("GET", "/tempo/api/traces/abc123")
-            .with_status(200)
+            .mock("POST", "/api/v1/query")
             .with_header("content-type", "application/json")
-            .with_body(
-                r#"{"traceID":"abc123","rootServiceName":"api","rootTraceName":"GET /","durationMs":5,"startTimeUnixNano":"0","spanSets":[]}"#,
-            )
+            .with_body(r#"{"result":"rows","window":{"start_ns":0,"end_ns":1},"rows":[]}"#)
             .create_async()
             .await;
-
         let mut args = sql_args(&server.url(), None);
         args.sql = false;
         args.trace_id = Some("abc123".to_string());
         args.url = server.url();
-        args.run().await.expect("trace fetch succeeds");
+        let err = args.run().await.unwrap_err();
+        assert!(err.to_string().contains("trace abc123 not found"));
         mock.assert_async().await;
     }
 

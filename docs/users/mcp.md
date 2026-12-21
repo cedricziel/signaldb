@@ -3,6 +3,7 @@ audience: user
 type: how-to
 status: living
 sources:
+  - src/signaldb-sdk/src/trace_view.rs
   - src/mcp-server/src/**
   - src/router/src/endpoints/oauth.rs
   - src/common/src/config/mod.rs
@@ -715,6 +716,10 @@ signaldb-cli whoami
 signaldb-cli query --promql 'up' --start 0 --end 3600 --step 15s
 signaldb-cli query --trace-id 4bf92f3577b34da6a3ce929d0e0e4736
 ```
+
+Both clients use the same Query IR fields for span links, kind, events,
+and status messages. Without time hints, `get_trace` searches the last
+30 days. A bare CLI trace ID searches from the Unix epoch through now.
 
 `get_source_context` mirrors `signaldb-cli tenant source-context` — a
 read tool, like `get_trace`/`get_profile`, so any valid key of the tenant
