@@ -18,8 +18,12 @@ fn malformed_queries_are_rejected_with_a_reason() {
         (r#"{service_name="api" level="x"}"#, "expected ',' or '}'"),
         (r#"{service_name}"#, "expected matcher operator"),
         (r#"{service_name=}"#, "expected quoted label value"),
-        (r#"{=}"#, "expected"),
+        (r#"{=}"#, "expected label name, found '='"),
         // Pipeline stages.
+        (
+            r#"{a="b"} | status =~ 5"#,
+            "operator '=~' is not valid for this value type",
+        ),
         (
             r#"{a="b"} |="#,
             "expected a quoted string or ip() after line filter",
@@ -48,13 +52,25 @@ fn malformed_queries_are_rejected_with_a_reason() {
 #[test]
 fn malformed_metric_queries_are_rejected_with_a_reason() {
     let cases: &[(&str, &str)] = &[
+        (
+            r#"sum(rate({a="b"}[5m])"#,
+            "expected ')' to close the aggregation",
+        ),
+        (
+            r#"sum(rate({a="b"}[5m])) / group_left"#,
+            "expected a metric query",
+        ),
+        (
+            r#"sum(rate({a="b"}[5m])) / on (a) group_right (5) vector(1)"#,
+            "expected group_left/group_right, found '5'",
+        ),
         (r#"rate({a="b"})"#, "expected '[' to start a range window"),
         (r#"rate({a="b"}[])"#, "expected a range duration"),
         (
             r#"rate({a="b"}[5m] offset)"#,
             "expected a duration after 'offset'",
         ),
-        (r#"sum by (a) ("#, "expected"),
+        (r#"sum by (a) ("#, "expected a metric query"),
         (r#"not_a_function({a="b"}[5m])"#, "unknown metric function"),
     ];
     for (input, fragment) in cases {
@@ -95,19 +111,6 @@ fn narrow_entry_points_reject_the_other_form() {
     assert!(parse_selector(r#"{service_name="api"} |= "error""#).is_err());
 }
 
-/// `group_left`/`group_right` parse as vector-matching modifiers; the message
-/// names them when they appear where they cannot apply.
-#[test]
-fn vector_matching_modifiers_are_recognised() {
-    let ok =
-        parse_metric_query(r#"sum(rate({a="b"}[5m])) / on (a) group_left sum(rate({c="d"}[5m]))"#);
-    let err = parse_metric_query(r#"sum(rate({a="b"}[5m])) / group_left"#);
-    assert!(
-        ok.is_ok() || err.is_err(),
-        "one of the two group_left paths must be exercised"
-    );
-}
-
 /// The "found X" half of each rejection — reached when the offending token
 /// exists, as opposed to the end-of-input half above. Both branches of every
 /// message matter: a user staring at a query needs to know *which* token the
@@ -116,17 +119,17 @@ fn vector_matching_modifiers_are_recognised() {
 fn rejections_name_the_offending_token() {
     let cases: &[(&str, &str)] = &[
         // A wrong token where a label-format operand belongs.
-        (r#"{a="b"} | label_format 5"#, "found"),
+        (r#"{a="b"} | label_format 5"#, "found '5'"),
         // A wrong token where a label-filter comparison belongs.
-        (r#"{a="b"} | level |= "x""#, "found"),
+        (r#"{a="b"} | level |= "x""#, "found '|='"),
         // A wrong token where a label-filter value belongs.
-        (r#"{a="b"} | level = |"#, "found"),
+        (r#"{a="b"} | level = |"#, "found '|'"),
         // A wrong token closing a stream selector.
-        (r#"{a="b" |"#, "found"),
+        (r#"{a="b" |"#, "found '|'"),
         // A wrong token where a matcher operator belongs.
-        (r#"{a |= "b"}"#, "found"),
+        (r#"{a |= "b"}"#, "found '|='"),
         // A wrong token where a range window belongs.
-        (r#"rate({a="b"} 5m)"#, "found"),
+        (r#"rate({a="b"} 300s)"#, "found '300s'"),
     ];
     for (input, fragment) in cases {
         let err = parse(input).expect_err(&format!("{input:?} should not parse"));
@@ -154,6 +157,10 @@ fn truncation_at_each_expectation_point() {
         r#"sum by ("#,
     ] {
         let err = parse(input).expect_err(&format!("{input:?} should not parse"));
-        assert!(err.line >= 1, "{input:?} should carry a position: {err}");
+        assert_eq!(
+            (err.line, err.col),
+            (1, input.len() as u32 + 1),
+            "{input:?}: {err}"
+        );
     }
 }
