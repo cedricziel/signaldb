@@ -1189,9 +1189,7 @@ async fn promql_labels_endpoint_lists_series_labels() {
 
     assert_eq!(status, StatusCode::OK, "labels: {body}");
     let labels: Vec<String> = serde_json::from_value(body["data"].clone()).unwrap_or_default();
-    assert!(labels.contains(&"__name__".to_string()), "{labels:?}");
-    assert!(labels.contains(&"job".to_string()), "{labels:?}");
-    assert!(labels.contains(&"code".to_string()), "{labels:?}");
+    assert_eq!(labels, ["__name__", "code", "service_name"]);
 }
 
 #[tokio::test]
@@ -1207,7 +1205,7 @@ async fn promql_label_values_endpoint_lists_metric_names() {
 
     assert_eq!(status, StatusCode::OK, "label values: {body}");
     let names: Vec<String> = serde_json::from_value(body["data"].clone()).unwrap_or_default();
-    assert!(names.contains(&"requests".to_string()), "{names:?}");
+    assert_eq!(names, ["latency", "requests"]);
 }
 
 #[tokio::test]
@@ -1251,12 +1249,13 @@ async fn promql_series_endpoint_returns_matching_series() {
     .await;
 
     assert_eq!(status, StatusCode::OK, "series: {body}");
-    let series = body["data"].as_array().cloned().unwrap_or_default();
-    assert!(
-        series.iter().all(|s| s["__name__"] == "requests"),
-        "series should all be requests: {body}"
+    assert_eq!(
+        body["data"],
+        serde_json::json!([
+            {"__name__": "requests", "service_name": "api", "code": "200"},
+            {"__name__": "requests", "service_name": "web", "code": "500"}
+        ])
     );
-    assert_eq!(series.len(), 2, "one series per job: {body}");
 }
 
 /// Percent-encode a raw selector for use as a query-string value.
@@ -1282,7 +1281,7 @@ async fn promql_series_endpoint_name_regex_matches_prefix() {
         series.iter().all(|s| s["__name__"] == "requests"),
         "series should all be requests: {body}"
     );
-    assert_eq!(series.len(), 2, "one series per job: {body}");
+    assert_eq!(series.len(), 2, "expected both requests series: {body}");
 }
 
 #[tokio::test]
@@ -1318,7 +1317,7 @@ async fn promql_series_endpoint_negated_name_regex_excludes_matches() {
         .iter()
         .map(|s| s["__name__"].as_str().unwrap_or(""))
         .collect();
-    assert_eq!(names, vec!["errors"], "{body}");
+    assert_eq!(names, ["errors", "latency"], "{body}");
 }
 
 #[tokio::test]
