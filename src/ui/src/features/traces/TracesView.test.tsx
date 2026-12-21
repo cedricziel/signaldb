@@ -1748,6 +1748,11 @@ describe("TracesView detail", () => {
     const cssVar = () =>
       document.documentElement.style.getPropertyValue("--span-detail-w");
     expect(cssVar()).toBe("320px");
+    // Model an uncapped pane instead of jsdom's fixed 1200px test rect.
+    vi.spyOn(
+      screen.getByRole("complementary", { name: "Span details" }),
+      "getBoundingClientRect",
+    ).mockImplementation(() => new DOMRect(0, 0, parseFloat(cssVar()), 800));
 
     // Dragging left (negative dx) widens the sidebar, which sits to its right.
     fireEvent.pointerDown(resizer, { clientX: 500 });
