@@ -1580,6 +1580,10 @@ the record's `service.version` matches a map in the same tenant and dataset.
 Set that resource attribute in the browser SDK to a unique build ID, such as
 the commit SHA used by CI. Use the same ID for every bundle in that build.
 
+Both examples use `GIT_SHA` as the browser SDK's exact `service.version`.
+For a build from the current checkout, set it with `export GIT_SHA="$(git rev-parse HEAD)"`
+before building and use that value in the SDK configuration.
+
 For Vite, set `build.sourcemap` to `"hidden"`. After building, run this in
 CI with `SIGNALDB_URL`, `SIGNALDB_TENANT_ID`, `SIGNALDB_DATASET_ID` and
 `SIGNALDB_API_KEY` set. Use a dedicated key with `tenant:manage` and no
@@ -1613,7 +1617,8 @@ curl --fail-with-body -X POST \
 ```
 
 A successful upload returns HTTP 204 and replaces any map at that key.
-The router accepts flat v3 JSON up to 16 MiB and one million segments.
+The router accepts flat v3 JSON with up to one million segments. Both the
+upload and the reserialized map must fit within 16 MiB or it returns HTTP 413.
 It drops embedded source contents before writing to the dataset object
 store. Source paths and symbol names remain visible to telemetry readers.
 Maps persist independently of telemetry retention. Configure a lifecycle

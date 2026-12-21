@@ -400,7 +400,8 @@ impl Cli {
             std::fs::File::open(&file)
                 .with_context(|| format!("opening {}", file.display()))?
                 .take(MAX + 1)
-                .read_to_string(&mut map)?;
+                .read_to_string(&mut map)
+                .with_context(|| format!("reading {}", file.display()))?;
             anyhow::ensure!(map.len() <= MAX as usize, "source map exceeds 16 MiB");
             connect
                 .build_client()?
