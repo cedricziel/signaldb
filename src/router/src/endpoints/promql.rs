@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::api_error::ApiError;
 use super::query::DecodedSeries;
+use super::query_shared::{default_step_ns, parse_step_ns, series_from_batches, string_column};
 use crate::RouterAppState;
 use axum::{
     Router,
@@ -26,7 +27,7 @@ use axum::{
 use common::auth::TenantContextExtractor;
 use common::catalog::{AttributeStatsRecord, Catalog};
 use common::query_ir::{Document, ResultEnvelope};
-use datafusion::arrow::array::{Array, Float64Array, RecordBatch, StringArray};
+use datafusion::arrow::array::{Array, Float64Array, RecordBatch};
 use datafusion::arrow::compute::kernels::cast_utils::parse_decimal;
 use datafusion::arrow::datatypes::Decimal128Type;
 use prometheus_api::{
@@ -452,38 +453,6 @@ fn format_value(v: f64) -> String {
     }
 }
 
-fn str_col<'a>(batch: &'a RecordBatch, name: &str) -> Option<&'a StringArray> {
-    batch
-        .column_by_name(name)
-        .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-}
-
-/// Collect the values of a single-string-column result batch.
-fn string_column(batches: &[RecordBatch], column: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for batch in batches {
-        if let Some(col) = str_col(batch, column) {
-            for i in 0..col.len() {
-                if !col.is_null(i) {
-                    out.push(col.value(i).to_string());
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Decode a `series` JSON batch into label maps.
-fn series_from_batches(batches: &[RecordBatch]) -> Vec<HashMap<String, String>> {
-    let mut out = Vec::new();
-    for value in string_column(batches, "series") {
-        if let Ok(series) = serde_json::from_str::<Vec<HashMap<String, String>>>(&value) {
-            out.extend(series);
-        }
-    }
-    out
-}
-
 /// The `query` parameter, trimmed; a missing or blank one is a 400.
 fn required_query(value: &Option<String>) -> Result<String, ApiError> {
     value
@@ -537,30 +506,11 @@ fn parse_timestamp_ns(value: Option<&str>) -> Option<i64> {
         .and_then(|dt| dt.timestamp_nanos_opt())
 }
 
-/// Parse `step` (Go duration or seconds) → nanoseconds.
-fn parse_step_ns(value: Option<&str>) -> Option<i64> {
-    let value = value.map(str::trim).filter(|s| !s.is_empty())?;
-    if let Ok(seconds) = value.parse::<f64>() {
-        return Some((seconds * 1_000_000_000.0) as i64);
-    }
-    // Reuse the LogQL lexer for durations like `30s`, `5m`.
-    let tokens = logql::tokenize(value).ok()?;
-    match tokens.first().map(|t| &t.token) {
-        Some(logql::Token::Duration(d)) => Some(d.as_nanos() as i64),
-        _ => None,
-    }
-}
-
-fn default_step_ns(start: i64, end: i64) -> i64 {
-    let span = (end - start).max(1);
-    (span / 250).max(1_000_000_000)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use datafusion::arrow::array::TimestampNanosecondArray;
+    use datafusion::arrow::array::{StringArray, TimestampNanosecondArray};
     use datafusion::arrow::datatypes::{DataType, Field, Schema, TimeUnit};
     use std::sync::Arc;
 

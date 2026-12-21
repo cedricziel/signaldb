@@ -14,11 +14,13 @@
 mod labels;
 
 use std::collections::HashMap;
-use tracing::Instrument;
 
 use super::api_error::ApiError;
+use super::flight_decode::FlightQuery;
+use super::query_shared::{
+    default_step_ns, parse_step_ns, series_from_batches, str_col, string_column,
+};
 use crate::RouterAppState;
-use arrow_flight::Ticket;
 use axum::{
     Router,
     extract::{Path, Query, State},
@@ -27,9 +29,7 @@ use axum::{
 };
 use common::auth::TenantContextExtractor;
 use common::flight::LogQueryStats;
-use common::flight::transport::ServiceCapability;
 use datafusion::arrow::array::{Array, RecordBatch, StringArray, TimestampNanosecondArray};
-use futures::StreamExt;
 use loki_api::{
     DetectedField, DetectedFieldsResponse, LabelsResponse, LogEntry, QueryResponse, QueryResult,
     SeriesResponse, Stream,
@@ -651,69 +651,13 @@ fn format_value(v: f64) -> String {
     }
 }
 
-/// Parse the `step` parameter (Go duration or seconds) into nanoseconds.
-fn parse_step_ns(value: Option<&str>) -> Option<i64> {
-    let value = value.map(str::trim).filter(|s| !s.is_empty())?;
-    if let Ok(seconds) = value.parse::<f64>() {
-        return Some((seconds * 1_000_000_000.0) as i64);
-    }
-    // Reuse the LogQL lexer for durations like `30s`, `5m`.
-    let tokens = logql::tokenize(value).ok()?;
-    match tokens.first().map(|t| &t.token) {
-        Some(logql::Token::Duration(d)) => Some(d.as_nanos() as i64),
-        _ => None,
-    }
-}
-
-/// A sensible default step when the caller omits one: aim for ~250 points
-/// across the window, at least one second.
-fn default_step_ns(start: i64, end: i64) -> i64 {
-    let span = (end - start).max(1);
-    (span / 250).max(1_000_000_000)
-}
-
 /// Send a Flight ticket to a querier and collect the result batches.
 async fn execute_ticket(
     state: &RouterAppState,
     ticket_content: String,
 ) -> Result<(Vec<RecordBatch>, Option<LogQueryStats>), ApiError> {
-    let (mut client, server_address) = state
-        .service_registry()
-        .get_flight_client_and_address_for_capability(ServiceCapability::QueryExecution)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "Failed to get Flight client for log query");
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "no querier service available",
-            )
-        })?;
-
-    let verb = common::self_monitoring::spans::ticket_verb(&ticket_content).map(str::to_owned);
-    let ticket = Ticket::new(ticket_content);
-    let mut flight_request = tonic::Request::new(ticket);
-    let rpc_span = common::flight::trace_context::do_get_client_span(
-        verb.as_deref(),
-        &mut flight_request,
-        Some(&server_address),
-    );
-    if let Some(key) = &state.config().auth.internal_service_key {
-        common::flight::auth::attach_internal_auth(&mut flight_request, key);
-    }
-
-    let response = client
-        .do_get(flight_request)
-        .instrument(rpc_span.clone())
-        .await
-        .map_err(|e| rpc_span.in_scope(|| ApiError::from_flight(&e, "logs")))?;
-    let stats = LogQueryStats::read(response.metadata());
-    let mut stream = response.into_inner();
-
-    let mut decoded = super::flight_decode::DecodedBatches::new("logs");
-    while let Some(flight_data) = stream.next().await {
-        decoded.push(flight_data.map_err(|e| ApiError::from_flight(&e, "logs"))?)?;
-    }
-    Ok((decoded.finish(), stats))
+    let result = FlightQuery::Logs.execute(state, ticket_content).await?;
+    Ok((result.batches, result.stats))
 }
 
 /// The attribute containers carried on a projected log row, in precedence
@@ -821,39 +765,6 @@ fn label_key(labels: &HashMap<String, String>) -> String {
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join(",")
-}
-
-/// Decode a `series` JSON batch (from `query_logs_series`) into label maps.
-fn series_from_batches(batches: &[RecordBatch]) -> Vec<HashMap<String, String>> {
-    let mut out = Vec::new();
-    for value in string_column(batches, "series") {
-        if let Ok(series) = serde_json::from_str::<Vec<HashMap<String, String>>>(&value) {
-            out.extend(series);
-        }
-    }
-    out
-}
-
-/// Collect the values of a single-string-column result batch.
-fn string_column(batches: &[RecordBatch], column: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for batch in batches {
-        let col = str_col(batch, column);
-        if let Some(col) = col {
-            for i in 0..col.len() {
-                if !col.is_null(i) {
-                    out.push(col.value(i).to_string());
-                }
-            }
-        }
-    }
-    out
-}
-
-fn str_col<'a>(batch: &'a RecordBatch, name: &str) -> Option<&'a StringArray> {
-    batch
-        .column_by_name(name)
-        .and_then(|c| c.as_any().downcast_ref::<StringArray>())
 }
 
 /// Read a timestamp column as nanoseconds, casting from whatever unit the

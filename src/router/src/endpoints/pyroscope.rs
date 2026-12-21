@@ -12,8 +12,8 @@
 //! the JSON results into `pyroscope-api` types.
 
 use super::api_error::ApiError;
+use super::flight_decode::FlightQuery;
 use crate::RouterAppState;
-use arrow_flight::Ticket;
 use axum::{
     Router,
     extract::{Query, State},
@@ -21,15 +21,12 @@ use axum::{
     routing::get,
 };
 use common::auth::TenantContextExtractor;
-use common::flight::transport::ServiceCapability;
 use datafusion::arrow::array::{Array, StringArray};
 use datafusion::arrow::record_batch::RecordBatch;
-use futures::StreamExt;
 use pyroscope_api::{
     Flamebearer, FlamebearerMetadata, LabelsResponse, ProfileType, RenderResponse, Timeline,
 };
 use serde::Deserialize;
-use tracing::Instrument;
 use utoipa::IntoParams;
 
 pub fn router() -> Router<RouterAppState> {
@@ -201,64 +198,22 @@ async fn execute_ticket(
     state: &RouterAppState,
     ticket_content: String,
 ) -> Result<Vec<RecordBatch>, ApiError> {
-    let (mut client, server_address) = state
-        .service_registry()
-        .get_flight_client_and_address_for_capability(ServiceCapability::QueryExecution)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "Failed to get Flight client for profile query");
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "no querier service available",
-            )
-        })?;
-
-    let verb = common::self_monitoring::spans::ticket_verb(&ticket_content).map(str::to_owned);
-    let ticket = Ticket::new(ticket_content);
-    let mut flight_request = tonic::Request::new(ticket);
-    let rpc_span = common::flight::trace_context::do_get_client_span(
-        verb.as_deref(),
-        &mut flight_request,
-        Some(&server_address),
-    );
-    if let Some(key) = &state.config().auth.internal_service_key {
-        common::flight::auth::attach_internal_auth(&mut flight_request, key);
-    }
-
-    let mut stream = client
-        .do_get(flight_request)
-        .instrument(rpc_span.clone())
-        .await
-        .map_err(|e| rpc_span.in_scope(|| flight_status_to_http(&e)))?
-        .into_inner();
-
-    let mut decoded = super::flight_decode::DecodedBatches::new("profiles");
-    while let Some(flight_data) = stream.next().await {
-        decoded.push(flight_data.map_err(|e| flight_status_to_http(&e))?)?;
-    }
-    Ok(decoded.finish())
+    Ok(FlightQuery::Profiles
+        .execute(state, ticket_content)
+        .await?
+        .batches)
 }
 
-/// Map the querier's Flight status onto an HTTP error carrying the
-/// querier's message (#921).
-fn flight_status_to_http(status: &tonic::Status) -> ApiError {
-    common::self_monitoring::spans::record_rpc_result(
-        &tracing::Span::current(),
-        common::self_monitoring::spans::RpcBoundary::Client,
-        status.code(),
-    );
-    let code = match status.code() {
-        tonic::Code::NotFound => StatusCode::NOT_FOUND,
-        tonic::Code::InvalidArgument => StatusCode::BAD_REQUEST,
-        tonic::Code::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
-        tonic::Code::DeadlineExceeded => StatusCode::GATEWAY_TIMEOUT,
-        tonic::Code::PermissionDenied => StatusCode::FORBIDDEN,
-        _ => {
-            tracing::error!(error = %status, "Profile Flight query failed");
-            StatusCode::INTERNAL_SERVER_ERROR
+/// Profiles historically report unsupported operations and failed preconditions
+/// as internal errors. Keep the querier message and the shared RPC recording.
+pub(super) fn flight_status_to_http(status: &tonic::Status) -> ApiError {
+    let error = ApiError::from_flight(status, "profiles");
+    match status.code() {
+        tonic::Code::Unimplemented | tonic::Code::FailedPrecondition => {
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, status.message())
         }
-    };
-    ApiError::new(code, status.message())
+        _ => error,
+    }
 }
 
 /// Collect every value of the (single) string column across batches.
@@ -1082,6 +1037,18 @@ mod tests {
         let err = flight_status_to_http(&status);
         assert_eq!(err.status, StatusCode::BAD_REQUEST);
         assert_eq!(err.message, "unknown sample type 'wall'");
+    }
+
+    #[test]
+    fn profile_errors_preserve_the_legacy_fallback() {
+        for status in [
+            tonic::Status::unimplemented("unsupported"),
+            tonic::Status::failed_precondition("bound"),
+        ] {
+            let err = flight_status_to_http(&status);
+            assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(err.message, status.message());
+        }
     }
 
     // ---- Router-level: error responses carry a JSON body (#921) ----

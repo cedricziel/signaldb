@@ -15,9 +15,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use tracing::Instrument;
-
-use arrow_flight::Ticket;
 use axum::{
     Router,
     extract::State,
@@ -25,7 +22,6 @@ use axum::{
     routing::{get, post},
 };
 use common::auth::{TenantContext, TenantContextExtractor};
-use common::flight::transport::ServiceCapability;
 use common::query_ir::{Literal, ValueType, coerce};
 use common::schema::typed_attributes::{IR_TYPE_METADATA_KEY, RAW_ATTRIBUTE_BAG_IR_TYPE};
 use datafusion::arrow::array::{
@@ -35,11 +31,11 @@ use datafusion::arrow::array::{
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::{DataType, TimeUnit};
 use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
-use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::api_error::ApiError;
+use super::flight_decode::FlightQuery;
 use crate::RouterAppState;
 
 pub fn router() -> Router<RouterAppState> {
@@ -1294,96 +1290,9 @@ pub(super) async fn execute_ticket(
     state: &RouterAppState,
     ticket_content: String,
 ) -> Result<(Vec<RecordBatch>, common::flight::QueryReport), ApiError> {
-    let (mut client, server_address) = state
-        .service_registry()
-        .get_flight_client_and_address_for_capability(ServiceCapability::QueryExecution)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "Failed to get Flight client for IR query");
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "no querier service available",
-            )
-        })?;
-
-    let verb = common::self_monitoring::spans::ticket_verb(&ticket_content).map(str::to_owned);
-    let ticket = Ticket::new(ticket_content);
-    let mut flight_request = tonic::Request::new(ticket);
-    let rpc_span = common::flight::trace_context::do_get_client_span(
-        verb.as_deref(),
-        &mut flight_request,
-        Some(&server_address),
-    );
-    if let Some(key) = &state.config().auth.internal_service_key {
-        common::flight::auth::attach_internal_auth(&mut flight_request, key);
-    }
-
-    // Bound the whole querier round-trip + drain with a deadline so a stalled
-    // querier cannot hold the HTTP request (and connection) open indefinitely.
-    let record_span = rpc_span.clone();
-    tokio::time::timeout(
-        IR_QUERY_TIMEOUT,
-        async move {
-            let mut stream = client
-                .do_get(flight_request)
-                .await
-                .map_err(|e| ApiError::from_flight(&e, "query_ir"))?
-                .into_inner();
-
-            // Bound the buffered result size as well as the time — the deadline
-            // alone would still let one uncapped query (no `limit` stage) buffer an
-            // unbounded result set for up to the timeout.
-            let mut decoded = super::flight_decode::DecodedBatches::new("query_ir");
-            let mut bytes: usize = 0;
-            let mut correlate_report = common::flight::QueryReport::default();
-            while let Some(flight_data) = stream.next().await {
-                let fd = flight_data.map_err(|e| ApiError::from_flight(&e, "query_ir"))?;
-                // The trailer the querier appends reporting a `correlate` stage
-                // (see `common::flight::correlate_report_trailer`) is a
-                // data-free message: recognized and dropped here rather than
-                // handed to the decoder, which expects only schema and
-                // record-batch messages. A malformed payload only loses
-                // the warnings, never the rows already received.
-                if let Some(parsed) =
-                    common::flight::parse_correlate_report_trailer(&fd.app_metadata)
-                {
-                    match parsed {
-                        Ok(report) => correlate_report = report,
-                        Err(e) => tracing::warn!(
-                            error = %e,
-                            "malformed correlate report trailer; ignoring it"
-                        ),
-                    }
-                    continue;
-                }
-                bytes = bytes.saturating_add(fd.data_body.len());
-                if bytes > MAX_IR_RESULT_BYTES {
-                    return Err(ApiError::new(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "IR query result too large; add a `limit` stage or narrow the range",
-                    ));
-                }
-                decoded.push(fd)?;
-            }
-            common::self_monitoring::spans::record_rpc_result(
-                &record_span,
-                common::self_monitoring::spans::RpcBoundary::Client,
-                tonic::Code::Ok,
-            );
-            Ok((decoded.finish(), correlate_report))
-        }
-        .instrument(rpc_span),
-    )
-    .await
-    .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "IR query timed out"))?
+    let result = FlightQuery::Ir.execute(state, ticket_content).await?;
+    Ok((result.batches, result.report))
 }
-
-/// Upper bound on a single IR query's querier round-trip and result drain.
-const IR_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Upper bound on the encoded Flight result a single IR query may buffer, so an
-/// uncapped query cannot exhaust router memory before the deadline fires.
-const MAX_IR_RESULT_BYTES: usize = 256 * 1024 * 1024;
 
 /// Shape RecordBatches into the declared result envelope.
 fn build_envelope(
