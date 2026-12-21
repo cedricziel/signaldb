@@ -683,8 +683,9 @@ async fn test_direct_acceptor_writer_flight() {
     let test_data = create_test_span_data();
     let schema = test_data.schema();
 
-    let flight_data = arrow_flight::utils::batches_to_flight_data(&schema, vec![test_data])
-        .expect("Failed to convert to flight data");
+    let flight_data =
+        arrow_flight::utils::batches_to_flight_data(&schema, std::slice::from_ref(&test_data))
+            .expect("Failed to convert to flight data");
 
     let flight_stream = stream::iter(flight_data.into_iter());
     let put_result = client.do_put(flight_stream).await;

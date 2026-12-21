@@ -266,7 +266,8 @@ mod tests {
         assert!(chunks.len() > 1, "batch must be split for this test");
 
         let flight_data =
-            arrow_flight::utils::batches_to_flight_data(&batch.schema(), chunks).expect("encode");
+            arrow_flight::utils::batches_to_flight_data(&batch.schema(), chunks.iter())
+                .expect("encode");
 
         // First message carries the schema; the rest carry one chunk each.
         for (i, message) in flight_data.iter().enumerate().skip(1) {
