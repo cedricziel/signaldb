@@ -1221,8 +1221,8 @@ pub struct AuthConfig {
     /// network.
     #[serde(default)]
     pub internal_service_key: Option<String>,
-    /// Single-provider OIDC relying-party configuration (change:
-    /// oidc-login). Absent by default: no OIDC surface is exposed and
+    /// OIDC relying-party configuration (change: oidc-login,
+    /// oidc-multiple-providers). Absent by default: no OIDC surface is exposed and
     /// password login is the only door.
     #[serde(default)]
     pub oidc: Option<OidcConfig>,
@@ -1270,7 +1270,7 @@ impl Default for AuthConfig {
 /// `Catalog::sync_oidc_memberships`, as a `granted_by = 'oidc_mapping'`
 /// row that never overwrites a locally-granted membership for the same
 /// tenant.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GroupMapping {
     /// The IdP group name as it appears in the configured `group_claim`.
     pub group: String,
@@ -1292,17 +1292,20 @@ pub enum OidcPrompt {
     SelectAccount,
 }
 
-/// Single-provider OIDC relying-party configuration, parsed from
-/// `[auth.oidc]` (change: oidc-login).
+/// Id of the provider a legacy single `[auth.oidc]` block resolves to.
+pub const DEFAULT_OIDC_PROVIDER_ID: &str = "default";
+
+/// Settings of one OIDC provider (change: oidc-login). Used both as the
+/// per-provider fields of the legacy `[auth.oidc]` block and, via
+/// [`OidcProvider`], inside each `[[auth.oidc.providers]]` entry.
 ///
 /// `issuer_url`/`client_id`/`client_secret` are plain (not `Option`)
 /// strings that default to empty so a section that sets only
 /// `disable_password_login` still parses — [`OidcConfig::validate`] turns
 /// the resulting empty provider fields into a startup error naming the
 /// setting, rather than a generic missing-field error.
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct OidcConfig {
+#[derive(Clone, Default, PartialEq, Serialize)]
+pub struct OidcProviderConfig {
     /// The OIDC issuer URL; provider endpoints are resolved from its
     /// `.well-known/openid-configuration` document, never configured
     /// endpoint-by-endpoint.
@@ -1328,19 +1331,12 @@ pub struct OidcConfig {
     /// Also applies `allowed_email_domains` when linking an existing user by
     /// verified email. Users already linked to the `(issuer, subject)` are
     /// unaffected. Requires `allowed_email_domains`.
-    #[serde(default)]
     pub allowlist_applies_to_linking: bool,
     /// Name of the ID-token/userinfo claim carrying the user's IdP groups.
     /// Required for `group_mappings` to have any effect.
     pub group_claim: Option<String>,
     /// IdP-group-to-tenant-role mapping rules, applied at every login.
-    #[serde(default)]
     pub group_mappings: Vec<GroupMapping>,
-    /// Disables password login for every user when `true`. Only honoured
-    /// when this section also configures a valid provider (design decision
-    /// 7) — see [`OidcConfig::validate`].
-    #[serde(default)]
-    pub disable_password_login: bool,
     /// `prompt` values sent on every authorization request, e.g. `["login"]`
     /// to force re-authentication. Empty sends no `prompt`.
     pub prompt: Vec<OidcPrompt>,
@@ -1353,7 +1349,6 @@ pub struct OidcConfig {
     /// Ends the IdP session on sign-out of an SSO session via OpenID Connect
     /// RP-Initiated Logout. Opt-in because providers reject a
     /// `post_logout_redirect_uri` they have not registered.
-    #[serde(default)]
     pub logout_at_provider: bool,
     /// Where the IdP sends the browser after provider logout. Defaults to
     /// `{[public].api_url}/login`; must be registered with the IdP.
@@ -1363,9 +1358,9 @@ pub struct OidcConfig {
 /// Manual `Debug`: redacts `client_secret` so it can never leak via `{:?}`
 /// logging (e.g. a config dump at startup); every other field is plain
 /// config, not a secret.
-impl std::fmt::Debug for OidcConfig {
+impl std::fmt::Debug for OidcProviderConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OidcConfig")
+        f.debug_struct("OidcProviderConfig")
             .field("issuer_url", &self.issuer_url)
             .field("client_id", &self.client_id)
             .field("client_secret", &"[redacted]")
@@ -1378,7 +1373,6 @@ impl std::fmt::Debug for OidcConfig {
             )
             .field("group_claim", &self.group_claim)
             .field("group_mappings", &self.group_mappings)
-            .field("disable_password_login", &self.disable_password_login)
             .field("prompt", &self.prompt)
             .field("max_age_secs", &self.max_age_secs)
             .field("acr_values", &self.acr_values)
@@ -1388,7 +1382,244 @@ impl std::fmt::Debug for OidcConfig {
     }
 }
 
+impl OidcProviderConfig {
+    /// Validates one provider's settings. `section` names it in errors
+    /// (`[auth.oidc]` or `[auth.oidc.providers.<id>]`).
+    pub fn validate(&self, section: &str) -> Result<(), String> {
+        if self.issuer_url.trim().is_empty() {
+            return Err(format!("{section}.issuer_url must not be empty"));
+        }
+        url::Url::parse(&self.issuer_url)
+            .map_err(|e| format!("{section}.issuer_url is not a valid URL: {e}"))?;
+        if self.client_id.trim().is_empty() {
+            return Err(format!("{section}.client_id must not be empty"));
+        }
+        if self.client_secret.trim().is_empty() {
+            return Err(format!("{section}.client_secret must not be empty"));
+        }
+        if let Some(redirect_url) = &self.redirect_url {
+            url::Url::parse(redirect_url)
+                .map_err(|e| format!("{section}.redirect_url is not a valid URL: {e}"))?;
+        }
+        if let Some(url) = &self.post_logout_redirect_url {
+            url::Url::parse(url).map_err(|e| {
+                format!("{section}.post_logout_redirect_url is not a valid URL: {e}")
+            })?;
+        }
+        if !self.group_mappings.is_empty() && self.group_claim.is_none() {
+            return Err(format!(
+                "{section}.group_mappings is set but group_claim is empty: group mapping \
+                 requires group_claim to name the ID-token/userinfo claim carrying groups"
+            ));
+        }
+        if self.acr_values.iter().any(|v| v.trim().is_empty()) {
+            return Err(format!(
+                "{section}.acr_values must not contain an empty value"
+            ));
+        }
+        if self.allowlist_applies_to_linking && self.allowed_email_domains.is_none() {
+            return Err(format!(
+                "{section}.allowlist_applies_to_linking is set but allowed_email_domains is \
+                 unset: gating linking on the allowlist requires allowed_email_domains"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Implements `Deserialize` for a type built by offering every map key to
+/// `$read` (which yields `true` once it consumed the value) and
+/// skipping the rest. Used instead of `#[serde(flatten)]`, which buffers
+/// values and drops the key path figment puts in its errors
+/// (`auth.oidc.prompt`), so a bad setting would no longer be named.
+macro_rules! deserialize_oidc_map {
+    ($ty:ty, $expecting:literal, |$this:ident, $key:ident, $map:ident| $read:expr) => {
+        impl<'de> Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct MapVisitor;
+                impl<'de> serde::de::Visitor<'de> for MapVisitor {
+                    type Value = $ty;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str($expecting)
+                    }
+
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut $map: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let mut $this = <$ty>::default();
+                        while let Some($key) = $map.next_key::<String>()? {
+                            let handled: bool = $read;
+                            if !handled {
+                                $map.next_value::<serde::de::IgnoredAny>()?;
+                            }
+                        }
+                        Ok($this)
+                    }
+                }
+                deserializer.deserialize_map(MapVisitor)
+            }
+        }
+    };
+}
+
+impl OidcProviderConfig {
+    /// Reads the value for `key` into the matching field. Returns `false`,
+    /// leaving the value unread, when `key` is not a provider setting.
+    fn read_field<'de, A: serde::de::MapAccess<'de>>(
+        &mut self,
+        key: &str,
+        map: &mut A,
+    ) -> Result<bool, A::Error> {
+        match key {
+            "issuer_url" => self.issuer_url = map.next_value()?,
+            "client_id" => self.client_id = map.next_value()?,
+            "client_secret" => self.client_secret = map.next_value()?,
+            "redirect_url" => self.redirect_url = map.next_value()?,
+            "display_name" => self.display_name = map.next_value()?,
+            "allowed_email_domains" => self.allowed_email_domains = map.next_value()?,
+            "allowlist_applies_to_linking" => {
+                self.allowlist_applies_to_linking = map.next_value()?
+            }
+            "group_claim" => self.group_claim = map.next_value()?,
+            "group_mappings" => self.group_mappings = map.next_value()?,
+            "prompt" => self.prompt = map.next_value()?,
+            "max_age_secs" => self.max_age_secs = map.next_value()?,
+            "acr_values" => self.acr_values = map.next_value()?,
+            "logout_at_provider" => self.logout_at_provider = map.next_value()?,
+            "post_logout_redirect_url" => self.post_logout_redirect_url = map.next_value()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+deserialize_oidc_map!(
+    OidcProviderConfig,
+    "an OIDC provider table",
+    |this, key, map| this.read_field(&key, &mut map)?
+);
+
+const OIDC_PROVIDER_FIELDS: &[&str] = &[
+    "id",
+    "issuer_url",
+    "client_id",
+    "client_secret",
+    "redirect_url",
+    "display_name",
+    "allowed_email_domains",
+    "group_claim",
+    "group_mappings",
+    "prompt",
+    "max_age_secs",
+    "acr_values",
+    "logout_at_provider",
+    "post_logout_redirect_url",
+];
+
+deserialize_oidc_map!(
+    OidcProvider,
+    "an [[auth.oidc.providers]] entry",
+    |this, key, map| {
+        if key == "id" {
+            this.id = map.next_value()?;
+            true
+        } else if this.config.read_field(&key, &mut map)? {
+            true
+        } else {
+            return Err(serde::de::Error::unknown_field(&key, OIDC_PROVIDER_FIELDS));
+        }
+    }
+);
+
+deserialize_oidc_map!(OidcConfig, "the [auth.oidc] table", |this, key, map| {
+    match key.as_str() {
+        "providers" => {
+            this.providers = map.next_value()?;
+            true
+        }
+        "disable_password_login" => {
+            this.disable_password_login = map.next_value()?;
+            true
+        }
+        _ => {
+            let handled = this.provider.read_field(&key, &mut map)?;
+            if handled {
+                this.legacy_keys.push(key.clone());
+            }
+            handled
+        }
+    }
+});
+
+/// One `[[auth.oidc.providers]]` entry, and the resolved form the router
+/// consumes for the legacy single block too.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct OidcProvider {
+    /// URL-safe slug, unique across providers; see [`OidcConfig::validate`].
+    pub id: String,
+    #[serde(flatten)]
+    pub config: OidcProviderConfig,
+}
+
+/// OIDC relying-party configuration, parsed from `[auth.oidc]` (change:
+/// oidc-login, oidc-multiple-providers).
+///
+/// Two mutually exclusive forms: the legacy single block, whose
+/// per-provider fields sit directly in `[auth.oidc]` (held in `provider`),
+/// or a `[[auth.oidc.providers]]` list. `disable_password_login` is
+/// deployment-wide and valid in both.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct OidcConfig {
+    /// Settings of the legacy single block; must stay at its defaults when
+    /// `providers` is set.
+    #[serde(flatten)]
+    pub provider: OidcProviderConfig,
+    /// The `[[auth.oidc.providers]]` entries, in configuration order.
+    pub providers: Vec<OidcProvider>,
+    /// Disables password login for every user when `true`. Only honoured
+    /// when this section also configures a valid provider (design decision
+    /// 7) — see [`OidcConfig::validate`].
+    pub disable_password_login: bool,
+    /// Per-provider keys the deserializer read at block level, so the
+    /// mixing error can name them.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub legacy_keys: Vec<String>,
+}
+
+/// Whether two issuer URLs name the same issuer: equal after stripping one
+/// trailing `/` from each.
+pub fn oidc_issuers_match(a: &str, b: &str) -> bool {
+    a.strip_suffix('/').unwrap_or(a) == b.strip_suffix('/').unwrap_or(b)
+}
+
+/// Whether `id` matches `^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`.
+fn is_valid_oidc_provider_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    let alnum = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
+        return false;
+    };
+    bytes.len() <= 32 && alnum(first) && alnum(last) && bytes.iter().all(|b| alnum(b) || *b == b'-')
+}
+
 impl OidcConfig {
+    /// The providers to run: the list entries in configuration order, or the
+    /// legacy single block as one provider with id
+    /// [`DEFAULT_OIDC_PROVIDER_ID`].
+    pub fn resolved_providers(&self) -> Vec<OidcProvider> {
+        if self.providers.is_empty() {
+            vec![OidcProvider {
+                id: DEFAULT_OIDC_PROVIDER_ID.to_string(),
+                config: self.provider.clone(),
+            }]
+        } else {
+            self.providers.clone()
+        }
+    }
+
     /// Validate a configured `[auth.oidc]` section.
     ///
     /// Called whenever the section is present; an absent section (`auth.oidc
@@ -1396,49 +1627,73 @@ impl OidcConfig {
     /// Returns a message naming the offending setting on failure, per the
     /// "Invalid configuration fails hard" scenario.
     pub fn validate(&self) -> Result<(), String> {
-        if self.issuer_url.trim().is_empty() {
-            if self.disable_password_login {
+        if self.providers.is_empty() {
+            if self.provider.issuer_url.trim().is_empty() && self.disable_password_login {
                 return Err(
                     "[auth.oidc].disable_password_login is set but issuer_url is empty: \
                      disabling password login requires a configured OIDC provider"
                         .to_string(),
                 );
             }
-            return Err("[auth.oidc].issuer_url must not be empty".to_string());
+            return self.provider.validate("[auth.oidc]");
         }
-        url::Url::parse(&self.issuer_url)
-            .map_err(|e| format!("[auth.oidc].issuer_url is not a valid URL: {e}"))?;
-        if self.client_id.trim().is_empty() {
-            return Err("[auth.oidc].client_id must not be empty".to_string());
+
+        if self.provider != OidcProviderConfig::default() {
+            let keys = if self.legacy_keys.is_empty() {
+                "[auth.oidc] per-provider settings such as issuer_url".to_string()
+            } else {
+                self.legacy_keys
+                    .iter()
+                    .map(|key| format!("[auth.oidc].{key}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            return Err(format!(
+                "{keys} is set alongside [[auth.oidc.providers]]: move per-provider settings \
+                 into a providers entry"
+            ));
         }
-        if self.client_secret.trim().is_empty() {
-            return Err("[auth.oidc].client_secret must not be empty".to_string());
-        }
-        if let Some(redirect_url) = &self.redirect_url {
-            url::Url::parse(redirect_url)
-                .map_err(|e| format!("[auth.oidc].redirect_url is not a valid URL: {e}"))?;
-        }
-        if let Some(url) = &self.post_logout_redirect_url {
-            url::Url::parse(url).map_err(|e| {
-                format!("[auth.oidc].post_logout_redirect_url is not a valid URL: {e}")
-            })?;
-        }
-        if !self.group_mappings.is_empty() && self.group_claim.is_none() {
-            return Err(
-                "[auth.oidc].group_mappings is set but group_claim is empty: group mapping \
-                 requires group_claim to name the ID-token/userinfo claim carrying groups"
-                    .to_string(),
-            );
-        }
-        if self.acr_values.iter().any(|v| v.trim().is_empty()) {
-            return Err("[auth.oidc].acr_values must not contain an empty value".to_string());
-        }
-        if self.allowlist_applies_to_linking && self.allowed_email_domains.is_none() {
-            return Err(
-                "[auth.oidc].allowlist_applies_to_linking is set but allowed_email_domains is \
-                 unset: gating linking on the allowlist requires allowed_email_domains"
-                    .to_string(),
-            );
+        for (index, entry) in self.providers.iter().enumerate() {
+            if !is_valid_oidc_provider_id(&entry.id) {
+                return Err(format!(
+                    "[[auth.oidc.providers]] entry {} has a missing or malformed id {:?}: \
+                     ids are 1-32 characters of lowercase letters, digits and '-', \
+                     starting and ending with a letter or digit",
+                    index + 1,
+                    entry.id
+                ));
+            }
+            let seen = &self.providers[..index];
+            if seen.iter().any(|p| p.id == entry.id) {
+                return Err(format!(
+                    "[[auth.oidc.providers]] id \"{}\" is used more than once",
+                    entry.id
+                ));
+            }
+            entry
+                .config
+                .validate(&format!("[auth.oidc.providers.{}]", entry.id))?;
+            if let Some(other) = seen
+                .iter()
+                .find(|p| oidc_issuers_match(&p.config.issuer_url, &entry.config.issuer_url))
+            {
+                return Err(format!(
+                    "[auth.oidc.providers.{}] and [auth.oidc.providers.{}] share issuer_url \
+                     \"{}\": each provider needs its own issuer",
+                    other.id, entry.id, entry.config.issuer_url
+                ));
+            }
+            if let Some(redirect_url) = &entry.config.redirect_url
+                && let Some(other) = seen
+                    .iter()
+                    .find(|p| p.config.redirect_url.as_ref() == Some(redirect_url))
+            {
+                return Err(format!(
+                    "[auth.oidc.providers.{}] and [auth.oidc.providers.{}] share redirect_url \
+                     \"{}\": the callback must tell providers apart",
+                    other.id, entry.id, redirect_url
+                ));
+            }
         }
         Ok(())
     }
@@ -4986,26 +5241,29 @@ mod tests {
                 .extract()?;
 
             let oidc = config.auth.oidc.expect("[auth.oidc] parsed");
-            assert_eq!(oidc.issuer_url, "https://idp.example.com");
-            assert_eq!(oidc.client_id, "signaldb");
-            assert_eq!(oidc.client_secret, "s3cret");
+            assert_eq!(oidc.provider.issuer_url, "https://idp.example.com");
+            assert_eq!(oidc.provider.client_id, "signaldb");
+            assert_eq!(oidc.provider.client_secret, "s3cret");
             assert_eq!(
-                oidc.redirect_url.as_deref(),
+                oidc.provider.redirect_url.as_deref(),
                 Some("https://signaldb.example.com/ui/session/oidc/callback")
             );
-            assert_eq!(oidc.display_name.as_deref(), Some("Acme SSO"));
+            assert_eq!(oidc.provider.display_name.as_deref(), Some("Acme SSO"));
             assert_eq!(
-                oidc.allowed_email_domains,
+                oidc.provider.allowed_email_domains,
                 Some(vec!["example.com".to_string()])
             );
-            assert!(oidc.allowlist_applies_to_linking);
-            assert_eq!(oidc.group_claim.as_deref(), Some("groups"));
+            assert!(oidc.provider.allowlist_applies_to_linking);
+            assert_eq!(oidc.provider.group_claim.as_deref(), Some("groups"));
             assert!(oidc.disable_password_login);
-            assert_eq!(oidc.group_mappings.len(), 1);
-            assert_eq!(oidc.group_mappings[0].group, "observability-admins");
-            assert_eq!(oidc.group_mappings[0].tenant, "acme");
+            assert_eq!(oidc.provider.group_mappings.len(), 1);
             assert_eq!(
-                oidc.group_mappings[0].role,
+                oidc.provider.group_mappings[0].group,
+                "observability-admins"
+            );
+            assert_eq!(oidc.provider.group_mappings[0].tenant, "acme");
+            assert_eq!(
+                oidc.provider.group_mappings[0].role,
                 crate::catalog::MembershipRole::Admin
             );
             assert!(oidc.validate().is_ok());
@@ -5031,9 +5289,9 @@ mod tests {
                 .unwrap();
 
             let oidc = config.auth.oidc.expect("[auth.oidc] set via env vars");
-            assert_eq!(oidc.issuer_url, "https://idp.example.com");
-            assert_eq!(oidc.client_id, "signaldb");
-            assert_eq!(oidc.client_secret, "s3cret");
+            assert_eq!(oidc.provider.issuer_url, "https://idp.example.com");
+            assert_eq!(oidc.provider.client_id, "signaldb");
+            assert_eq!(oidc.provider.client_secret, "s3cret");
             assert!(oidc.validate().is_ok());
 
             Ok(())
@@ -5061,11 +5319,11 @@ mod tests {
                 .extract()?;
             let oidc = config.auth.oidc.expect("[auth.oidc] parsed");
             assert_eq!(
-                oidc.prompt,
+                oidc.provider.prompt,
                 vec![OidcPrompt::Login, OidcPrompt::SelectAccount]
             );
-            assert_eq!(oidc.max_age_secs, Some(600));
-            assert_eq!(oidc.acr_values, vec!["mfa", "phr"]);
+            assert_eq!(oidc.provider.max_age_secs, Some(600));
+            assert_eq!(oidc.provider.acr_values, vec!["mfa", "phr"]);
             assert!(oidc.validate().is_ok());
 
             Ok(())
@@ -5089,9 +5347,12 @@ mod tests {
                 .merge(Env::prefixed("SIGNALDB__").split("__"))
                 .extract::<Configuration>()?;
             let oidc = config.auth.oidc.expect("[auth.oidc] set via env vars");
-            assert_eq!(oidc.prompt, vec![OidcPrompt::Login, OidcPrompt::Consent]);
-            assert_eq!(oidc.max_age_secs, Some(300));
-            assert_eq!(oidc.acr_values, vec!["mfa"]);
+            assert_eq!(
+                oidc.provider.prompt,
+                vec![OidcPrompt::Login, OidcPrompt::Consent]
+            );
+            assert_eq!(oidc.provider.max_age_secs, Some(300));
+            assert_eq!(oidc.provider.acr_values, vec!["mfa"]);
 
             Ok(())
         });
@@ -5125,10 +5386,13 @@ mod tests {
     #[test]
     fn oidc_blank_acr_value_is_a_config_error() {
         let config = OidcConfig {
-            issuer_url: "https://idp.example.com".to_string(),
-            client_id: "signaldb".to_string(),
-            client_secret: "s3cret".to_string(),
-            acr_values: vec![" ".to_string()],
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_id: "signaldb".to_string(),
+                client_secret: "s3cret".to_string(),
+                acr_values: vec![" ".to_string()],
+                ..OidcProviderConfig::default()
+            },
             ..OidcConfig::default()
         };
         assert!(config.validate().unwrap_err().contains("acr_values"));
@@ -5149,16 +5413,19 @@ mod tests {
 
     #[test]
     fn oidc_allowlist_applies_to_linking_defaults_to_false() {
-        assert!(!OidcConfig::default().allowlist_applies_to_linking);
+        assert!(!OidcConfig::default().provider.allowlist_applies_to_linking);
     }
 
     #[test]
     fn oidc_allowlist_applies_to_linking_without_allowlist_is_a_config_error() {
         let config = OidcConfig {
-            issuer_url: "https://idp.example.com".to_string(),
-            client_id: "signaldb".to_string(),
-            client_secret: "s3cret".to_string(),
-            allowlist_applies_to_linking: true,
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_id: "signaldb".to_string(),
+                client_secret: "s3cret".to_string(),
+                allowlist_applies_to_linking: true,
+                ..OidcProviderConfig::default()
+            },
             ..OidcConfig::default()
         };
         let err = config.validate().unwrap_err();
@@ -5171,11 +5438,14 @@ mod tests {
     #[test]
     fn oidc_allowlist_applies_to_linking_with_allowlist_is_valid() {
         let config = OidcConfig {
-            issuer_url: "https://idp.example.com".to_string(),
-            client_id: "signaldb".to_string(),
-            client_secret: "s3cret".to_string(),
-            allowed_email_domains: Some(vec!["example.com".to_string()]),
-            allowlist_applies_to_linking: true,
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_id: "signaldb".to_string(),
+                client_secret: "s3cret".to_string(),
+                allowed_email_domains: Some(vec!["example.com".to_string()]),
+                allowlist_applies_to_linking: true,
+                ..OidcProviderConfig::default()
+            },
             ..OidcConfig::default()
         };
         assert!(config.validate().is_ok());
@@ -5184,14 +5454,17 @@ mod tests {
     #[test]
     fn oidc_group_mappings_without_group_claim_is_a_config_error() {
         let config = OidcConfig {
-            issuer_url: "https://idp.example.com".to_string(),
-            client_id: "signaldb".to_string(),
-            client_secret: "s3cret".to_string(),
-            group_mappings: vec![GroupMapping {
-                group: "observability-admins".to_string(),
-                tenant: "acme".to_string(),
-                role: crate::catalog::MembershipRole::Admin,
-            }],
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_id: "signaldb".to_string(),
+                client_secret: "s3cret".to_string(),
+                group_mappings: vec![GroupMapping {
+                    group: "observability-admins".to_string(),
+                    tenant: "acme".to_string(),
+                    role: crate::catalog::MembershipRole::Admin,
+                }],
+                ..OidcProviderConfig::default()
+            },
             ..OidcConfig::default()
         };
         let err = config.validate().unwrap_err();
@@ -5204,8 +5477,11 @@ mod tests {
     #[test]
     fn oidc_missing_client_id_or_secret_is_a_config_error() {
         let missing_client_id = OidcConfig {
-            issuer_url: "https://idp.example.com".to_string(),
-            client_secret: "s3cret".to_string(),
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_secret: "s3cret".to_string(),
+                ..OidcProviderConfig::default()
+            },
             ..OidcConfig::default()
         };
         assert!(
@@ -5216,8 +5492,11 @@ mod tests {
         );
 
         let missing_secret = OidcConfig {
-            issuer_url: "https://idp.example.com".to_string(),
-            client_id: "signaldb".to_string(),
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_id: "signaldb".to_string(),
+                ..OidcProviderConfig::default()
+            },
             ..OidcConfig::default()
         };
         assert!(
@@ -5231,10 +5510,13 @@ mod tests {
     #[test]
     fn oidc_malformed_redirect_url_is_a_config_error() {
         let config = OidcConfig {
-            issuer_url: "https://idp.example.com".to_string(),
-            client_id: "signaldb".to_string(),
-            client_secret: "s3cret".to_string(),
-            redirect_url: Some("not a url".to_string()),
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_id: "signaldb".to_string(),
+                client_secret: "s3cret".to_string(),
+                redirect_url: Some("not a url".to_string()),
+                ..OidcProviderConfig::default()
+            },
             ..OidcConfig::default()
         };
         let err = config.validate().unwrap_err();
@@ -5244,18 +5526,24 @@ mod tests {
     #[test]
     fn oidc_malformed_post_logout_redirect_url_is_a_config_error() {
         let config = OidcConfig {
-            issuer_url: "https://idp.example.com".to_string(),
-            client_id: "signaldb".to_string(),
-            client_secret: "s3cret".to_string(),
-            logout_at_provider: true,
-            post_logout_redirect_url: Some("not a url".to_string()),
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_id: "signaldb".to_string(),
+                client_secret: "s3cret".to_string(),
+                logout_at_provider: true,
+                post_logout_redirect_url: Some("not a url".to_string()),
+                ..OidcProviderConfig::default()
+            },
             ..OidcConfig::default()
         };
         let err = config.validate().unwrap_err();
         assert!(err.contains("post_logout_redirect_url"), "{err}");
 
         let ok = OidcConfig {
-            post_logout_redirect_url: Some("https://signaldb.example.com/login".to_string()),
+            provider: OidcProviderConfig {
+                post_logout_redirect_url: Some("https://signaldb.example.com/login".to_string()),
+                ..config.provider
+            },
             ..config
         };
         assert!(ok.validate().is_ok());
@@ -5264,9 +5552,12 @@ mod tests {
     #[test]
     fn oidc_config_debug_redacts_client_secret() {
         let config = OidcConfig {
-            issuer_url: "https://idp.example.com".to_string(),
-            client_id: "signaldb".to_string(),
-            client_secret: "super-secret-value".to_string(),
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_id: "signaldb".to_string(),
+                client_secret: "super-secret-value".to_string(),
+                ..OidcProviderConfig::default()
+            },
             ..OidcConfig::default()
         };
         let debug = format!("{config:?}");
@@ -5283,9 +5574,12 @@ mod tests {
     #[test]
     fn oidc_malformed_issuer_url_is_a_config_error() {
         let config = OidcConfig {
-            issuer_url: "not a url".to_string(),
-            client_id: "signaldb".to_string(),
-            client_secret: "s3cret".to_string(),
+            provider: OidcProviderConfig {
+                issuer_url: "not a url".to_string(),
+                client_id: "signaldb".to_string(),
+                client_secret: "s3cret".to_string(),
+                ..OidcProviderConfig::default()
+            },
             ..OidcConfig::default()
         };
         assert!(config.validate().unwrap_err().contains("issuer_url"));
@@ -5347,6 +5641,364 @@ mod tests {
         assert!(err.contains("disable_password_login"));
     }
 
+    fn oidc_entry(id: &str, issuer_url: &str) -> OidcProvider {
+        OidcProvider {
+            id: id.to_string(),
+            config: OidcProviderConfig {
+                issuer_url: issuer_url.to_string(),
+                client_id: "signaldb".to_string(),
+                client_secret: "s3cret".to_string(),
+                ..OidcProviderConfig::default()
+            },
+        }
+    }
+
+    fn oidc_list(providers: Vec<OidcProvider>) -> OidcConfig {
+        OidcConfig {
+            providers,
+            ..OidcConfig::default()
+        }
+    }
+
+    /// The hand-written `Deserialize` lists every field by name; an
+    /// exhaustive literal (no `..Default`) makes a new field fail to compile
+    /// here until it is set, and the round trip then fails until
+    /// `read_field` reads it: an entry rejects any key it does not read, so a
+    /// serialized field that is not read fails to deserialize at all.
+    #[test]
+    fn oidc_provider_config_round_trips_every_field() {
+        let config = OidcProvider {
+            id: "corp".to_string(),
+            config: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_id: "signaldb".to_string(),
+                client_secret: "s3cret".to_string(),
+                redirect_url: Some("https://signaldb.example.com/cb".to_string()),
+                display_name: Some("Corp".to_string()),
+                allowed_email_domains: Some(vec!["example.com".to_string()]),
+                allowlist_applies_to_linking: true,
+                group_claim: Some("groups".to_string()),
+                group_mappings: vec![GroupMapping {
+                    group: "ops".to_string(),
+                    tenant: "acme".to_string(),
+                    role: crate::catalog::MembershipRole::Admin,
+                }],
+                prompt: vec![OidcPrompt::Login],
+                max_age_secs: Some(300),
+                acr_values: vec!["mfa".to_string()],
+                logout_at_provider: true,
+                post_logout_redirect_url: Some("https://signaldb.example.com/login".to_string()),
+            },
+        };
+        let parsed: OidcProvider = Figment::from(Serialized::defaults(&config))
+            .extract()
+            .expect("provider round-trips");
+        assert_eq!(parsed, config);
+    }
+
+    #[test]
+    fn oidc_providers_list_parses_from_toml() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "signaldb.toml",
+                r#"
+                [auth.oidc]
+                disable_password_login = true
+
+                [[auth.oidc.providers]]
+                id = "corp"
+                issuer_url = "https://corp.example.com"
+                client_id = "corp-client"
+                client_secret = "corp-secret"
+                group_claim = "groups"
+                group_mappings = [{ group = "admins", tenant = "acme", role = "admin" }]
+
+                [[auth.oidc.providers]]
+                id = "partner"
+                issuer_url = "https://partner.example.com"
+                client_id = "partner-client"
+                client_secret = "partner-secret"
+                max_age_secs = 600
+                "#,
+            )?;
+            let config = Configuration::load_from_path(std::path::Path::new("signaldb.toml"))
+                .expect("a valid providers list must load");
+            let oidc = config.auth.oidc.expect("[auth.oidc] parsed");
+            assert!(oidc.disable_password_login);
+            assert_eq!(oidc.provider, OidcProviderConfig::default());
+
+            let providers = oidc.resolved_providers();
+            let ids: Vec<_> = providers.iter().map(|p| p.id.as_str()).collect();
+            assert_eq!(ids, ["corp", "partner"]);
+            assert_eq!(providers[0].config.issuer_url, "https://corp.example.com");
+            assert_eq!(
+                providers[1].config.issuer_url,
+                "https://partner.example.com"
+            );
+            assert_eq!(providers[0].config.group_mappings.len(), 1);
+            assert_eq!(providers[0].config.group_mappings[0].tenant, "acme");
+            assert!(providers[1].config.group_mappings.is_empty());
+            assert_eq!(providers[1].config.max_age_secs, Some(600));
+
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn oidc_single_block_resolves_to_the_default_provider() {
+        let oidc = OidcConfig {
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_id: "signaldb".to_string(),
+                client_secret: "s3cret".to_string(),
+                ..OidcProviderConfig::default()
+            },
+            ..OidcConfig::default()
+        };
+        let providers = oidc.resolved_providers();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, DEFAULT_OIDC_PROVIDER_ID);
+        assert_eq!(providers[0].config, oidc.provider);
+    }
+
+    #[test]
+    fn oidc_single_block_env_vars_resolve_through_the_flattened_provider() {
+        Jail::expect_with(|jail| {
+            jail.set_env(
+                "SIGNALDB__AUTH__OIDC__ISSUER_URL",
+                "https://idp.example.com",
+            );
+            jail.set_env("SIGNALDB__AUTH__OIDC__CLIENT_ID", "signaldb");
+            jail.set_env("SIGNALDB__AUTH__OIDC__CLIENT_SECRET", "s3cret");
+            jail.set_env("SIGNALDB__AUTH__OIDC__MAX_AGE_SECS", "300");
+            jail.set_env("SIGNALDB__AUTH__OIDC__DISABLE_PASSWORD_LOGIN", "true");
+
+            let config = Figment::from(Serialized::defaults(Configuration::default()))
+                .merge(Env::prefixed("SIGNALDB__").split("__"))
+                .extract::<Configuration>()?;
+            let oidc = config.auth.oidc.expect("[auth.oidc] set via env vars");
+            assert!(oidc.validate().is_ok());
+            let providers = oidc.resolved_providers();
+            assert_eq!(providers.len(), 1);
+            assert_eq!(providers[0].id, DEFAULT_OIDC_PROVIDER_ID);
+            assert_eq!(providers[0].config.issuer_url, "https://idp.example.com");
+            assert_eq!(providers[0].config.client_secret, "s3cret");
+            assert_eq!(providers[0].config.max_age_secs, Some(300));
+            assert!(oidc.disable_password_login);
+
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn oidc_valid_providers_list_validates() {
+        let config = oidc_list(vec![
+            oidc_entry("corp", "https://corp.example.com"),
+            oidc_entry("a", "https://partner.example.com"),
+        ]);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn oidc_mixing_single_block_and_providers_list_is_a_config_error() {
+        let config = OidcConfig {
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                ..OidcProviderConfig::default()
+            },
+            providers: vec![oidc_entry("corp", "https://corp.example.com")],
+            ..OidcConfig::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(
+            err.contains("[auth.oidc]") && err.contains("[[auth.oidc.providers]]"),
+            "{err}"
+        );
+    }
+
+    fn load_oidc_toml(toml: &str) -> Result<Configuration, String> {
+        let mut result = None;
+        Jail::expect_with(|jail| {
+            jail.create_file("signaldb.toml", toml)?;
+            result = Some(
+                Configuration::load_from_path(std::path::Path::new("signaldb.toml"))
+                    .map_err(|e| e.to_string()),
+            );
+            Ok(())
+        });
+        result.expect("jail ran")
+    }
+
+    #[test]
+    fn oidc_unknown_key_in_a_providers_entry_fails_to_load_naming_the_key() {
+        for key in ["alowed_email_domains", "disable_password_login"] {
+            let err = load_oidc_toml(&format!(
+                r#"
+                [[auth.oidc.providers]]
+                id = "corp"
+                issuer_url = "https://corp.example.com"
+                client_id = "c"
+                client_secret = "s"
+                {key} = true
+                "#
+            ))
+            .map(|_| ())
+            .unwrap_err();
+            assert!(err.contains(key), "{key}: {err}");
+        }
+    }
+
+    #[test]
+    fn oidc_unknown_key_at_the_legacy_block_level_is_still_ignored() {
+        let config = load_oidc_toml(
+            r#"
+            [auth.oidc]
+            issuer_url = "https://idp.example.com"
+            client_id = "c"
+            client_secret = "s"
+            some_future_setting = true
+            "#,
+        )
+        .expect("legacy block keeps ignoring unknown keys");
+        assert!(config.auth.oidc.is_some());
+    }
+
+    #[test]
+    fn oidc_mixing_error_names_the_legacy_key_from_toml() {
+        let err = load_oidc_toml(
+            r#"
+            [auth.oidc]
+            client_secret = "s3cret"
+
+            [[auth.oidc.providers]]
+            id = "corp"
+            issuer_url = "https://corp.example.com"
+            client_id = "c"
+            client_secret = "s"
+            "#,
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert!(err.contains("client_secret"), "{err}");
+        assert!(err.contains("[[auth.oidc.providers]]"), "{err}");
+    }
+
+    #[test]
+    fn oidc_mixing_error_names_the_legacy_key_from_env() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "signaldb.toml",
+                r#"
+                [[auth.oidc.providers]]
+                id = "corp"
+                issuer_url = "https://corp.example.com"
+                client_id = "c"
+                client_secret = "s"
+                "#,
+            )?;
+            jail.set_env("SIGNALDB__AUTH__OIDC__CLIENT_SECRET", "s3cret");
+            let err = Configuration::load_from_path(std::path::Path::new("signaldb.toml"))
+                .map(|_| ())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("client_secret"), "{err}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn oidc_duplicate_redirect_url_is_a_config_error_naming_both_ids() {
+        let mut first = oidc_entry("first", "https://a.example.com");
+        let mut second = oidc_entry("second", "https://b.example.com");
+        first.config.redirect_url = Some("https://signaldb.example.com/cb".to_string());
+        second.config.redirect_url = Some("https://signaldb.example.com/cb".to_string());
+        let err = oidc_list(vec![first, second]).validate().unwrap_err();
+        assert!(err.contains("first") && err.contains("second"), "{err}");
+        assert!(err.contains("redirect_url"), "{err}");
+    }
+
+    #[test]
+    fn oidc_issuers_match_ignores_exactly_one_trailing_slash() {
+        assert!(oidc_issuers_match(
+            "https://a.example",
+            "https://a.example/"
+        ));
+        assert!(oidc_issuers_match(
+            "https://a.example/",
+            "https://a.example/"
+        ));
+        assert!(!oidc_issuers_match(
+            "https://a.example//",
+            "https://a.example"
+        ));
+        assert!(!oidc_issuers_match(
+            "https://a.example",
+            "https://b.example"
+        ));
+    }
+
+    #[test]
+    fn oidc_malformed_provider_id_is_a_config_error_naming_the_entry() {
+        let long = "a".repeat(33);
+        for bad in ["Corp_SSO", "", "-corp", "corp-", long.as_str()] {
+            let config = oidc_list(vec![
+                oidc_entry("ok", "https://ok.example.com"),
+                oidc_entry(bad, "https://corp.example.com"),
+            ]);
+            let err = config.validate().unwrap_err();
+            assert!(
+                err.contains("[[auth.oidc.providers]] entry 2"),
+                "id {bad:?}: {err}"
+            );
+        }
+        let longest_valid = "a".repeat(32);
+        assert!(
+            oidc_list(vec![oidc_entry(&longest_valid, "https://a.example.com")])
+                .validate()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn oidc_duplicate_provider_id_is_a_config_error_naming_the_id() {
+        let config = oidc_list(vec![
+            oidc_entry("corp", "https://a.example.com"),
+            oidc_entry("corp", "https://b.example.com"),
+        ]);
+        assert!(config.validate().unwrap_err().contains("\"corp\""));
+    }
+
+    #[test]
+    fn oidc_duplicate_issuer_ignoring_trailing_slash_is_a_config_error_naming_both_ids() {
+        let config = oidc_list(vec![
+            oidc_entry("first", "https://a.example"),
+            oidc_entry("second", "https://a.example/"),
+        ]);
+        let err = config.validate().unwrap_err();
+        assert!(err.contains("first") && err.contains("second"), "{err}");
+    }
+
+    #[test]
+    fn oidc_invalid_field_in_a_list_entry_names_its_section() {
+        let mut entry = oidc_entry("corp", "https://corp.example.com");
+        entry.config.client_id = String::new();
+        let err = oidc_list(vec![entry]).validate().unwrap_err();
+        assert!(
+            err.contains("[auth.oidc.providers.corp].client_id"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn oidc_config_debug_redacts_secrets_of_list_entries() {
+        let mut entry = oidc_entry("corp", "https://corp.example.com");
+        entry.config.client_secret = "super-secret-value".to_string();
+        let debug = format!("{:?}", oidc_list(vec![entry]));
+        assert!(!debug.contains("super-secret-value"), "{debug}");
+        assert!(debug.contains("[redacted]"));
+        assert!(debug.contains("https://corp.example.com"));
+    }
+
     #[test]
     fn demo_disabled_by_default() {
         assert!(!DemoConfig::default().enabled);
@@ -5373,9 +6025,12 @@ mod tests {
 
     fn valid_oidc(disable_password_login: bool) -> OidcConfig {
         OidcConfig {
-            issuer_url: "https://idp.example.com".to_string(),
-            client_id: "signaldb".to_string(),
-            client_secret: "s3cret".to_string(),
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_id: "signaldb".to_string(),
+                client_secret: "s3cret".to_string(),
+                ..OidcProviderConfig::default()
+            },
             disable_password_login,
             ..OidcConfig::default()
         }

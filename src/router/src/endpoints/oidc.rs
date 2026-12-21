@@ -30,7 +30,7 @@ use common::auth::{
     SESSION_TTL, generate_session_token, hash_session_token, session_cookie_header,
 };
 use common::catalog::{MembershipRole, SessionAuthMethod, UserRecord};
-use common::config::{OidcConfig, PublicEndpointsConfig};
+use common::config::{OidcProviderConfig, PublicEndpointsConfig};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -490,7 +490,7 @@ async fn resolve_identity(
     state: &RouterAppState,
     issuer_url: &str,
     identity: &VerifiedIdentity,
-    config: &OidcConfig,
+    config: &OidcProviderConfig,
 ) -> anyhow::Result<Option<UserRecord>> {
     let catalog = state.catalog();
 
@@ -547,7 +547,7 @@ async fn resolve_identity(
 
 /// Whether `email`'s domain passes `[auth.oidc].allowed_email_domains`
 /// (case-insensitive); always true when no allowlist is configured.
-fn email_domain_allowed(config: &OidcConfig, email: &str) -> bool {
+fn email_domain_allowed(config: &OidcProviderConfig, email: &str) -> bool {
     let Some(allowed_domains) = &config.allowed_email_domains else {
         return true;
     };
@@ -603,6 +603,7 @@ mod tests {
     use common::config::{
         ApiKeyConfig, AuthConfig, Configuration, DatasetConfig, OidcPrompt, TenantConfig,
     };
+    use common::config::{OidcConfig, OidcProviderConfig};
     use openidconnect::core::{
         CoreIdToken, CoreIdTokenClaims, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey,
     };
@@ -688,10 +689,13 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
 
     fn oidc_config(issuer_url: String, redirect_url: Option<String>) -> OidcConfig {
         OidcConfig {
-            issuer_url,
-            client_id: "test-client".to_string(),
-            client_secret: "test-client-secret".to_string(),
-            redirect_url,
+            provider: OidcProviderConfig {
+                issuer_url,
+                client_id: "test-client".to_string(),
+                client_secret: "test-client-secret".to_string(),
+                redirect_url,
+                ..OidcProviderConfig::default()
+            },
             ..OidcConfig::default()
         }
     }
@@ -1032,9 +1036,12 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         let server = MockServer::start().await;
         mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
         let config = OidcConfig {
-            prompt: vec![OidcPrompt::Login, OidcPrompt::Consent],
-            max_age_secs: Some(300),
-            acr_values: vec!["mfa".to_string(), "phr".to_string()],
+            provider: OidcProviderConfig {
+                prompt: vec![OidcPrompt::Login, OidcPrompt::Consent],
+                max_age_secs: Some(300),
+                acr_values: vec!["mfa".to_string(), "phr".to_string()],
+                ..oidc_config(server.uri(), Some(REDIRECT_URL.to_string())).provider
+            },
             ..oidc_config(server.uri(), Some(REDIRECT_URL.to_string()))
         };
         let state = test_state(Some(config)).await;
@@ -1603,7 +1610,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         let server = MockServer::start().await;
         mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.allowed_email_domains = Some(vec!["nowhere.example".to_string()]);
+        config.provider.allowed_email_domains = Some(vec!["nowhere.example".to_string()]);
         let state = test_state(Some(config)).await;
         wait_for_ready(&state).await;
 
@@ -1663,7 +1670,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         let server = MockServer::start().await;
         mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.allowed_email_domains = Some(vec!["example.com".to_string()]);
+        config.provider.allowed_email_domains = Some(vec!["example.com".to_string()]);
         let state = test_state(Some(config)).await;
         wait_for_ready(&state).await;
         let catalog = state.catalog().clone();
@@ -1967,8 +1974,9 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         let server = MockServer::start().await;
         mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.allowed_email_domains = Some(allowlist.iter().map(|d| d.to_string()).collect());
-        config.allowlist_applies_to_linking = applies_to_linking;
+        config.provider.allowed_email_domains =
+            Some(allowlist.iter().map(|d| d.to_string()).collect());
+        config.provider.allowlist_applies_to_linking = applies_to_linking;
         let state = test_state(Some(config)).await;
         wait_for_ready(&state).await;
 
@@ -2237,11 +2245,11 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     }
 
     fn require_max_age(config: &mut OidcConfig) {
-        config.max_age_secs = Some(300);
+        config.provider.max_age_secs = Some(300);
     }
 
     fn require_mfa(config: &mut OidcConfig) {
-        config.acr_values = vec!["mfa".to_string(), "phr".to_string()];
+        config.provider.acr_values = vec!["mfa".to_string(), "phr".to_string()];
     }
 
     #[tokio::test]
@@ -2289,7 +2297,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     /// `OidcConfig` that also carries `group_claim`/`group_mappings`, the
     /// shape every mapping test below needs.
     async fn test_state_with_mapping(mut config: OidcConfig) -> RouterAppState {
-        config.group_claim = Some("groups".to_string());
+        config.provider.group_claim = Some("groups".to_string());
         let catalog = Catalog::new("sqlite::memory:").await.unwrap();
         let full_config = Configuration {
             auth: AuthConfig {
@@ -2323,7 +2331,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         let server = MockServer::start().await;
         mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.group_mappings = vec![group_mapping(
+        config.provider.group_mappings = vec![group_mapping(
             "observability-admins",
             "acme",
             MembershipRole::Admin,
@@ -2387,7 +2395,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         let server = MockServer::start().await;
         mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.group_mappings = vec![
+        config.provider.group_mappings = vec![
             group_mapping("org-viewers", "acme", MembershipRole::Viewer),
             group_mapping("org-admins", "acme", MembershipRole::Admin),
         ];
@@ -2447,7 +2455,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         let server = MockServer::start().await;
         mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.group_mappings = vec![
+        config.provider.group_mappings = vec![
             group_mapping("ghost-team", "no-such-tenant", MembershipRole::Admin),
             group_mapping("observability-admins", "acme", MembershipRole::Viewer),
         ];
@@ -2567,7 +2575,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         email: &str,
     ) -> (RouterAppState, String) {
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.group_mappings = vec![group_mapping(
+        config.provider.group_mappings = vec![group_mapping(
             "observability-admins",
             "globex",
             MembershipRole::Admin,
@@ -2811,7 +2819,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         )
         .await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.group_mappings = vec![group_mapping(
+        config.provider.group_mappings = vec![group_mapping(
             "observability-admins",
             "acme",
             MembershipRole::Admin,
@@ -2956,7 +2964,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         )
         .await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.group_mappings = vec![group_mapping(
+        config.provider.group_mappings = vec![group_mapping(
             "observability-admins",
             "globex",
             MembershipRole::Admin,
@@ -3055,7 +3063,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         )
         .await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.group_mappings = vec![group_mapping(
+        config.provider.group_mappings = vec![group_mapping(
             "observability-admins",
             "acme",
             MembershipRole::Viewer,
@@ -3441,8 +3449,8 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         };
         mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], end_session).await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.logout_at_provider = logout_at_provider;
-        config.post_logout_redirect_url = post_logout_redirect_url.map(str::to_string);
+        config.provider.logout_at_provider = logout_at_provider;
+        config.provider.post_logout_redirect_url = post_logout_redirect_url.map(str::to_string);
         let public = PublicEndpointsConfig {
             api_url: Some("https://signaldb.example.com".to_string()),
             ..Default::default()

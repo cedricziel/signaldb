@@ -161,7 +161,14 @@ impl RouterAppState {
 /// 10), so this never blocks or fails construction — an unreachable issuer
 /// leaves the runtime in its `unavailable` state until a retry succeeds.
 fn spawn_oidc_runtime(config: &Configuration) -> Option<Arc<oidc::OidcRuntime>> {
-    config.auth.oidc.clone().map(oidc::OidcRuntime::spawn)
+    let first = config
+        .auth
+        .oidc
+        .as_ref()?
+        .resolved_providers()
+        .into_iter()
+        .next()?;
+    Some(oidc::OidcRuntime::spawn(first.config))
 }
 
 /// Build the GitHub App client, and the source-context service wrapping it,

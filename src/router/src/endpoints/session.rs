@@ -1344,7 +1344,8 @@ mod tests {
     use axum::http::{Request, StatusCode, header};
     use common::catalog::{Catalog, MembershipRole};
     use common::config::{
-        ApiKeyConfig, AuthConfig, Configuration, DatasetConfig, OidcConfig, TenantConfig,
+        ApiKeyConfig, AuthConfig, Configuration, DatasetConfig, OidcConfig, OidcProviderConfig,
+        TenantConfig,
     };
     use serde_json::Value;
     use tower::ServiceExt;
@@ -3207,9 +3208,12 @@ mod tests {
 
     fn oidc_with_password_disabled() -> OidcConfig {
         OidcConfig {
-            issuer_url: "https://idp.example.com".to_string(),
-            client_id: "test-client".to_string(),
-            client_secret: "test-secret".to_string(),
+            provider: OidcProviderConfig {
+                issuer_url: "https://idp.example.com".to_string(),
+                client_id: "test-client".to_string(),
+                client_secret: "test-secret".to_string(),
+                ..OidcProviderConfig::default()
+            },
             disable_password_login: true,
             ..OidcConfig::default()
         }
