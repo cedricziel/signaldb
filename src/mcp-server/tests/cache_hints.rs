@@ -9,46 +9,23 @@
 //! tools/list": `ttlMs` missing, `cacheScope` missing). Assert the fields are
 //! actually populated, not just that the call succeeds.
 
-use rmcp::{
-    ClientHandler, ServiceExt,
-    model::{CacheScope, ClientConfig, ReadResourceRequestParams},
-    service::RunningService,
-};
+mod common;
 
 use mcp_server::apps::TRACE_APP_URI;
-use mcp_server::server::McpServer;
+use rmcp::model::{CacheScope, ReadResourceRequestParams};
 
-#[derive(Clone)]
-struct TestClient;
-
-impl ClientHandler for TestClient {
-    fn get_info(&self) -> ClientConfig {
-        ClientConfig::default()
-    }
-}
-
-async fn connect() -> RunningService<rmcp::RoleClient, TestClient> {
-    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
-
-    tokio::spawn(async move {
-        let server = McpServer::new(
-            "http://router.invalid".to_string(),
-            std::time::Duration::from_secs(5),
-        );
-        if let Ok(running) = server.serve(server_transport).await {
-            let _ = running.waiting().await;
-        }
-    });
-
-    TestClient
-        .serve(client_transport)
-        .await
-        .expect("client connects to the in-memory server")
+#[tokio::test]
+async fn legacy_initialize_omits_cache_hints() {
+    let client = common::connect().await;
+    let result = client.list_tools(None).await.expect("tools/list succeeds");
+    assert_eq!(result.ttl_ms, None);
+    assert_eq!(result.cache_scope, None);
+    client.cancel().await.ok();
 }
 
 #[tokio::test]
 async fn list_tools_result_carries_cache_hints() {
-    let client = connect().await;
+    let client = common::connect_discover().await;
 
     let result = client.list_tools(None).await.expect("tools/list succeeds");
     assert!(
@@ -67,7 +44,7 @@ async fn list_tools_result_carries_cache_hints() {
 
 #[tokio::test]
 async fn list_resources_result_carries_cache_hints() {
-    let client = connect().await;
+    let client = common::connect_discover().await;
 
     let result = client
         .list_resources(None)
@@ -87,7 +64,7 @@ async fn list_resources_result_carries_cache_hints() {
 
 #[tokio::test]
 async fn read_resource_result_carries_cache_hints() {
-    let client = connect().await;
+    let client = common::connect_discover().await;
 
     let result = client
         .read_resource(ReadResourceRequestParams::new(TRACE_APP_URI))

@@ -51,7 +51,8 @@ ignored = [
     "toml_datetime", "toml_parser", "tonic",
     "tower",
     "tower-http", "tracing", "tracing-core", "tracing-log", "tracing-subscriber",
-    "twox-hash", "url", "uuid", "winapi", "windows-sys-26f2e2773eea2a46",
+    "twox-hash", "unicode-normalization", "url", "uuid", "winapi",
+    "windows-sys-26f2e2773eea2a46",
     "windows-sys-d4189bed749088b6", "winnow", "zerocopy", "zeroize",
 ]
 
@@ -166,6 +167,7 @@ tracing-core = { version = "0.1" }
 tracing-log = { version = "0.2", default-features = false, features = ["log-tracer", "std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 twox-hash = { version = "2" }
+unicode-normalization = { version = "0.1" }
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["js", "serde", "v1", "v4"] }
 winnow = { version = "1" }
@@ -280,6 +282,7 @@ tracing-core = { version = "0.1" }
 tracing-log = { version = "0.2", default-features = false, features = ["log-tracer", "std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 twox-hash = { version = "2" }
+unicode-normalization = { version = "0.1" }
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["js", "serde", "v1", "v4"] }
 winnow = { version = "1" }

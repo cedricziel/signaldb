@@ -10277,6 +10277,7 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "twox-hash",
+ "unicode-normalization",
  "url",
  "uuid",
  "winapi",
