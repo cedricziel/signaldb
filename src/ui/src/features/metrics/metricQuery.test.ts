@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emptyQuery, nextRef, parseBuilderState } from "./metricQuery";
+import { emptyQuery, nextRef, parseBuilderState, QUERY_REFS } from "./metricQuery";
 
 describe("nextRef", () => {
   it("assigns letters in order and skips used ones", () => {
@@ -7,11 +7,23 @@ describe("nextRef", () => {
     expect(nextRef([emptyQuery("a")])).toBe("b");
     expect(nextRef([emptyQuery("a"), emptyQuery("c")])).toBe("b");
   });
+
+  it("has no free letter when all references are assigned", () => {
+    expect(nextRef(QUERY_REFS.map(emptyQuery))).toBeUndefined();
+  });
 });
 
 describe("parseBuilderState", () => {
   it("returns null for empty input", () => {
     expect(parseBuilderState("")).toBeNull();
+  });
+
+  it("rejects links with no queries or repeated references", () => {
+    const row = { ref: "a", metric: "up", filters: [] };
+    for (const queries of [[], [row, { ...row, metric: "down" }]]) {
+      const raw = JSON.stringify({ queries, formula: "" });
+      expect(parseBuilderState(raw)).toBeNull();
+    }
   });
 
   it("returns null for malformed JSON", () => {

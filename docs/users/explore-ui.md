@@ -1036,7 +1036,7 @@ the day changes.
 
 ### Formulas across multiple queries
 
-Add more rows with **+ query** — each gets a letter (`a`, `b`, …) — and combine
+Add up to ten rows with **+ query**. Each gets a letter from `a` to `j`. Combine
 them in the **formula** box, e.g. an error rate:
 
 ```
