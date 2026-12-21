@@ -25,6 +25,7 @@
 
 use anyhow::{Context, Result};
 use common::catalog_manager::CatalogManager;
+use compactor::iceberg::object_key;
 use compactor::retention::enforcer::RetentionEnforcer;
 use compactor::retention::metrics::RetentionMetrics;
 use compactor::{
@@ -403,13 +404,13 @@ async fn default_config_compacts_and_reclaims_end_to_end() -> Result<()> {
         .chain(recent_files_before.iter())
     {
         assert!(
-            candidate_paths.contains(expected),
+            candidate_paths.contains(object_key(expected).as_ref()),
             "expected {expected} to be detected as an orphan candidate"
         );
     }
     for live in &live_recent_paths {
         assert!(
-            !candidate_paths.contains(live),
+            !candidate_paths.contains(object_key(live).as_ref()),
             "live file {live} must never be an orphan candidate"
         );
     }

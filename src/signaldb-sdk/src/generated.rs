@@ -8,7 +8,7 @@
 #[allow(unused_imports)]
 pub use progenitor_client::{ByteStream, ClientInfo, Error, ResponseValue};
 #[allow(unused_imports)]
-use progenitor_client::{ClientHooks, OperationInfo, RequestBuilderExt, encode_path};
+use progenitor_client::{ClientHooks, OperationInfo, QueryParam, RequestBuilderExt, encode_path};
 /// Types used as operation parameters and responses.
 #[allow(clippy::all)]
 pub mod types {
@@ -24813,7 +24813,10 @@ impl Client {
     /// `baseurl` is the base URL provided to the internal
     /// `reqwest::Client`, and should include a scheme and hostname,
     /// as well as port and a path stem if applicable.
-    pub fn new(baseurl: &str, inner: crate::retry::RetryPolicy) -> Self {
+    ///
+    /// Returns an error if the `reqwest::Client` cannot be built,
+    /// for example when the TLS backend fails to initialize.
+    pub fn new(baseurl: &str, inner: crate::retry::RetryPolicy) -> Result<Self, reqwest::Error> {
         #[cfg(not(target_arch = "wasm32"))]
         let client = {
             let dur = ::std::time::Duration::from_secs(15u64);
@@ -24823,7 +24826,7 @@ impl Client {
         };
         #[cfg(target_arch = "wasm32")]
         let client = reqwest::ClientBuilder::new();
-        Self::new_with_client(baseurl, client.build().unwrap(), inner)
+        Ok(Self::new_with_client(baseurl, client.build()?, inner))
     }
     /// Construct a new client with an existing `reqwest::Client`,
     /// allowing more control over its configuration.
@@ -26435,7 +26438,7 @@ pub mod builder {
     use super::types;
     #[allow(unused_imports)]
     use super::{
-        ByteStream, ClientHooks, ClientInfo, Error, OperationInfo, RequestBuilderExt,
+        ByteStream, ClientHooks, ClientInfo, Error, OperationInfo, QueryParam, RequestBuilderExt,
         ResponseValue, encode_path,
     };
     /**Builder for [`Client::profiles_by_trace`]
@@ -27297,11 +27300,11 @@ pub mod builder {
                     ::reqwest::header::HeaderValue::from_static("text/plain"),
                 )
                 .body(body)
-                .query(&progenitor_client::QueryParam::new("agent", &agent))
-                .query(&progenitor_client::QueryParam::new("format", &format))
-                .query(&progenitor_client::QueryParam::new("run_id", &run_id))
-                .query(&progenitor_client::QueryParam::new("set", &set))
-                .query(&progenitor_client::QueryParam::new("version", &version))
+                .query(&QueryParam::new("agent", &agent))
+                .query(&QueryParam::new("format", &format))
+                .query(&QueryParam::new("run_id", &run_id))
+                .query(&QueryParam::new("set", &set))
+                .query(&QueryParam::new("version", &version))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -28276,9 +28279,9 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("keys", &keys))
-                .query(&progenitor_client::QueryParam::new("limit", &limit))
-                .query(&progenitor_client::QueryParam::new("prefix", &prefix))
+                .query(&QueryParam::new("keys", &keys))
+                .query(&QueryParam::new("limit", &limit))
+                .query(&QueryParam::new("prefix", &prefix))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -28430,8 +28433,8 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("limit", &limit))
-                .query(&progenitor_client::QueryParam::new("prefix", &prefix))
+                .query(&QueryParam::new("limit", &limit))
+                .query(&QueryParam::new("prefix", &prefix))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -28596,9 +28599,9 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("keys", &keys))
-                .query(&progenitor_client::QueryParam::new("limit", &limit))
-                .query(&progenitor_client::QueryParam::new("prefix", &prefix))
+                .query(&QueryParam::new("keys", &keys))
+                .query(&QueryParam::new("limit", &limit))
+                .query(&QueryParam::new("prefix", &prefix))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -31610,8 +31613,8 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("end", &end))
-                .query(&progenitor_client::QueryParam::new("start", &start))
+                .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("start", &start))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -31682,8 +31685,8 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("end", &end))
-                .query(&progenitor_client::QueryParam::new("start", &start))
+                .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("start", &start))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -31785,10 +31788,10 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("direction", &direction))
-                .query(&progenitor_client::QueryParam::new("limit", &limit))
-                .query(&progenitor_client::QueryParam::new("query", &query))
-                .query(&progenitor_client::QueryParam::new("time", &time))
+                .query(&QueryParam::new("direction", &direction))
+                .query(&QueryParam::new("limit", &limit))
+                .query(&QueryParam::new("query", &query))
+                .query(&QueryParam::new("time", &time))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -31916,12 +31919,12 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("direction", &direction))
-                .query(&progenitor_client::QueryParam::new("end", &end))
-                .query(&progenitor_client::QueryParam::new("limit", &limit))
-                .query(&progenitor_client::QueryParam::new("query", &query))
-                .query(&progenitor_client::QueryParam::new("start", &start))
-                .query(&progenitor_client::QueryParam::new("step", &step))
+                .query(&QueryParam::new("direction", &direction))
+                .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("limit", &limit))
+                .query(&QueryParam::new("query", &query))
+                .query(&QueryParam::new("start", &start))
+                .query(&QueryParam::new("step", &step))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -32054,7 +32057,7 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("client_id", &client_id))
+                .query(&QueryParam::new("client_id", &client_id))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -32147,8 +32150,8 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("end", &end))
-                .query(&progenitor_client::QueryParam::new("start", &start))
+                .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("start", &start))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -32219,8 +32222,8 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("end", &end))
-                .query(&progenitor_client::QueryParam::new("start", &start))
+                .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("start", &start))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -32297,8 +32300,8 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("query", &query))
-                .query(&progenitor_client::QueryParam::new("time", &time))
+                .query(&QueryParam::new("query", &query))
+                .query(&QueryParam::new("time", &time))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -32412,10 +32415,10 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("end", &end))
-                .query(&progenitor_client::QueryParam::new("query", &query))
-                .query(&progenitor_client::QueryParam::new("start", &start))
-                .query(&progenitor_client::QueryParam::new("step", &step))
+                .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("query", &query))
+                .query(&QueryParam::new("start", &start))
+                .query(&QueryParam::new("step", &step))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -32514,9 +32517,9 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("from", &from))
-                .query(&progenitor_client::QueryParam::new("label", &label))
-                .query(&progenitor_client::QueryParam::new("until", &until))
+                .query(&QueryParam::new("from", &from))
+                .query(&QueryParam::new("label", &label))
+                .query(&QueryParam::new("until", &until))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -32604,9 +32607,9 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("from", &from))
-                .query(&progenitor_client::QueryParam::new("label", &label))
-                .query(&progenitor_client::QueryParam::new("until", &until))
+                .query(&QueryParam::new("from", &from))
+                .query(&QueryParam::new("label", &label))
+                .query(&QueryParam::new("until", &until))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -32696,9 +32699,9 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("from", &from))
-                .query(&progenitor_client::QueryParam::new("label", &label))
-                .query(&progenitor_client::QueryParam::new("until", &until))
+                .query(&QueryParam::new("from", &from))
+                .query(&QueryParam::new("label", &label))
+                .query(&QueryParam::new("until", &until))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -32838,22 +32841,13 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("from", &from))
-                .query(&progenitor_client::QueryParam::new("leftFrom", &left_from))
-                .query(&progenitor_client::QueryParam::new(
-                    "leftUntil",
-                    &left_until,
-                ))
-                .query(&progenitor_client::QueryParam::new("query", &query))
-                .query(&progenitor_client::QueryParam::new(
-                    "rightFrom",
-                    &right_from,
-                ))
-                .query(&progenitor_client::QueryParam::new(
-                    "rightUntil",
-                    &right_until,
-                ))
-                .query(&progenitor_client::QueryParam::new("until", &until))
+                .query(&QueryParam::new("from", &from))
+                .query(&QueryParam::new("leftFrom", &left_from))
+                .query(&QueryParam::new("leftUntil", &left_until))
+                .query(&QueryParam::new("query", &query))
+                .query(&QueryParam::new("rightFrom", &right_from))
+                .query(&QueryParam::new("rightUntil", &right_until))
+                .query(&QueryParam::new("until", &until))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -32993,22 +32987,13 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("from", &from))
-                .query(&progenitor_client::QueryParam::new("leftFrom", &left_from))
-                .query(&progenitor_client::QueryParam::new(
-                    "leftUntil",
-                    &left_until,
-                ))
-                .query(&progenitor_client::QueryParam::new("query", &query))
-                .query(&progenitor_client::QueryParam::new(
-                    "rightFrom",
-                    &right_from,
-                ))
-                .query(&progenitor_client::QueryParam::new(
-                    "rightUntil",
-                    &right_until,
-                ))
-                .query(&progenitor_client::QueryParam::new("until", &until))
+                .query(&QueryParam::new("from", &from))
+                .query(&QueryParam::new("leftFrom", &left_from))
+                .query(&QueryParam::new("leftUntil", &left_until))
+                .query(&QueryParam::new("query", &query))
+                .query(&QueryParam::new("rightFrom", &right_from))
+                .query(&QueryParam::new("rightUntil", &right_until))
+                .query(&QueryParam::new("until", &until))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -33170,20 +33155,14 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("end", &end))
-                .query(&progenitor_client::QueryParam::new("limit", &limit))
-                .query(&progenitor_client::QueryParam::new(
-                    "max_duration",
-                    &max_duration,
-                ))
-                .query(&progenitor_client::QueryParam::new(
-                    "min_duration",
-                    &min_duration,
-                ))
-                .query(&progenitor_client::QueryParam::new("q", &q))
-                .query(&progenitor_client::QueryParam::new("spss", &spss))
-                .query(&progenitor_client::QueryParam::new("start", &start))
-                .query(&progenitor_client::QueryParam::new("tags", &tags))
+                .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("limit", &limit))
+                .query(&QueryParam::new("max_duration", &max_duration))
+                .query(&QueryParam::new("min_duration", &min_duration))
+                .query(&QueryParam::new("q", &q))
+                .query(&QueryParam::new("spss", &spss))
+                .query(&QueryParam::new("start", &start))
+                .query(&QueryParam::new("tags", &tags))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -33294,8 +33273,8 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("end", &end))
-                .query(&progenitor_client::QueryParam::new("start", &start))
+                .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("start", &start))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -33369,8 +33348,8 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("end", &end))
-                .query(&progenitor_client::QueryParam::new("start", &start))
+                .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("start", &start))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -33479,12 +33458,9 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("end", &end))
-                .query(&progenitor_client::QueryParam::new(
-                    "include_profiles",
-                    &include_profiles,
-                ))
-                .query(&progenitor_client::QueryParam::new("start", &start))
+                .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("include_profiles", &include_profiles))
+                .query(&QueryParam::new("start", &start))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -33595,9 +33571,9 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("end", &end))
-                .query(&progenitor_client::QueryParam::new("q", &q))
-                .query(&progenitor_client::QueryParam::new("start", &start))
+                .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("q", &q))
+                .query(&QueryParam::new("start", &start))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -33690,9 +33666,9 @@ pub mod builder {
                     ::reqwest::header::ACCEPT,
                     ::reqwest::header::HeaderValue::from_static("application/json"),
                 )
-                .query(&progenitor_client::QueryParam::new("end", &end))
-                .query(&progenitor_client::QueryParam::new("scope", &scope))
-                .query(&progenitor_client::QueryParam::new("start", &start))
+                .query(&QueryParam::new("end", &end))
+                .query(&QueryParam::new("scope", &scope))
+                .query(&QueryParam::new("start", &start))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -33789,16 +33765,10 @@ pub mod builder {
             let mut request = client
                 .client
                 .get(url)
-                .query(&progenitor_client::QueryParam::new("code", &code))
-                .query(&progenitor_client::QueryParam::new(
-                    "installation_id",
-                    &installation_id,
-                ))
-                .query(&progenitor_client::QueryParam::new(
-                    "setup_action",
-                    &setup_action,
-                ))
-                .query(&progenitor_client::QueryParam::new("state", &state))
+                .query(&QueryParam::new("code", &code))
+                .query(&QueryParam::new("installation_id", &installation_id))
+                .query(&QueryParam::new("setup_action", &setup_action))
+                .query(&QueryParam::new("state", &state))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -34103,9 +34073,9 @@ pub mod builder {
             let mut request = client
                 .client
                 .get(url)
-                .query(&progenitor_client::QueryParam::new("code", &code))
-                .query(&progenitor_client::QueryParam::new("error", &error))
-                .query(&progenitor_client::QueryParam::new("state", &state))
+                .query(&QueryParam::new("code", &code))
+                .query(&QueryParam::new("error", &error))
+                .query(&QueryParam::new("state", &state))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
@@ -34160,7 +34130,7 @@ pub mod builder {
             let mut request = client
                 .client
                 .get(url)
-                .query(&progenitor_client::QueryParam::new("redirect", &redirect))
+                .query(&QueryParam::new("redirect", &redirect))
                 .headers(header_map)
                 .build()?;
             let info = OperationInfo {
