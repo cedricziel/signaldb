@@ -67,6 +67,8 @@ skill's domain, not this one. The `[auth]` TOML surface lives in
 
 ## Gotchas not in the docs above
 
+- Pass the monolith's shared catalog to the acceptor. A new in-memory pool
+  cannot authenticate the key provisioned by the router at startup.
 - Tenant/dataset creation must stay one transaction: for a database tenant,
   `resolve_database_tenant` fails closed (`403`) if the resolved dataset has
   no `datasets` row. `Catalog::upsert_tenant_with_default_dataset` therefore

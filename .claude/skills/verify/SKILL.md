@@ -93,6 +93,21 @@ SIGNALDB__MCP__ROUTER_URL=http://localhost:3000 \
 
 ## Drive it
 
+### Default discovery and first boot
+
+Run this from the repository root with the service ports free, before starting
+the configured monolith above. The `dev` tenant suppresses default key
+generation. Bootstrap ignores `_system` because it is the configured
+self-monitoring tenant. The file-backed catalog can hide isolated pools.
+
+```bash
+python3 scripts/test-default-monolith.py target/ci-test/signaldb
+```
+
+The test starts the binary in a fresh directory without a config or SignalDB
+environment overrides. It uses the generated default tenant key to ingest an
+OTLP log, checks the matching Query IR row, then stops the process.
+
 ### Query IR (first-party read path)
 
 ```bash

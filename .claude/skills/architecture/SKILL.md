@@ -25,6 +25,9 @@ Read `docs/architecture/fdap.md` for what each of Flight/DataFusion/Arrow/
 Parquet does and where SignalDB deviates from canonical FDAP (Iceberg table
 format, WAL in front of the columnar path, semconv-based semantics).
 
+The monolith shares the router's service catalog across all registrations.
+Each service keeps its own heartbeat. The Iceberg catalog is separate.
+
 For the native Query IR (`POST /api/v1/query`), read
 `docs/users/querying-ir.md` (document shape, pipeline stages, envelopes,
 multi-query formulas, pagination) and

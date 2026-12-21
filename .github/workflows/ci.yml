@@ -1145,7 +1145,7 @@ jobs:
       - name: Test deployment
         run: |
           if [ "${{ matrix.deployment }}" = "monolithic" ]; then
-            timeout 5s ./target/release/signaldb || echo "Monolithic test completed"
+            python3 scripts/test-default-monolith.py ./target/release/signaldb
           else
             # One binary, one service per subcommand (openspec: multi-call-binary)
             timeout 3s ./target/release/signaldb acceptor &

@@ -85,9 +85,23 @@ pub async fn init_acceptor_resources(
     grpc_addr: std::net::SocketAddr,
     wal_dir: std::path::PathBuf,
 ) -> Result<AcceptorResources, anyhow::Error> {
+    // Initialize service bootstrap for catalog-based discovery
+    let service_bootstrap =
+        ServiceBootstrap::from_bind_addr(config, ServiceType::Acceptor, grpc_addr)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to initialize service bootstrap: {e}"))?;
+
+    init_acceptor_resources_with_bootstrap(service_bootstrap, wal_dir).await
+}
+
+/// Build both OTLP servers' resources from an existing acceptor registration.
+pub async fn init_acceptor_resources_with_bootstrap(
+    service_bootstrap: ServiceBootstrap,
+    wal_dir: std::path::PathBuf,
+) -> Result<AcceptorResources, anyhow::Error> {
     // Keep a copy for the storage usage refresher, which needs the full
     // configuration to open the Iceberg catalog.
-    let full_config = config.clone();
+    let full_config = service_bootstrap.config().clone();
     let processors_config = full_config.processors.clone();
     let attribute_limits = Arc::new(attribute_limits::TenantAttributeLimits::new(
         &full_config.acceptor,
@@ -96,12 +110,6 @@ pub async fn init_acceptor_resources(
     let retry_dedup = Arc::new(handler::RetryDedup::new(
         full_config.acceptor.retry_dedup_window,
     ));
-
-    // Initialize service bootstrap for catalog-based discovery
-    let service_bootstrap =
-        ServiceBootstrap::from_bind_addr(config, ServiceType::Acceptor, grpc_addr)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to initialize service bootstrap: {e}"))?;
 
     // Extract catalog and auth config BEFORE moving service_bootstrap into InMemoryFlightTransport
     let catalog = Arc::new(service_bootstrap.catalog().clone());

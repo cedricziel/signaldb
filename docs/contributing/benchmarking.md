@@ -58,6 +58,11 @@ them on every core PR:
 cargo test --profile ci-test --workspace --all-features --bench '*' --no-fail-fast
 ```
 
+For an authenticated ingest-to-query check against the built binary, use
+`python3 scripts/test-default-monolith.py target/release/signaldb` with the
+default ports free. This is the monolithic deployment test in CI. Its polling
+interval and startup time make it unsuitable for measuring query latency.
+
 | Crate               | Bench target                  | Measures                                                                                                                                          |
 | ------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `common`            | `ingest_and_wal`              | Acceptor CPU per OTLP trace request: protobuf decode + OTLP→Arrow; WAL `record_batch_to_bytes`/`bytes_to_record_batch` round-trip                 |
