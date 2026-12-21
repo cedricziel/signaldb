@@ -702,6 +702,12 @@ impl IcebergTableWriter {
         // residue, then coerce onto the table's exact Arrow schema. Off-type
         // placements are surfaced only once the commit lands, so a retried
         // call never double counts them.
+        let promotions = common::iceberg::evolution::promoted_attrs_of(current_schema);
+        let target = current_schema
+            .fields()
+            .iter()
+            .map(|f| f.name.clone())
+            .collect::<Vec<_>>();
         let mut off_type_counts = OffTypeCounts::new();
         let mut transformed = Vec::new();
         for ((id, batch), parsed) in prepared_batches.into_iter().zip(parsed_containers) {
@@ -714,7 +720,9 @@ impl IcebergTableWriter {
                 &table_name,
             )
             .and_then(|(batch, counts)| {
-                coerce_batch_to_schema(batch, &target_schema).map(|batch| (batch, counts))
+                let batch = coerce_batch_to_schema(batch, &target_schema)?;
+                common::attrs::promotion::materialize(batch, &promotions, &target)
+                    .map(|batch| (batch, counts))
             });
             match prepared {
                 Ok((batch, counts)) => {
@@ -2437,6 +2445,54 @@ mod tests {
             "warns once per (level, key) per process: {:?}",
             warnings.messages()
         );
+    }
+
+    #[tokio::test]
+    async fn typed_promotion_writes_sparse_values_and_blooms() {
+        use common::schema::type_authority::CanonicalType;
+        use datafusion::arrow::array::{BooleanArray, Int64Array};
+        use opentelemetry_proto::tonic::common::v1::any_value::Value;
+
+        let manager = create_test_catalog_manager().await;
+        let table = create_typed_traces_table(&manager, "promo", "local", false).await;
+        common::iceberg::evolution::add_promoted_attr_columns(
+            manager.catalog(),
+            table.identifier(),
+            &[(
+                AttributeLevel::Record,
+                "attempt".into(),
+                CanonicalType::Int64,
+            )],
+        )
+        .await
+        .unwrap();
+        let (authority, _) = test_type_authority().await;
+        let mut writer =
+            writer_for(&manager, table, "promo", "local").with_type_authority(authority);
+        writer.reload_table().await.unwrap();
+        assert_eq!(
+            writer.table.metadata().properties["write.parquet.bloom-filter-enabled.column.attr_record_attempt"],
+            "true"
+        );
+        let entries = vec![
+            (
+                uuid::Uuid::new_v4(),
+                wire_trace_batch(1, vec![("attempt", Value::IntValue(7))]),
+            ),
+            (uuid::Uuid::new_v4(), wire_trace_batch(2, vec![])),
+        ];
+        writer
+            .append_batches_with_marker("w", entries)
+            .await
+            .unwrap();
+        let batches = scan_batches(&writer.table).await;
+        for (span, expected) in [("0101010101010101", Some(7)), ("0202020202020202", None)] {
+            let (batch, row) = find_row_by_span_id(&batches, span);
+            let values = typed_column::<Int64Array>(&batch, "attr_record_attempt");
+            assert_eq!(values.is_valid(row).then(|| values.value(row)), expected);
+            let complete = typed_column::<BooleanArray>(&batch, "__complete_attr_record_attempt");
+            assert!(complete.is_valid(row) && complete.value(row));
+        }
     }
 
     /// End-to-end proof for task 4.3 (warm containment index): a typed

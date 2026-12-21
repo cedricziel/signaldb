@@ -1245,12 +1245,16 @@ Requires iceberg-rust rev >= 96f28c18; earlier revisions resolved `current_schem
 
 ### Typed promoted attribute columns
 
-Attribute promotion adds a redundant typed copy of one (attribute level, key) home: a nullable column `attr_<level>_<key>` for level `resource`, `scope`, or `record`, typed as the key's canonical type (`String` → string, `Int64` → long, `Float64` → double, `Bool` → boolean). The per-type map stays the key's only canonical home and keeps every value, so dropping the column (demotion) is a metadata-only commit that loses nothing. The writer never fills these columns; the compactor backfills them from the level's typed map at rewrite.
+Attribute promotion adds a redundant typed copy of one (attribute level, key) home: a nullable column `attr_<level>_<key>` for level `resource`, `scope`, or `record`, typed as the key's canonical type (`String` → string, `Int64` → long, `Float64` → double, `Bool` → boolean). The per-type map stays the key's only canonical home and keeps every value, so dropping the column (demotion) is a metadata-only commit that loses nothing. The writer copies values from the level's typed map at ingest. The compactor uses the same operation to backfill existing files during rewrites.
 
 - **Naming**: a key made of lowercase alphanumeric segments joined by single `.` or `_` gets a readable name, with `.` → `_` and `_` → `__` (`http.request.method` → `attr_record_http_request_method`, `http.response.status_code` → `attr_record_http_response_status__code`). Any other key gets `attr_<level>_<sanitized stem>___<8-hex FNV-1a hash>`.
 - **Origin in `doc`**: each column's field `doc` records its (level, key). A name already held by a column of another origin is never retyped; the promotion is skipped with a warning.
 - **Field ids** go past both the schema tree's maximum and `last_column_id`, and a dropped id is never reused.
 - **Querying**: the IR reads `coalesce(promoted, home)` per level and uses a promoted column only when it has the canonical Arrow type. The dialects that lower to the IR resolve attributes the same way; the non-IR fallback paths read `label_<key>` directly and never `attr_*`.
+
+Each promotion adds a nullable Boolean column named `__complete_attr_<level>_<key>` and enables a Parquet bloom filter on the value column. The writer and compactor set the flag to true after copying the key, including on rows where it is absent. Older files may already contain an empty value column. Their missing or null flag keeps the map fallback active. The next active promotion pass adds missing flags to existing promotions. Demotion removes both columns and the bloom property.
+
+For equality on a single typed home, the IR adds `flag IS NULL OR promoted = literal` alongside the ordinary comparison. Iceberg can skip a whole file when the flag has no nulls and numeric bounds exclude the literal. For strings and booleans, SignalDB records only counts in the manifest because the pinned Iceberg writer can report the first row group's bounds for a whole file. Parquet retains per-group statistics for all four types, so it can still skip individual groups or every group in a file. A partially backfilled group retains the fallback for every unmarked row. Comparisons across multiple levels keep the original precedence rules.
 
 The decision and demotion rules are operator-facing: see [Attribute Promotion](../operations/compactor/operations.md#attribute-promotion).
 

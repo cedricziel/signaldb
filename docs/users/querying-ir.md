@@ -617,10 +617,17 @@ record → scope → resource order, and a promoted column is used only when it
 exists with the canonical type. The **result set and result types of a query
 do not depend on whether a field is currently promoted**; a test holds this
 for every scalar canonical type, filters, aggregations, and a key sent at two
-levels. Promotion is pure performance upside: `=`, `!=`, `<`, `<=`, `>`, `>=`
-filters on a promoted attribute let the engine skip row groups using the
-column's statistics, which works where the key is present in every row of a
-row group. `in` and `between` do not use this rewrite. An attribute's canonical
+levels.
+
+An equality filter on a single promoted level can skip row groups even
+when some rows lack the key. For example, `log.env = "prod"` can skip a
+fully backfilled group containing only `"staging"` and missing values.
+For older or partially backfilled data, the engine still checks the typed
+map wherever the copy may be incomplete. Numeric equality can also skip
+entire files using Iceberg bounds. Filters that combine levels keep the
+usual record → scope → resource precedence.
+
+An attribute's canonical
 type is picked, in order: a config pin, else a semantic-convention type hint
 (from the resource/scope `schema_url`'s semconv registry), else the type of
 the first value ever observed for it — and never changes once established.
