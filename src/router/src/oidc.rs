@@ -7,9 +7,9 @@
 //! (`GET /ui/session/oidc/{start,callback}`) lives in
 //! `crate::endpoints::oidc`.
 //!
-//! Every outbound call to the IdP (discovery, JWKS, token exchange) is a
-//! boundary surface and goes through [`TracedHttpClient`], the single call
-//! site that opens an HTTP client span via
+//! Every outbound call to the IdP (discovery, JWKS, token exchange,
+//! userinfo) is a boundary surface and goes through [`TracedHttpClient`], the
+//! single call site that opens an HTTP client span via
 //! `common::self_monitoring::spans::http_client_span`.
 
 use std::future::Future;
@@ -27,12 +27,13 @@ use openidconnect::core::{
     CoreRevocableToken, CoreRevocationErrorResponse, CoreTokenIntrospectionResponse, CoreTokenType,
 };
 use openidconnect::{
-    AdditionalClaims, AsyncHttpClient, AuthenticationContextClass, AuthorizationCode,
+    AccessToken, AdditionalClaims, AsyncHttpClient, AuthenticationContextClass, AuthorizationCode,
     ClaimsVerificationError, Client, ClientId, ClientSecret, CsrfToken, EmptyExtraTokenFields,
-    EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpRequest, HttpResponse, IdToken,
-    IdTokenClaims, IdTokenFields, IdTokenVerifier, IssuerUrl, JsonWebKeySet, JsonWebKeySetUrl,
-    Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, SignatureVerificationError,
-    StandardErrorResponse, StandardTokenResponse, TokenResponse,
+    EndUserEmail, EndUserName, EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpRequest,
+    HttpResponse, IdToken, IdTokenClaims, IdTokenFields, IdTokenVerifier, IssuerUrl, JsonWebKeySet,
+    JsonWebKeySetUrl, LocalizedClaim, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
+    PkceCodeVerifier, RedirectUrl, Scope, SignatureVerificationError, StandardErrorResponse,
+    StandardTokenResponse, SubjectIdentifier, TokenResponse, UserInfoClaims, UserInfoError,
 };
 use sha2::Sha256;
 use tokio::sync::RwLock;
@@ -327,7 +328,7 @@ pub fn verify_pending_login(client_secret: &str, cookie_value: &str) -> Option<P
 }
 
 /// Wraps `openidconnect::reqwest::Client` so every outbound call the OIDC RP
-/// flow makes (discovery, JWKS, token exchange) opens a boundary span
+/// flow makes (discovery, JWKS, token exchange, userinfo) opens a boundary span
 /// through [`http_client_span`] — the only outbound HTTP calls this module
 /// makes all go through one `call()`, so this is the single wrapper needed.
 pub struct TracedHttpClient(openidconnect::reqwest::Client);
@@ -424,6 +425,8 @@ pub enum ExchangeError {
     Claims(String),
     #[error("JWKS refetch failed: {0}")]
     JwksRefetch(String),
+    #[error("userinfo request failed: {0}")]
+    UserInfo(String),
 }
 
 impl DiscoveredProvider {
@@ -531,7 +534,58 @@ impl DiscoveredProvider {
             .await
             .map_err(|e| ExchangeError::TokenRequest(e.to_string()))?;
         let id_token = token_response.id_token().ok_or(ExchangeError::NoIdToken)?;
-        self.verify(id_token, nonce, http_client, group_claim).await
+        let (subject, claims) = self
+            .verify(id_token, nonce, http_client, group_claim)
+            .await?;
+        let claims = if claims.needs_userinfo(group_claim) {
+            self.fill_from_userinfo(
+                claims,
+                &subject,
+                token_response.access_token().clone(),
+                http_client,
+                group_claim,
+            )
+            .await?
+        } else {
+            claims
+        };
+        Ok(claims.into_identity(subject))
+    }
+
+    /// Fill the claims the ID token lacks from userinfo, if discovery
+    /// advertised it. Fails closed when groups are missing: the login-time
+    /// sync would read an empty set as "lost every group" and revoke mapped
+    /// memberships.
+    async fn fill_from_userinfo(
+        &self,
+        claims: AssertedClaims,
+        subject: &SubjectIdentifier,
+        access_token: AccessToken,
+        http_client: &TracedHttpClient,
+        group_claim: Option<&str>,
+    ) -> Result<AssertedClaims, ExchangeError> {
+        let Ok(request) = self.client.user_info(access_token, Some(subject.clone())) else {
+            return Ok(claims);
+        };
+        let result: Result<UserInfoClaims<GroupAwareClaims, CoreGenderClaim>, _> =
+            request.request_async(http_client).await;
+        match result {
+            Ok(userinfo) => {
+                Ok(claims.fill_gaps(AssertedClaims::from_userinfo(&userinfo, group_claim)))
+            }
+            Err(error) => {
+                let untrusted = matches!(error, UserInfoError::ClaimsVerification(_));
+                if untrusted || claims.lacks_groups(group_claim) {
+                    return Err(ExchangeError::UserInfo(error.to_string()));
+                }
+                tracing::warn!(
+                    issuer = %self.issuer.as_str(),
+                    error = %error,
+                    "OIDC userinfo request failed; continuing with ID-token claims"
+                );
+                Ok(claims)
+            }
+        }
     }
 
     async fn verify(
@@ -540,10 +594,10 @@ impl DiscoveredProvider {
         nonce: &Nonce,
         http_client: &TracedHttpClient,
         group_claim: Option<&str>,
-    ) -> Result<VerifiedIdentity, ExchangeError> {
+    ) -> Result<(SubjectIdentifier, AssertedClaims), ExchangeError> {
         let verifier = self.build_verifier().await;
         match id_token.claims(&verifier, nonce) {
-            Ok(claims) => return Ok(extract_identity(claims, group_claim)),
+            Ok(claims) => return Ok(AssertedClaims::from_id_token(claims, group_claim)),
             Err(ClaimsVerificationError::SignatureVerification(
                 SignatureVerificationError::NoMatchingKey,
             )) => {
@@ -560,7 +614,7 @@ impl DiscoveredProvider {
         let verifier = self.build_verifier().await;
         id_token
             .claims(&verifier, nonce)
-            .map(|claims| extract_identity(claims, group_claim))
+            .map(|claims| AssertedClaims::from_id_token(claims, group_claim))
             .map_err(claims_error)
     }
 
@@ -629,35 +683,121 @@ fn allowed_id_token_algs(advertised: &[CoreJwsSigningAlgorithm]) -> Vec<CoreJwsS
     }
 }
 
-/// Read the configured group claim out of the token's additional claims
-/// (task 3.2): tolerates the claim being absent (empty groups), a single
-/// string, or an array of strings; any other JSON shape also yields no
-/// groups rather than an error, since a malformed claim should degrade to
-/// "no mapping applies" rather than fail the whole login.
-fn extract_groups(additional_claims: &GroupAwareClaims, group_claim: Option<&str>) -> Vec<String> {
-    let Some(claim_name) = group_claim else {
-        return Vec::new();
-    };
-    match additional_claims.0.get(claim_name) {
-        Some(serde_json::Value::Array(values)) => values
+/// Read the configured group claim out of a claim set's additional claims:
+/// `None` when no group claim is configured or the claim is
+/// absent, so the caller can tell "not asserted" from "no groups". A single
+/// string or an array of strings yields those groups; any other JSON shape
+/// yields no groups rather than an error, since a malformed claim should
+/// degrade to "no mapping applies" rather than fail the whole login.
+fn extract_groups(
+    additional_claims: &GroupAwareClaims,
+    group_claim: Option<&str>,
+) -> Option<Vec<String>> {
+    let value = additional_claims.0.get(group_claim?)?;
+    Some(match value {
+        serde_json::Value::Array(values) => values
             .iter()
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect(),
-        Some(serde_json::Value::String(s)) => vec![s.clone()],
+        serde_json::Value::String(s) => vec![s.clone()],
         _ => Vec::new(),
-    }
+    })
 }
 
-fn extract_identity(claims: &GroupsIdTokenClaims, group_claim: Option<&str>) -> VerifiedIdentity {
-    VerifiedIdentity {
-        subject: claims.subject().as_str().to_string(),
-        email: claims.email().map(|e| e.as_str().to_string()),
-        email_verified: claims.email_verified().unwrap_or(false),
-        name: claims
-            .name()
-            .and_then(|n| n.get(None))
-            .map(|n| n.as_str().to_string()),
-        groups: extract_groups(claims.additional_claims(), group_claim),
+/// The identity claims one source (ID token or userinfo) asserted, `None`
+/// where it asserted nothing, so the userinfo fallback can fill only gaps.
+#[derive(Debug, PartialEq)]
+struct AssertedClaims {
+    email: Option<String>,
+    email_verified: Option<bool>,
+    name: Option<String>,
+    groups: Option<Vec<String>>,
+}
+
+impl AssertedClaims {
+    fn from_parts(
+        email: Option<&EndUserEmail>,
+        email_verified: Option<bool>,
+        name: Option<&LocalizedClaim<EndUserName>>,
+        additional: &GroupAwareClaims,
+        group_claim: Option<&str>,
+    ) -> Self {
+        Self {
+            email: email.map(|e| e.as_str().to_string()),
+            email_verified,
+            name: name
+                .and_then(|n| n.get(None))
+                .map(|n| n.as_str().to_string()),
+            groups: extract_groups(additional, group_claim),
+        }
+    }
+
+    fn from_id_token(
+        claims: &GroupsIdTokenClaims,
+        group_claim: Option<&str>,
+    ) -> (SubjectIdentifier, Self) {
+        let asserted = Self::from_parts(
+            claims.email(),
+            claims.email_verified(),
+            claims.name(),
+            claims.additional_claims(),
+            group_claim,
+        );
+        (claims.subject().clone(), asserted)
+    }
+
+    fn from_userinfo(
+        claims: &UserInfoClaims<GroupAwareClaims, CoreGenderClaim>,
+        group_claim: Option<&str>,
+    ) -> Self {
+        let standard = claims.standard_claims();
+        Self::from_parts(
+            standard.email(),
+            standard.email_verified(),
+            standard.name(),
+            claims.additional_claims(),
+            group_claim,
+        )
+    }
+
+    /// Whether the login needs a claim this set lacks: the email and its
+    /// verification flag for linking, and the group claim when configured.
+    fn needs_userinfo(&self, group_claim: Option<&str>) -> bool {
+        self.email.is_none() || self.email_verified.is_none() || self.lacks_groups(group_claim)
+    }
+
+    fn lacks_groups(&self, group_claim: Option<&str>) -> bool {
+        group_claim.is_some() && self.groups.is_none()
+    }
+
+    /// Keep every claim `self` asserted and take the rest from `fallback`.
+    /// `email_verified` stays paired with the email it describes, so a
+    /// fallback flag never vouches for a different address.
+    fn fill_gaps(self, fallback: Self) -> Self {
+        let fallback_vouches = fallback.email.is_some()
+            && self
+                .email
+                .as_ref()
+                .is_none_or(|ours| Some(ours) == fallback.email.as_ref());
+        let email_verified = self
+            .email_verified
+            .or(fallback.email_verified.filter(|_| fallback_vouches));
+        Self {
+            email: self.email.or(fallback.email),
+            email_verified,
+            name: self.name.or(fallback.name),
+            groups: self.groups.or(fallback.groups),
+        }
+    }
+
+    fn into_identity(self, subject: SubjectIdentifier) -> VerifiedIdentity {
+        VerifiedIdentity {
+            subject: subject.as_str().to_string(),
+            email: self.email,
+            email_verified: self.email_verified.unwrap_or(false),
+            name: self.name,
+            groups: self.groups.unwrap_or_default(),
+        }
     }
 }
 
@@ -848,7 +988,8 @@ DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
         token: &GroupsIdToken,
     ) -> Result<VerifiedIdentity, ExchangeError> {
         let nonce = Nonce::new(TEST_NONCE.to_string());
-        provider.verify(token, &nonce, &http_client(), None).await
+        let (subject, claims) = provider.verify(token, &nonce, &http_client(), None).await?;
+        Ok(claims.into_identity(subject))
     }
 
     fn id_token_claims(issuer: &str, nonce: &str) -> serde_json::Value {
@@ -1117,6 +1258,76 @@ DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
             chrono::Utc::now().timestamp() + CLOCK_SKEW_LEEWAY_SECS + 30,
         );
         assert!(verify_pending_login("s3cret", &cookie).is_none());
+    }
+
+    fn asserted(
+        email: Option<&str>,
+        verified: Option<bool>,
+        groups: Option<&[&str]>,
+    ) -> AssertedClaims {
+        AssertedClaims {
+            email: email.map(str::to_string),
+            email_verified: verified,
+            name: None,
+            groups: groups.map(|g| g.iter().map(|s| s.to_string()).collect()),
+        }
+    }
+
+    #[test]
+    fn fill_gaps_keeps_id_token_values_over_userinfo() {
+        let id_token = AssertedClaims {
+            name: Some("From ID token".to_string()),
+            ..asserted(Some("id@example.com"), Some(false), Some(&["id-group"]))
+        };
+        let userinfo = AssertedClaims {
+            name: Some("From userinfo".to_string()),
+            ..asserted(Some("ui@example.com"), Some(true), Some(&["ui-group"]))
+        };
+        let merged = id_token.fill_gaps(userinfo);
+        assert_eq!(
+            merged,
+            AssertedClaims {
+                name: Some("From ID token".to_string()),
+                ..asserted(Some("id@example.com"), Some(false), Some(&["id-group"]))
+            }
+        );
+    }
+
+    #[test]
+    fn fill_gaps_takes_only_missing_claims_from_userinfo() {
+        let merged = asserted(None, None, None).fill_gaps(asserted(
+            Some("ui@example.com"),
+            Some(true),
+            Some(&["ui-group"]),
+        ));
+        assert_eq!(
+            merged,
+            asserted(Some("ui@example.com"), Some(true), Some(&["ui-group"]))
+        );
+    }
+
+    #[test]
+    fn fill_gaps_applies_userinfo_email_verified_only_to_the_same_email() {
+        let other_email = asserted(Some("id@example.com"), None, None).fill_gaps(asserted(
+            Some("ui@example.com"),
+            Some(true),
+            None,
+        ));
+        assert_eq!(other_email.email_verified, None);
+
+        let no_email = asserted(Some("id@example.com"), None, None).fill_gaps(asserted(
+            None,
+            Some(true),
+            None,
+        ));
+        assert_eq!(no_email.email_verified, None);
+
+        let same_email = asserted(Some("id@example.com"), None, None).fill_gaps(asserted(
+            Some("id@example.com"),
+            Some(true),
+            None,
+        ));
+        assert_eq!(same_email.email_verified, Some(true));
     }
 
     #[test]

@@ -72,8 +72,12 @@ dsn = "sqlite://.data/signaldb.db"
 # allowed_email_domains = ["example.com"]
 #
 # Map IdP groups to tenant memberships, re-applied at every login. group_claim
-# names the ID-token/userinfo claim carrying the user's groups and is REQUIRED
-# for group_mappings to have any effect. Mapped memberships coexist with
+# names the claim carrying the user's groups and is REQUIRED for group_mappings
+# to have any effect. It is read from the ID token; when the ID token lacks it
+# (or email/email_verified) and discovery advertises a userinfo_endpoint, the
+# userinfo response fills the gap (ID-token values win). If that userinfo call
+# fails while the group claim is needed, the login is refused rather than
+# revoking mapped memberships. Mapped memberships coexist with
 # locally-granted ones (effective role = higher); a lost group revokes only the
 # mapped row; mapping never grants instance-admin; a rule naming a nonexistent
 # tenant is skipped with a warning rather than blocking login.
