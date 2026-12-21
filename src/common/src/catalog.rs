@@ -997,11 +997,15 @@ impl Catalog {
                     revoked_at TEXT,
                     auth_method TEXT,
                     oidc_issuer TEXT,
+                    oidc_sid TEXT,
+                    oidc_subject TEXT,
                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 )"#;
                 query(create_user_sessions).execute(pool).await?;
                 ensure_sqlite_text_column(pool, "user_sessions", "auth_method").await?;
                 ensure_sqlite_text_column(pool, "user_sessions", "oidc_issuer").await?;
+                ensure_sqlite_text_column(pool, "user_sessions", "oidc_sid").await?;
+                ensure_sqlite_text_column(pool, "user_sessions", "oidc_subject").await?;
 
                 // Indexes for user/membership/session tables
                 query(
@@ -1011,6 +1015,16 @@ impl Catalog {
                 .await?;
                 query(
                     "CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)",
+                )
+                .execute(pool)
+                .await?;
+                query(
+                    "CREATE INDEX IF NOT EXISTS idx_user_sessions_oidc_sid ON user_sessions(oidc_issuer, oidc_sid) WHERE revoked_at IS NULL",
+                )
+                .execute(pool)
+                .await?;
+                query(
+                    "CREATE INDEX IF NOT EXISTS idx_user_sessions_oidc_subject ON user_sessions(oidc_issuer, oidc_subject) WHERE revoked_at IS NULL",
                 )
                 .execute(pool)
                 .await?;
@@ -1587,13 +1601,21 @@ impl Catalog {
                     expires_at TIMESTAMPTZ NOT NULL,
                     revoked_at TIMESTAMPTZ,
                     auth_method TEXT,
-                    oidc_issuer TEXT
+                    oidc_issuer TEXT,
+                    oidc_sid TEXT,
+                    oidc_subject TEXT
                 )"#;
                 query(create_user_sessions).execute(pool).await?;
                 query("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS auth_method TEXT")
                     .execute(pool)
                     .await?;
                 query("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS oidc_issuer TEXT")
+                    .execute(pool)
+                    .await?;
+                query("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS oidc_sid TEXT")
+                    .execute(pool)
+                    .await?;
+                query("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS oidc_subject TEXT")
                     .execute(pool)
                     .await?;
 
@@ -1605,6 +1627,16 @@ impl Catalog {
                 .await?;
                 query(
                     "CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)",
+                )
+                .execute(pool)
+                .await?;
+                query(
+                    "CREATE INDEX IF NOT EXISTS idx_user_sessions_oidc_sid ON user_sessions(oidc_issuer, oidc_sid) WHERE revoked_at IS NULL",
+                )
+                .execute(pool)
+                .await?;
+                query(
+                    "CREATE INDEX IF NOT EXISTS idx_user_sessions_oidc_subject ON user_sessions(oidc_issuer, oidc_subject) WHERE revoked_at IS NULL",
                 )
                 .execute(pool)
                 .await?;
@@ -3223,6 +3255,57 @@ pub struct TenantMembershipRecord {
     pub created_at: DateTime<Utc>,
 }
 
+/// How a login session was established, and for SSO sessions the identity
+/// the provider asserted.
+#[derive(Debug, Clone, Copy)]
+pub enum SessionOrigin<'a> {
+    /// Recorded without an auth method (programmatic and legacy sessions).
+    Unspecified,
+    Password,
+    /// The `Option`s are `None` for SSO sessions created before they were
+    /// recorded; `sid` is `None` when the ID token carried no session ID.
+    Oidc {
+        issuer: Option<&'a str>,
+        sid: Option<&'a str>,
+        subject: Option<&'a str>,
+    },
+}
+
+impl<'a> SessionOrigin<'a> {
+    fn auth_method(&self) -> Option<SessionAuthMethod> {
+        match self {
+            SessionOrigin::Unspecified => None,
+            SessionOrigin::Password => Some(SessionAuthMethod::Password),
+            SessionOrigin::Oidc { .. } => Some(SessionAuthMethod::Oidc),
+        }
+    }
+
+    /// `(issuer, sid, subject)` as stored.
+    fn oidc_identity(&self) -> (Option<&'a str>, Option<&'a str>, Option<&'a str>) {
+        match *self {
+            SessionOrigin::Oidc {
+                issuer,
+                sid,
+                subject,
+            } => (issuer, sid, subject),
+            _ => (None, None, None),
+        }
+    }
+}
+
+/// The sessions an OIDC back-channel logout token names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OidcLogoutTarget {
+    /// The provider session `sid`, narrowed to `subject` when the token also
+    /// carried one.
+    Session {
+        sid: String,
+        subject: Option<String>,
+    },
+    /// Every session of `subject` at the issuer.
+    Subject(String),
+}
+
 /// User session record from database (token stored as hash only)
 #[derive(Debug, Clone)]
 pub struct UserSessionRecord {
@@ -3237,6 +3320,11 @@ pub struct UserSessionRecord {
     /// for password sessions and for SSO sessions created before it was
     /// recorded.
     pub oidc_issuer: Option<String>,
+    /// The provider's session ID (`sid` claim) for an SSO session, when the
+    /// ID token carried one; matched by back-channel logout.
+    pub oidc_sid: Option<String>,
+    /// The provider's subject (`sub` claim) for an SSO session.
+    pub oidc_subject: Option<String>,
 }
 
 /// A dynamically-registered OAuth client (RFC 7591). SignalDB registers only
@@ -3388,6 +3476,8 @@ fn session_from_sqlite_row(r: &sqlx::sqlite::SqliteRow) -> Result<UserSessionRec
         revoked_at: revoked_at.map(|s| parse_rfc3339(&s)).transpose()?,
         auth_method: auth_method_from_text(r.get("auth_method")),
         oidc_issuer: r.get("oidc_issuer"),
+        oidc_sid: r.get("oidc_sid"),
+        oidc_subject: r.get("oidc_subject"),
     })
 }
 
@@ -3408,6 +3498,8 @@ fn session_from_pg_row(r: &sqlx::postgres::PgRow) -> UserSessionRecord {
         revoked_at: r.get("revoked_at"),
         auth_method: auth_method_from_text(r.get("auth_method")),
         oidc_issuer: r.get("oidc_issuer"),
+        oidc_sid: r.get("oidc_sid"),
+        oidc_subject: r.get("oidc_subject"),
     }
 }
 
@@ -5945,25 +6037,25 @@ impl Catalog {
     /// Create a login session for a user with a random UUID id.
     ///
     /// `token_hash` is the hash of the session token; the plaintext token
-    /// is never stored. `auth_method` records how the session was
-    /// established so logout can tell SSO sessions apart; `oidc_issuer` is
-    /// the issuer of the provider that signed an SSO user in.
+    /// is never stored. `origin` records how the session was established so
+    /// logout can tell SSO sessions apart, and for SSO the provider identity.
     pub async fn create_user_session(
         &self,
         user_id: &str,
         token_hash: &str,
         expires_at: DateTime<Utc>,
-        auth_method: Option<SessionAuthMethod>,
-        oidc_issuer: Option<&str>,
+        origin: SessionOrigin<'_>,
     ) -> Result<UserSessionRecord, sqlx::Error> {
+        let auth_method = origin.auth_method();
+        let (oidc_issuer, oidc_sid, oidc_subject) = origin.oidc_identity();
         let session_id = Uuid::new_v4().to_string();
         let now = Utc::now();
 
         match self {
             Catalog::Sqlite(pool) => {
                 let stmt = r#"
-                INSERT INTO user_sessions (id, token_hash, user_id, created_at, expires_at, auth_method, oidc_issuer)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO user_sessions (id, token_hash, user_id, created_at, expires_at, auth_method, oidc_issuer, oidc_sid, oidc_subject)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 "#;
                 query(stmt)
                     .bind(&session_id)
@@ -5973,13 +6065,15 @@ impl Catalog {
                     .bind(expires_at.to_rfc3339())
                     .bind(auth_method.map(|m| m.as_str()))
                     .bind(oidc_issuer)
+                    .bind(oidc_sid)
+                    .bind(oidc_subject)
                     .execute(pool)
                     .await?;
             }
             Catalog::Postgres(pool) => {
                 let stmt = r#"
-                INSERT INTO user_sessions (id, token_hash, user_id, created_at, expires_at, auth_method, oidc_issuer)
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                INSERT INTO user_sessions (id, token_hash, user_id, created_at, expires_at, auth_method, oidc_issuer, oidc_sid, oidc_subject)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                 "#;
                 query(stmt)
                     .bind(&session_id)
@@ -5989,6 +6083,8 @@ impl Catalog {
                     .bind(expires_at)
                     .bind(auth_method.map(|m| m.as_str()))
                     .bind(oidc_issuer)
+                    .bind(oidc_sid)
+                    .bind(oidc_subject)
                     .execute(pool)
                     .await?;
             }
@@ -6003,6 +6099,8 @@ impl Catalog {
             revoked_at: None,
             auth_method,
             oidc_issuer: oidc_issuer.map(str::to_string),
+            oidc_sid: oidc_sid.map(str::to_string),
+            oidc_subject: oidc_subject.map(str::to_string),
         })
     }
 
@@ -6074,7 +6172,7 @@ impl Catalog {
                 // immediately.
                 let row = query(
                     r#"
-                    SELECT s.id, s.token_hash, s.user_id, s.created_at, s.expires_at, s.revoked_at, s.auth_method, s.oidc_issuer
+                    SELECT s.id, s.token_hash, s.user_id, s.created_at, s.expires_at, s.revoked_at, s.auth_method, s.oidc_issuer, s.oidc_sid, s.oidc_subject
                     FROM user_sessions s
                     JOIN users u ON u.id = s.user_id
                     WHERE s.token_hash = ?
@@ -6092,7 +6190,7 @@ impl Catalog {
             Catalog::Postgres(pool) => {
                 let row = query(
                     r#"
-                    SELECT s.id, s.token_hash, s.user_id, s.created_at, s.expires_at, s.revoked_at, s.auth_method, s.oidc_issuer
+                    SELECT s.id, s.token_hash, s.user_id, s.created_at, s.expires_at, s.revoked_at, s.auth_method, s.oidc_issuer, s.oidc_sid, s.oidc_subject
                     FROM user_sessions s
                     JOIN users u ON u.id = s.user_id
                     WHERE s.token_hash = $1
@@ -6128,6 +6226,83 @@ impl Catalog {
             }
         }
         Ok(())
+    }
+
+    /// Revoke the issuer's unrevoked SSO sessions `target` names; returns how many.
+    pub async fn revoke_oidc_sessions(
+        &self,
+        issuer: &str,
+        target: &OidcLogoutTarget,
+    ) -> Result<u64, sqlx::Error> {
+        // One static statement per shape, so each stays on its partial
+        // `(oidc_issuer, oidc_sid|oidc_subject)` index.
+        let rows = match self {
+            Catalog::Sqlite(pool) => {
+                let now = Utc::now().to_rfc3339();
+                match target {
+                    OidcLogoutTarget::Session { sid, subject: None } => {
+                        query("UPDATE user_sessions SET revoked_at = ? WHERE oidc_issuer = ? AND revoked_at IS NULL AND oidc_sid = ?")
+                            .bind(now)
+                            .bind(issuer)
+                            .bind(sid)
+                            .execute(pool)
+                            .await
+                    }
+                    OidcLogoutTarget::Session {
+                        sid,
+                        subject: Some(subject),
+                    } => {
+                        query("UPDATE user_sessions SET revoked_at = ? WHERE oidc_issuer = ? AND revoked_at IS NULL AND oidc_sid = ? AND oidc_subject = ?")
+                            .bind(now)
+                            .bind(issuer)
+                            .bind(sid)
+                            .bind(subject)
+                            .execute(pool)
+                            .await
+                    }
+                    OidcLogoutTarget::Subject(subject) => {
+                        query("UPDATE user_sessions SET revoked_at = ? WHERE oidc_issuer = ? AND revoked_at IS NULL AND oidc_subject = ?")
+                            .bind(now)
+                            .bind(issuer)
+                            .bind(subject)
+                            .execute(pool)
+                            .await
+                    }
+                }?
+                .rows_affected()
+            }
+            Catalog::Postgres(pool) => match target {
+                OidcLogoutTarget::Session { sid, subject: None } => {
+                    query("UPDATE user_sessions SET revoked_at = NOW() WHERE oidc_issuer = $1 AND revoked_at IS NULL AND oidc_sid = $2")
+                        .bind(issuer)
+                        .bind(sid)
+                        .execute(pool)
+                        .await?
+                        .rows_affected()
+                }
+                OidcLogoutTarget::Session {
+                    sid,
+                    subject: Some(subject),
+                } => {
+                    query("UPDATE user_sessions SET revoked_at = NOW() WHERE oidc_issuer = $1 AND revoked_at IS NULL AND oidc_sid = $2 AND oidc_subject = $3")
+                        .bind(issuer)
+                        .bind(sid)
+                        .bind(subject)
+                        .execute(pool)
+                        .await?
+                        .rows_affected()
+                }
+                OidcLogoutTarget::Subject(subject) => {
+                    query("UPDATE user_sessions SET revoked_at = NOW() WHERE oidc_issuer = $1 AND revoked_at IS NULL AND oidc_subject = $2")
+                        .bind(issuer)
+                        .bind(subject)
+                        .execute(pool)
+                        .await?
+                        .rows_affected()
+                }
+            },
+        };
+        Ok(rows)
     }
 
     // ----- OAuth 2.1 authorization-server storage (change: mcp-oauth-dcr) -----
@@ -9488,6 +9663,69 @@ mod postgres_dataset_ids_tests {
     }
 
     #[tokio::test]
+    async fn revoke_oidc_sessions_matches_issuer_sid_and_subject_on_postgres() {
+        let (catalog, _container) = postgres_catalog().await;
+        super::user_membership_tests::assert_revoke_oidc_sessions_matrix(&catalog).await;
+    }
+
+    #[tokio::test]
+    async fn postgres_catalog_init_adds_oidc_sid_and_subject_columns_to_populated_user_sessions() {
+        let (catalog, _container) = postgres_catalog().await;
+        let user = catalog
+            .create_user("pg-sid@example.com", None, Some("hash"), false)
+            .await
+            .unwrap();
+        let Catalog::Postgres(pool) = &catalog else {
+            panic!("expected a Postgres catalog");
+        };
+        query("ALTER TABLE user_sessions DROP COLUMN oidc_sid, DROP COLUMN oidc_subject")
+            .execute(pool)
+            .await
+            .unwrap();
+        query(
+            "INSERT INTO user_sessions (id, token_hash, user_id, expires_at, auth_method, oidc_issuer) \
+             VALUES ('s1', 'h1', $1, NOW() + INTERVAL '1 hour', 'oidc', 'https://idp.example.com')",
+        )
+        .bind(&user.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+        catalog.init().await.unwrap();
+
+        for column in ["oidc_sid", "oidc_subject"] {
+            let nullable: String = query_scalar(
+                "SELECT is_nullable FROM information_schema.columns \
+                 WHERE table_name = 'user_sessions' AND column_name = $1",
+            )
+            .bind(column)
+            .fetch_one(pool)
+            .await
+            .unwrap_or_else(|_| panic!("user_sessions must gain {column}"));
+            assert_eq!(nullable, "YES", "{column}");
+        }
+        let preserved: (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT oidc_sid, oidc_subject FROM user_sessions WHERE id = 's1'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(preserved, (None, None));
+        for index in [
+            "idx_user_sessions_oidc_sid",
+            "idx_user_sessions_oidc_subject",
+        ] {
+            let exists = query("SELECT 1 FROM pg_indexes WHERE indexname = $1")
+                .bind(index)
+                .fetch_optional(pool)
+                .await
+                .unwrap();
+            assert!(exists.is_some(), "{index} must exist");
+        }
+
+        catalog.init().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn multi_element_dataset_ids_round_trip_on_postgres() {
         let (catalog, _container) = postgres_catalog().await;
         catalog
@@ -11042,7 +11280,12 @@ mod user_membership_tests {
 
         let expires_at = Utc::now() + Duration::hours(1);
         let session = catalog
-            .create_user_session(&user.id, "token-hash-1", expires_at, None, None)
+            .create_user_session(
+                &user.id,
+                "token-hash-1",
+                expires_at,
+                SessionOrigin::Unspecified,
+            )
             .await
             .unwrap();
         assert_eq!(session.user_id, user.id);
@@ -11075,13 +11318,25 @@ mod user_membership_tests {
             .unwrap();
         let expires_at = Utc::now() + Duration::hours(1);
 
-        for (hash, method) in [
-            ("hash-oidc", Some(SessionAuthMethod::Oidc)),
-            ("hash-password", Some(SessionAuthMethod::Password)),
-            ("hash-none", None),
+        for (hash, origin, method) in [
+            (
+                "hash-oidc",
+                SessionOrigin::Oidc {
+                    issuer: None,
+                    sid: None,
+                    subject: None,
+                },
+                Some(SessionAuthMethod::Oidc),
+            ),
+            (
+                "hash-password",
+                SessionOrigin::Password,
+                Some(SessionAuthMethod::Password),
+            ),
+            ("hash-none", SessionOrigin::Unspecified, None),
         ] {
             let created = catalog
-                .create_user_session(&user.id, hash, expires_at, method, None)
+                .create_user_session(&user.id, hash, expires_at, origin)
                 .await
                 .unwrap();
             assert_eq!(created.auth_method, method);
@@ -11108,8 +11363,11 @@ mod user_membership_tests {
                     &user.id,
                     hash,
                     expires_at,
-                    Some(SessionAuthMethod::Oidc),
-                    issuer,
+                    SessionOrigin::Oidc {
+                        issuer,
+                        sid: None,
+                        subject: None,
+                    },
                 )
                 .await
                 .unwrap();
@@ -11120,7 +11378,126 @@ mod user_membership_tests {
     }
 
     #[tokio::test]
-    async fn catalog_init_adds_oidc_issuer_column_to_populated_user_sessions() {
+    async fn user_session_roundtrips_oidc_sid_and_subject() {
+        let catalog = Catalog::new("sqlite::memory:").await.unwrap();
+        let user = catalog
+            .create_user("sid@example.com", None, Some("hash"), false)
+            .await
+            .unwrap();
+        let expires_at = Utc::now() + Duration::hours(1);
+
+        for (hash, sid, subject) in [
+            ("hash-both", Some("sid-1"), Some("sub-1")),
+            ("hash-subject-only", None, Some("sub-1")),
+            ("hash-neither", None, None),
+        ] {
+            let created = catalog
+                .create_user_session(
+                    &user.id,
+                    hash,
+                    expires_at,
+                    SessionOrigin::Oidc {
+                        issuer: Some("https://idp.example.com"),
+                        sid,
+                        subject,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(created.oidc_sid.as_deref(), sid);
+            assert_eq!(created.oidc_subject.as_deref(), subject);
+            let loaded = catalog.get_valid_session(hash).await.unwrap().unwrap();
+            assert_eq!(loaded.oidc_sid.as_deref(), sid, "{hash}");
+            assert_eq!(loaded.oidc_subject.as_deref(), subject, "{hash}");
+        }
+    }
+
+    #[tokio::test]
+    async fn revoke_oidc_sessions_matches_issuer_sid_and_subject() {
+        assert_revoke_oidc_sessions_matrix(&Catalog::new("sqlite::memory:").await.unwrap()).await;
+    }
+
+    /// Backend-neutral body shared with the Postgres variant. Each case gets
+    /// its own issuer and token hashes, so cases cannot see each other's rows.
+    pub(super) async fn assert_revoke_oidc_sessions_matrix(catalog: &Catalog) {
+        // (hash, issuer is the case's own, sid, subject)
+        const SEEDS: [(&str, bool, Option<&str>, &str); 5] = [
+            ("a1", true, Some("sid-a"), "alice"),
+            ("a2", true, Some("sid-b"), "alice"),
+            ("a3", true, None, "alice"),
+            ("b1", true, Some("sid-c"), "bob"),
+            ("x1", false, Some("sid-a"), "alice"),
+        ];
+        let session = |sid: &str, subject: Option<&str>| OidcLogoutTarget::Session {
+            sid: sid.to_string(),
+            subject: subject.map(str::to_string),
+        };
+        // (target, revoke at the case's own issuer, expected count, hashes revoked)
+        let cases = [
+            (session("sid-a", None), true, 1, &["a1"][..]),
+            (session("sid-a", Some("alice")), true, 1, &["a1"]),
+            (session("sid-a", Some("bob")), true, 0, &[]),
+            (session("unknown", None), true, 0, &[]),
+            (
+                OidcLogoutTarget::Subject("alice".into()),
+                true,
+                3,
+                &["a1", "a2", "a3"],
+            ),
+            (OidcLogoutTarget::Subject("alice".into()), false, 1, &["x1"]),
+        ];
+
+        let user = catalog
+            .create_user("revoke@example.com", None, Some("hash"), false)
+            .await
+            .unwrap();
+        let expires_at = Utc::now() + Duration::hours(1);
+        for (case, (target, at_own_issuer, expected, revoked)) in cases.into_iter().enumerate() {
+            let own = format!("https://idp.example.com/{case}");
+            let other = format!("https://other.example.com/{case}");
+            let hash = |name: &str| format!("{case}-{name}");
+            for (name, is_own, sid, subject) in SEEDS {
+                let issuer = if is_own { &own } else { &other };
+                catalog
+                    .create_user_session(
+                        &user.id,
+                        &hash(name),
+                        expires_at,
+                        SessionOrigin::Oidc {
+                            issuer: Some(issuer),
+                            sid,
+                            subject: Some(subject),
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            let issuer = if at_own_issuer { &own } else { &other };
+            let count = catalog.revoke_oidc_sessions(issuer, &target).await.unwrap();
+            assert_eq!(count, expected, "{target:?}");
+            for (name, ..) in SEEDS {
+                let still_valid = catalog
+                    .get_valid_session(&hash(name))
+                    .await
+                    .unwrap()
+                    .is_some();
+                assert_eq!(
+                    still_valid,
+                    !revoked.contains(&name),
+                    "{name} for {target:?}"
+                );
+            }
+            assert_eq!(
+                catalog.revoke_oidc_sessions(issuer, &target).await.unwrap(),
+                0,
+                "revoked rows are not counted twice"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_init_adds_oidc_columns_to_populated_user_sessions() {
         let pool = SqlitePoolOptions::new()
             .connect("sqlite::memory:")
             .await
@@ -11165,17 +11542,20 @@ mod user_membership_tests {
             .fetch_all(pool)
             .await
             .unwrap();
-        let col = columns
-            .iter()
-            .find(|r| r.get::<String, _>("name") == "oidc_issuer")
-            .expect("user_sessions must gain an oidc_issuer column");
-        assert_eq!(col.get::<i64, _>("notnull"), 0);
-        let preserved: Option<String> =
-            query_scalar("SELECT oidc_issuer FROM user_sessions WHERE id = 's1'")
-                .fetch_one(pool)
-                .await
-                .unwrap();
-        assert_eq!(preserved, None);
+        for name in ["oidc_issuer", "oidc_sid", "oidc_subject"] {
+            let col = columns
+                .iter()
+                .find(|r| r.get::<String, _>("name") == name)
+                .unwrap_or_else(|| panic!("user_sessions must gain an {name} column"));
+            assert_eq!(col.get::<i64, _>("notnull"), 0, "{name}");
+        }
+        let preserved: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT oidc_issuer, oidc_sid, oidc_subject FROM user_sessions WHERE id = 's1'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(preserved, (None, None, None));
 
         catalog.init().await.unwrap();
     }
@@ -11250,7 +11630,12 @@ mod user_membership_tests {
 
         let expires_at = Utc::now() + Duration::hours(1);
         let session = catalog
-            .create_user_session(&user.id, "token-hash-extend", expires_at, None, None)
+            .create_user_session(
+                &user.id,
+                "token-hash-extend",
+                expires_at,
+                SessionOrigin::Unspecified,
+            )
             .await
             .unwrap();
 
@@ -11283,8 +11668,7 @@ mod user_membership_tests {
                 &user.id,
                 "token-hash-extend-revoked",
                 expires_at,
-                None,
-                None,
+                SessionOrigin::Unspecified,
             )
             .await
             .unwrap();
@@ -11318,8 +11702,7 @@ mod user_membership_tests {
                 &user.id,
                 "token-hash-revoke",
                 Utc::now() + Duration::hours(1),
-                None,
-                None,
+                SessionOrigin::Unspecified,
             )
             .await
             .unwrap();
@@ -11347,8 +11730,7 @@ mod user_membership_tests {
                 &user.id,
                 "token-hash-locked",
                 Utc::now() + Duration::hours(1),
-                None,
-                None,
+                SessionOrigin::Unspecified,
             )
             .await
             .unwrap();
@@ -11394,8 +11776,7 @@ mod user_membership_tests {
                 &user.id,
                 "token-hash-expired",
                 Utc::now() - Duration::hours(1),
-                None,
-                None,
+                SessionOrigin::Unspecified,
             )
             .await
             .unwrap();
@@ -11422,8 +11803,7 @@ mod user_membership_tests {
                 &user.id,
                 "hash-old",
                 Utc::now() - Duration::hours(2),
-                None,
-                None,
+                SessionOrigin::Unspecified,
             )
             .await
             .unwrap();
@@ -11432,8 +11812,7 @@ mod user_membership_tests {
                 &user.id,
                 "hash-current",
                 Utc::now() + Duration::hours(2),
-                None,
-                None,
+                SessionOrigin::Unspecified,
             )
             .await
             .unwrap();

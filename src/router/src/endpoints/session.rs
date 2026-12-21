@@ -220,8 +220,7 @@ pub async fn create_session(
             &user.id,
             &token_hash,
             expires_at,
-            Some(SessionAuthMethod::Password),
-            None,
+            common::catalog::SessionOrigin::Password,
         )
         .await
     {
@@ -3563,8 +3562,7 @@ mod tests {
                 &user.id,
                 &common::auth::hash_session_token(&token),
                 chrono::Utc::now() + chrono::Duration::hours(1),
-                None,
-                None,
+                common::catalog::SessionOrigin::Unspecified,
             )
             .await
             .unwrap();
@@ -3637,8 +3635,7 @@ mod tests {
                 &user.id,
                 &common::auth::hash_session_token(&token),
                 chrono::Utc::now() + chrono::Duration::hours(1),
-                None,
-                None,
+                common::catalog::SessionOrigin::Unspecified,
             )
             .await
             .unwrap();
@@ -3782,8 +3779,7 @@ mod tests {
                 &user.id,
                 &common::auth::hash_session_token(&token),
                 chrono::Utc::now() + chrono::Duration::hours(1),
-                None,
-                None,
+                common::catalog::SessionOrigin::Unspecified,
             )
             .await
             .unwrap();
@@ -3866,8 +3862,7 @@ mod tests {
                 &user.id,
                 &common::auth::hash_session_token(&token),
                 chrono::Utc::now() + chrono::Duration::hours(1),
-                None,
-                None,
+                common::catalog::SessionOrigin::Unspecified,
             )
             .await
             .unwrap();
@@ -3900,8 +3895,7 @@ mod tests {
                 &user.id,
                 &common::auth::hash_session_token(&token),
                 chrono::Utc::now() - chrono::Duration::hours(1),
-                None,
-                None,
+                common::catalog::SessionOrigin::Unspecified,
             )
             .await
             .unwrap();

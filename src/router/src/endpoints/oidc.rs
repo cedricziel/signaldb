@@ -32,7 +32,7 @@ use chrono::Utc;
 use common::auth::{
     SESSION_TTL, generate_session_token, hash_session_token, session_cookie_header,
 };
-use common::catalog::{MembershipRole, SessionAuthMethod, UserRecord};
+use common::catalog::{MembershipRole, SessionOrigin, UserRecord};
 use common::config::{DEFAULT_OIDC_PROVIDER_ID, OidcProviderConfig, PublicEndpointsConfig};
 use serde::Deserialize;
 use serde_json::json;
@@ -602,8 +602,11 @@ async fn callback_for(
             &user.id,
             &token_hash,
             expires_at,
-            Some(SessionAuthMethod::Oidc),
-            Some(&runtime.issuer_url),
+            SessionOrigin::Oidc {
+                issuer: Some(&runtime.issuer_url),
+                sid: None,
+                subject: None,
+            },
         )
         .await
     {
@@ -3795,8 +3798,15 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
                 &user.id,
                 &token_hash,
                 Utc::now() + chrono::Duration::hours(1),
-                auth_method,
-                oidc_issuer,
+                match (auth_method, oidc_issuer) {
+                    (Some(SessionAuthMethod::Oidc), issuer) => SessionOrigin::Oidc {
+                        issuer,
+                        sid: None,
+                        subject: None,
+                    },
+                    (Some(SessionAuthMethod::Password), _) => SessionOrigin::Password,
+                    (None, _) => SessionOrigin::Unspecified,
+                },
             )
             .await
             .unwrap();

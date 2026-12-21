@@ -1,7 +1,7 @@
 ## 1. Catalog
 
-- [ ] 1.1 Failing tests (`cargo test -p common`): `Catalog::init()` adds nullable `oidc_sid` and `oidc_subject` columns to a populated `user_sessions` table; a session round-trips both; revoking by issuer + `sid` and by issuer + subject touches only the matching unrevoked sessions and reports how many it revoked
-- [ ] 1.2 Add the columns and indexes (SQLite and PostgreSQL), the session record fields, the `create_user_session` parameters, and the revoke-by-sid/sub queries
+- [x] 1.1 Failing tests (`cargo test -p common`): `Catalog::init()` adds nullable `oidc_sid` and `oidc_subject` columns to a populated `user_sessions` table; a session round-trips both; revoking by issuer + `sid` and by issuer + subject touches only the matching unrevoked sessions and reports how many it revoked
+- [x] 1.2 Add the columns and indexes (SQLite and PostgreSQL), the session record fields, the `create_user_session` parameters, and the revoke-by-sid/sub queries
 
 ## 2. Router
 
