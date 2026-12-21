@@ -77,10 +77,13 @@ dsn = "sqlite://.data/signaldb.db"
 # (or email/email_verified) and discovery advertises a userinfo_endpoint, the
 # userinfo response fills the gap (ID-token values win). If that userinfo call
 # fails while the group claim is needed, the login is refused rather than
-# revoking mapped memberships. Mapped memberships coexist with
-# locally-granted ones (effective role = higher); a lost group revokes only the
-# mapped row; mapping never grants instance-admin; a rule naming a nonexistent
-# tenant is skipped with a warning rather than blocking login.
+# revoking mapped memberships. If the claim is absent from both (or is neither
+# a string nor an array of strings), the login proceeds, mapped memberships are
+# left unchanged and a warning is logged; a present but empty claim revokes
+# them. Mapped memberships coexist with locally-granted ones (effective role =
+# higher); a lost group revokes only the mapped row; mapping never grants
+# instance-admin; a rule naming a nonexistent tenant is skipped with a warning
+# rather than blocking login.
 # group_claim = "groups"
 # [[auth.oidc.group_mappings]]
 # group = "observability-admins"

@@ -87,4 +87,6 @@ skill's domain, not this one. The `[auth]` TOML surface lives in
   admin/CLI/MCP membership writes are pinned to `local`. Keep it that way.
 - SSO reads missing `email`/`email_verified`/group claims from userinfo
   (ID token wins). When the group claim is needed and userinfo fails, the
-  login is refused: an empty group set would revoke every mapped membership.
+  login is refused. A claim absent from both (or not a string/string array)
+  leaves mapped memberships unchanged with a warning; a present `[]` revokes
+  them. `VerifiedIdentity.groups` is an `Option` for that reason.
