@@ -260,6 +260,36 @@ describe("ManagementPanel tables section", () => {
     );
   });
 
+  it("replaces a member's dataset grants without changing their role", async () => {
+    const path = "/api/v1/tenants/acme/memberships";
+    const fetchMock = stubFetchRoutes([
+      { match: "/api/v1/tenants/acme/api-keys", body: [] },
+      { match: path, method: "GET", body: [] },
+      { match: path, method: "PUT", body: {} },
+      { match: TABLES_PATH, body: { tenant_id: "acme", tables: [] } },
+    ]);
+    renderPanel();
+    await userEvent.type(
+      screen.getByPlaceholderText("user@example.com"),
+      "dev@example.com",
+    );
+    await userEvent.type(
+      screen.getByLabelText("Manage datasets by name"),
+      "staging, preview",
+    );
+    await userEvent.click(screen.getByText("Add or update member"));
+    const request = fetchMock.mock.calls
+      .map(([req]) => req)
+      .find(
+        (req): req is Request => req instanceof Request && req.method === "PUT",
+      );
+    expect(await request?.clone().json()).toEqual({
+      email: "dev@example.com",
+      role: "viewer",
+      dataset_grants: ["dataset:manage:staging", "dataset:manage:preview"],
+    });
+  });
+
   it("displays each membership's grant source, human-friendly", async () => {
     stubFetchRoutes([
       { match: "/api/v1/tenants/acme/api-keys", body: [] },
@@ -271,6 +301,7 @@ describe("ManagementPanel tables section", () => {
             email: "bob@example.com",
             role: "member",
             granted_by: "local",
+            dataset_grants: ["dataset:manage:staging"],
           },
           {
             user_id: "user-2",
@@ -288,6 +319,7 @@ describe("ManagementPanel tables section", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Local")).toBeInTheDocument();
+      expect(screen.getByText("dataset:manage:staging")).toBeInTheDocument();
       expect(screen.getByText("SSO group")).toBeInTheDocument();
     });
   });

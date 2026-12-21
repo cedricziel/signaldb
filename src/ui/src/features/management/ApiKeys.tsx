@@ -33,11 +33,15 @@ import {
   allowedOriginsSet,
 } from "./OriginPicker";
 import "./ApiKeys.css";
+import { DatasetGrants, datasetGrants } from "./DatasetGrants";
 import { HOME_PATH } from "../shell/navModel";
 
 /** Scopes checked in a form, in vocabulary order. */
 function selectedScopes(data: FormData): ApiKeyScope[] {
-  return ALL_SCOPES.filter((scope) => data.has(scope));
+  return [
+    ...ALL_SCOPES.filter((scope) => data.has(scope)),
+    ...datasetGrants(data),
+  ];
 }
 
 /** The grouped scope picker (Ingestion / Schema / Management) shared by the create form
@@ -296,6 +300,7 @@ function ApiKeysBody({ who }: { who: WhoamiIdentityResponse }) {
             idPrefix="create"
             checked={(scope) => INGEST_SCOPES.includes(scope)}
           />
+          <DatasetGrants />
           <button
             type="submit"
             className="btn btn-primary"
@@ -339,6 +344,7 @@ function ApiKeysBody({ who }: { who: WhoamiIdentityResponse }) {
                       idPrefix={`edit-${key.id}`}
                       checked={(scope) => key.scopes?.includes(scope) ?? false}
                     />
+                    <DatasetGrants scopes={key.scopes} />
                     <DatasetPicker
                       idPrefix={`edit-${key.id}`}
                       datasets={datasets}

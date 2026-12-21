@@ -125,15 +125,13 @@ pub const READ_SCOPES: [&str; 7] = [
 
 /// Scope granting an API key self-management of the tenant it belongs to
 /// (datasets, API keys, memberships, schema view via the management API).
-/// Never OAuth-grantable, and — unlike every other scope — **explicit only**:
+/// Never OAuth-grantable and **explicit only**, like named dataset management:
 /// a legacy key without scopes does NOT gain management (see
 /// [`TenantContext::can_manage_via_key`]).
 pub const TENANT_MANAGE_SCOPE: &str = "tenant:manage";
 
-/// The complete API-key scope vocabulary: `INGEST_SCOPES ∪ READ_SCOPES ∪
-/// SCHEMA_SCOPES ∪ PROCESSORS_SCOPES ∪ EVALS_SCOPES ∪ {TENANT_MANAGE_SCOPE}`. Every key-management surface
-/// (admin API, management API, CLI, MCP, UI) accepts exactly these; see
-/// [`validate_scopes`].
+/// Fixed API-key scopes. [`validate_scopes`] also accepts the parameterized
+/// `dataset:manage:<name>` scope for individual datasets.
 pub const API_KEY_SCOPES: [&str; 15] = [
     "metrics:write",
     "logs:write",

@@ -29,7 +29,8 @@ pub enum ApiKeyAction {
         /// Scope the key carries (repeatable, at least one): metrics:write,
         /// logs:write, traces:write, profiles:write, traces:read, logs:read,
         /// metrics:read, profiles:read, schema:read, schema:write,
-        /// tenant:manage (manage this tenant's datasets, keys, and members)
+        /// tenant:manage (manage this tenant's datasets, keys, and members),
+        /// dataset:manage:<name> (manage one named dataset)
         #[arg(long = "scope", required = true, value_name = "SCOPE")]
         scopes: Vec<String>,
         /// Restrict the key to these datasets of the tenant (repeatable);

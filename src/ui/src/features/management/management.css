@@ -161,6 +161,17 @@
 
 .membership-form {
   grid-template-columns: 1.8fr 1fr auto;
+  align-items: end;
+}
+
+.dataset-grants {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.membership-form button {
+  grid-column: -2 / -1;
 }
 
 @container app-main (max-width: 720px) {

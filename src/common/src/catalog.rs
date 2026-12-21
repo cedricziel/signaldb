@@ -986,6 +986,13 @@ impl Catalog {
                 )"#;
                 query(create_tenant_memberships).execute(pool).await?;
                 migrate_tenant_memberships_granted_by_sqlite(pool).await?;
+                ensure_sqlite_column(
+                    pool,
+                    "tenant_memberships",
+                    "dataset_grants",
+                    "TEXT NOT NULL DEFAULT '[]'",
+                )
+                .await?;
 
                 let create_user_sessions = r#"
                 CREATE TABLE IF NOT EXISTS user_sessions (
@@ -1599,6 +1606,7 @@ impl Catalog {
                 )"#;
                 query(create_tenant_memberships).execute(pool).await?;
                 migrate_tenant_memberships_granted_by_postgres(pool).await?;
+                query("ALTER TABLE tenant_memberships ADD COLUMN IF NOT EXISTS dataset_grants TEXT NOT NULL DEFAULT '[]'").execute(pool).await?;
 
                 let create_user_sessions = r#"
                 CREATE TABLE IF NOT EXISTS user_sessions (
@@ -3258,6 +3266,8 @@ pub struct UserRecord {
 /// Tenant membership record from database
 #[derive(Debug, Clone)]
 pub struct TenantMembershipRecord {
+    /// Explicit dataset management scopes on the local membership.
+    pub dataset_grants: Vec<String>,
     pub user_id: String,
     pub tenant_id: String,
     pub role: MembershipRole,
@@ -3395,7 +3405,7 @@ const USER_COLUMNS: &str = "id, email, display_name, password_hash, oidc_issuer,
 
 /// Column list shared by every `tenant_memberships` SELECT (change:
 /// oidc-login added `granted_by`).
-const MEMBERSHIP_COLUMNS: &str = "user_id, tenant_id, role, granted_by, created_at";
+const MEMBERSHIP_COLUMNS: &str = "user_id, tenant_id, role, granted_by, created_at, dataset_grants";
 
 /// Resolve the effective membership from every row a user holds for one
 /// tenant (at most one `local` row and one `oidc_mapping` row): the row
@@ -3407,8 +3417,16 @@ const MEMBERSHIP_COLUMNS: &str = "user_id, tenant_id, role, granted_by, created_
 /// wins" tie-break, which would make the reported source depend on
 /// unordered row-fetch order.
 fn effective_membership(rows: Vec<TenantMembershipRecord>) -> Option<TenantMembershipRecord> {
-    rows.into_iter()
-        .max_by_key(|m| (m.role.rank(), m.granted_by == GrantSource::Local))
+    // A higher mapped role must not mask explicit local dataset grants.
+    rows.into_iter().reduce(|mut a, mut b| {
+        if (b.role.rank(), b.granted_by == GrantSource::Local)
+            > (a.role.rank(), a.granted_by == GrantSource::Local)
+        {
+            std::mem::swap(&mut a, &mut b);
+        }
+        a.dataset_grants.extend(b.dataset_grants);
+        a
+    })
 }
 
 /// Map a SQLite row (RFC3339 text timestamps) to a `UserRecord`.
@@ -3455,6 +3473,7 @@ fn membership_from_sqlite_row(
         tenant_id: r.get("tenant_id"),
         role: role.parse()?,
         granted_by: granted_by.parse()?,
+        dataset_grants: decode_json_vec(r.try_get("dataset_grants")?)?,
         created_at: parse_rfc3339(r.get("created_at"))?,
     })
 }
@@ -3470,6 +3489,7 @@ fn membership_from_pg_row(
         tenant_id: r.get("tenant_id"),
         role: role.parse()?,
         granted_by: granted_by.parse()?,
+        dataset_grants: decode_json_vec(r.try_get("dataset_grants")?)?,
         created_at: r.get("created_at"),
     })
 }
@@ -5797,39 +5817,63 @@ impl Catalog {
         tenant_id: &str,
         role: MembershipRole,
     ) -> Result<(), sqlx::Error> {
-        match self {
+        self.upsert_membership_with_grants(user_id, tenant_id, role, None)
+            .await
+            .map(|_| ())
+    }
+
+    /// Atomically set the local role and optionally replace its dataset grants.
+    /// Older callers omit grants, preserving them on conflict.
+    pub async fn upsert_membership_with_grants(
+        &self,
+        user_id: &str,
+        tenant_id: &str,
+        role: MembershipRole,
+        grants: Option<&[String]>,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        let grants = grants
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+        let stored: String = match self {
             Catalog::Sqlite(pool) => {
                 let now = Utc::now().to_rfc3339();
                 let stmt = r#"
-                INSERT INTO tenant_memberships (user_id, tenant_id, role, granted_by, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT (user_id, tenant_id, granted_by) DO UPDATE SET role = excluded.role
+                INSERT INTO tenant_memberships (user_id, tenant_id, role, granted_by, created_at, dataset_grants)
+                VALUES (?, ?, ?, ?, ?, COALESCE(?6, '[]'))
+                ON CONFLICT (user_id, tenant_id, granted_by) DO UPDATE SET role = excluded.role,
+                    dataset_grants = COALESCE(?6, tenant_memberships.dataset_grants)
+                RETURNING dataset_grants
                 "#;
-                query(stmt)
+                query_scalar(stmt)
                     .bind(user_id)
                     .bind(tenant_id)
                     .bind(role.as_str())
                     .bind(GrantSource::Local.as_str())
                     .bind(&now)
-                    .execute(pool)
-                    .await?;
+                    .bind(grants)
+                    .fetch_one(pool)
+                    .await?
             }
             Catalog::Postgres(pool) => {
                 let stmt = r#"
-                INSERT INTO tenant_memberships (user_id, tenant_id, role, granted_by)
-                VALUES ($1, $2, $3, $4)
-                ON CONFLICT (user_id, tenant_id, granted_by) DO UPDATE SET role = EXCLUDED.role
+                INSERT INTO tenant_memberships (user_id, tenant_id, role, granted_by, dataset_grants)
+                VALUES ($1, $2, $3, $4, COALESCE($5, '[]'))
+                ON CONFLICT (user_id, tenant_id, granted_by) DO UPDATE SET role = EXCLUDED.role,
+                    dataset_grants = COALESCE($5, tenant_memberships.dataset_grants)
+                RETURNING dataset_grants
                 "#;
-                query(stmt)
+                query_scalar(stmt)
                     .bind(user_id)
                     .bind(tenant_id)
                     .bind(role.as_str())
                     .bind(GrantSource::Local.as_str())
-                    .execute(pool)
-                    .await?;
+                    .bind(grants)
+                    .fetch_one(pool)
+                    .await?
             }
-        }
-        Ok(())
+        };
+        decode_json_vec(stored)
     }
 
     /// Remove a user's locally-granted membership from a tenant (idempotent).
@@ -11311,6 +11355,12 @@ mod user_membership_tests {
             .await
             .unwrap();
 
+        let grants = vec!["dataset:manage:staging".to_string()];
+        catalog
+            .upsert_membership_with_grants(&user.id, "acme", MembershipRole::Member, Some(&grants))
+            .await
+            .unwrap();
+        // Role-only updates from older clients preserve grants.
         catalog
             .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
             .await
@@ -11330,6 +11380,7 @@ mod user_membership_tests {
             "a local + mapped row in one tenant must collapse to one entry"
         );
         assert_eq!(effective[0].tenant_id, "acme");
+        assert_eq!(effective[0].dataset_grants, grants);
         assert_eq!(effective[0].role, MembershipRole::Admin);
     }
 
