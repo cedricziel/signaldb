@@ -13,7 +13,82 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::profile::Profile;
+use crate::model::profile::{Profile, ValueType};
+
+/// Flight result for a single render. Keep the graph at the top level
+/// for clients that decode only the flamegraph.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileRender {
+    #[serde(flatten)]
+    pub graph: Flamegraph,
+    /// Unix second and contributed ticks for each selected profile.
+    pub totals: Vec<(i64, u64)>,
+    pub spy_name: Option<String>,
+    pub sample_type: Option<ValueType>,
+    pub period_type: Option<ValueType>,
+}
+
+impl ProfileRender {
+    pub fn from_profiles(profiles: &[Profile]) -> Self {
+        let mut totals = Vec::with_capacity(profiles.len());
+        let graph = aggregate(profiles, |profile, ticks| {
+            totals.push(((profile.time_unix_nano / 1_000_000_000) as i64, ticks));
+        });
+        let spy_name = profiles
+            .iter()
+            .find_map(profile_spy_name)
+            .map(str::to_owned);
+        // A mixed selection has no single profile type to advertise.
+        let sample_type = profiles
+            .first()
+            .map(|p| &p.sample_type)
+            .filter(|t| profiles.iter().all(|p| p.sample_type == **t))
+            .cloned();
+        let period_type = profiles
+            .iter()
+            .find_map(|p| p.period_type.as_ref())
+            .filter(|t| {
+                profiles
+                    .iter()
+                    .filter_map(|p| p.period_type.as_ref())
+                    .all(|v| v == *t)
+            })
+            .cloned();
+        Self {
+            graph,
+            totals,
+            spy_name,
+            sample_type,
+            period_type,
+        }
+    }
+}
+
+fn profile_spy_name(profile: &Profile) -> Option<&str> {
+    let scope = profile.scope_attributes.as_ref();
+    let sources = [
+        profile.attributes.as_ref(),
+        scope.and_then(|s| s.get("attributes")),
+        scope,
+        profile.resource_attributes.as_ref(),
+    ];
+    fn name(value: &serde_json::Value) -> Option<&str> {
+        value.as_str().map(str::trim).filter(|s| !s.is_empty())
+    }
+    for key in [
+        "profiler.name",
+        "profiling.agent.name",
+        "telemetry.sdk.language",
+    ] {
+        for attrs in sources.into_iter().flatten() {
+            if let Some(value) = attrs.get(key).and_then(name) {
+                return Some(value);
+            }
+        }
+    }
+    scope?.get("name").and_then(name)
+}
 
 /// A flamegraph in Pyroscope flamebearer encoding.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,9 +161,14 @@ impl Node {
 /// profiles. Sample values follow the OTLP shape rules: the first value of
 /// a sample, or the observation count for timestamp-only samples.
 pub fn aggregate_profiles_to_flamegraph(profiles: &[Profile]) -> Flamegraph {
+    aggregate(profiles, |_, _| {})
+}
+
+fn aggregate(profiles: &[Profile], mut record: impl FnMut(&Profile, u64)) -> Flamegraph {
     let mut root = Node::default();
 
     for profile in profiles {
+        let before = root.total;
         for sample in &profile.samples {
             let value = sample
                 .values
@@ -113,6 +193,7 @@ pub fn aggregate_profiles_to_flamegraph(profiles: &[Profile]) -> Flamegraph {
             }
             node.self_value += value;
         }
+        record(profile, (root.total - before) as u64);
     }
 
     // Empty stacks contribute directly to the root's self value.
@@ -478,6 +559,20 @@ mod tests {
             ],
             ..Profile::default()
         }
+    }
+
+    #[test]
+    fn render_uses_instrumentation_scope_and_decodes_legacy_graphs() {
+        let mut profile = sample_profile();
+        profile.scope_attributes =
+            Some(serde_json::json!({"name":"scope", "attributes":{"profiler.name":"agent"}}));
+        let render = ProfileRender::from_profiles(&[profile]);
+        assert_eq!(render.spy_name.as_deref(), Some("agent"));
+        let legacy: ProfileRender =
+            serde_json::from_value(serde_json::to_value(&render.graph).unwrap()).unwrap();
+        assert_eq!(legacy.graph, render.graph);
+        assert!(legacy.totals.is_empty());
+        assert_eq!(legacy.spy_name, None);
     }
 
     #[test]

@@ -26,7 +26,7 @@ use datafusion::arrow::array::{Array, StringArray};
 use datafusion::arrow::record_batch::RecordBatch;
 use futures::StreamExt;
 use pyroscope_api::{
-    Flamebearer, FlamebearerMetadata, LabelsResponse, ProfileType, RenderResponse,
+    Flamebearer, FlamebearerMetadata, LabelsResponse, ProfileType, RenderResponse, Timeline,
 };
 use serde::Deserialize;
 use tracing::Instrument;
@@ -56,6 +56,9 @@ pub struct RenderParams {
     pub from: Option<String>,
     /// Range end, same forms as `from`.
     pub until: Option<String>,
+    /// Target timeline points for single renders (default 100, maximum 10000).
+    #[serde(alias = "maxNodes")]
+    pub max_nodes: Option<usize>,
     /// Diff-only: baseline range start.
     #[serde(rename = "leftFrom")]
     pub left_from: Option<String>,
@@ -333,9 +336,56 @@ pub async fn render(
         search_params_json(&parsed, from, until)
     );
     let batches = execute_ticket(&state, ticket).await?;
-    let flamegraph: common::profile::Flamegraph = decode_json_result(&batches)?;
+    Ok(axum::Json(render_response(
+        decode_json_result(&batches)?,
+        params.query.unwrap_or_default(),
+        from,
+        until,
+        params.max_nodes.unwrap_or(100),
+    )))
+}
 
-    Ok(axum::Json(RenderResponse {
+fn timeline(
+    totals: &[(i64, u64)],
+    from: Option<i64>,
+    until: Option<i64>,
+    points: usize,
+) -> Option<Timeline> {
+    let start_time = from.or_else(|| totals.iter().map(|t| t.0).min())?;
+    let end = until.or_else(|| totals.iter().map(|t| t.0).max())?;
+    if totals.is_empty() || end < start_time {
+        return None;
+    }
+    // Both query bounds are inclusive. Widen before subtracting arbitrary Unix times.
+    let width = u128::from(end.abs_diff(start_time)) + 1;
+    let step = width.div_ceil(points.clamp(1, 10_000) as u128);
+    let mut samples = vec![0u64; width.div_ceil(step) as usize];
+    for &(second, ticks) in totals {
+        if (start_time..=end).contains(&second) {
+            let index = (u128::from(second.abs_diff(start_time)) / step) as usize;
+            samples[index] += ticks;
+        }
+    }
+    Some(Timeline {
+        start_time,
+        samples,
+        duration_delta: i64::try_from(step).unwrap_or(i64::MAX),
+    })
+}
+
+fn render_response(
+    result: common::profile::ProfileRender,
+    name: String,
+    from: Option<i64>,
+    until: Option<i64>,
+    points: usize,
+) -> RenderResponse {
+    let flamegraph = result.graph;
+    let profile_type = result.sample_type.map(|sample| {
+        let period = result.period_type.unwrap_or_default();
+        ProfileType::with_period(&sample.type_, &sample.unit, &period.type_, &period.unit)
+    });
+    RenderResponse {
         flamebearer: Flamebearer {
             names: flamegraph.names,
             levels: flamegraph.levels,
@@ -344,15 +394,16 @@ pub async fn render(
         },
         metadata: FlamebearerMetadata {
             format: "single".to_string(),
-            spy_name: None,
+            spy_name: result.spy_name,
+            profile_type,
             sample_rate: 100,
             units: "samples".to_string(),
-            name: params.query.unwrap_or_default(),
+            name,
         },
-        timeline: None,
+        timeline: timeline(&result.totals, from, until, points),
         left_ticks: None,
         right_ticks: None,
-    }))
+    }
 }
 
 /// GET /pyroscope/render-diff — differential flamegraph between two ranges.
@@ -412,6 +463,7 @@ pub async fn render_diff(
         metadata: FlamebearerMetadata {
             format: "double".to_string(),
             spy_name: None,
+            profile_type: None,
             sample_rate: 100,
             units: "samples".to_string(),
             name: params.query.unwrap_or_default(),
@@ -524,14 +576,37 @@ pub async fn profile_types(
         discovery_params_json(&params)
     );
     let batches = execute_ticket(&state, ticket).await?;
-    let types = string_values(&batches)
-        .iter()
-        .map(|entry| {
-            let (sample_type, sample_unit) = entry.split_once(':').unwrap_or((entry.as_str(), ""));
-            ProfileType::from_type_unit(sample_type, sample_unit)
-        })
-        .collect();
-    Ok(axum::Json(types))
+    Ok(axum::Json(decode_profile_types(&batches)))
+}
+
+fn decode_profile_types(batches: &[RecordBatch]) -> Vec<ProfileType> {
+    let mut types = Vec::new();
+    for batch in batches {
+        let column = |name| {
+            batch
+                .column_by_name(name)?
+                .as_any()
+                .downcast_ref::<StringArray>()
+        };
+        let Some(names) = column("profile_type") else {
+            continue;
+        };
+        let periods = column("period_type");
+        let units = column("period_unit");
+        for (i, entry) in names.iter().enumerate() {
+            let Some(entry) = entry else { continue };
+            let (sample_type, sample_unit) = entry.split_once(':').unwrap_or((entry, ""));
+            let period = periods.filter(|c| c.is_valid(i)).map_or("", |c| c.value(i));
+            let unit = units.filter(|c| c.is_valid(i)).map_or("", |c| c.value(i));
+            types.push(ProfileType::with_period(
+                sample_type,
+                sample_unit,
+                period,
+                unit,
+            ));
+        }
+    }
+    types
 }
 
 /// Decode profile summary batches (the querier's search/by-trace column
@@ -659,6 +734,82 @@ mod tests {
     // when the structs gained `ToSchema` for the OpenAPI document. ----
 
     #[test]
+    fn render_includes_profile_volume_and_instrumentation() {
+        use common::model::profile::{Profile, Sample, Stacktrace, ValueType};
+        use common::profile::ProfileRender;
+        let profile = |second: u64, value| Profile {
+            time_unix_nano: second * 1_000_000_000,
+            sample_type: ValueType {
+                type_: "samples".into(),
+                unit: "count".into(),
+            },
+            period_type: Some(ValueType {
+                type_: "cpu".into(),
+                unit: "nanoseconds".into(),
+            }),
+            resource_attributes: Some(serde_json::json!({"telemetry.sdk.language": "rust"})),
+            stacktraces: vec![Stacktrace::default()],
+            samples: vec![Sample {
+                values: vec![value],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let result =
+            ProfileRender::from_profiles(&[profile(10, 7), profile(11, 3), profile(14, 4)]);
+        let wire = serde_json::to_string(&result).unwrap();
+        let response = render_response(
+            serde_json::from_str(&wire).unwrap(),
+            "samples".into(),
+            Some(10),
+            Some(14),
+            3,
+        );
+        let json = serde_json::to_value(response).unwrap();
+        assert_eq!(
+            json["timeline"],
+            serde_json::json!({"startTime":10,"durationDelta":2,"samples":[10,0,4]})
+        );
+        assert_eq!(json["flamebearer"]["numTicks"], 14);
+        assert_eq!(json["metadata"]["spyName"], "rust");
+        assert_eq!(json["metadata"]["profileType"]["periodType"], "cpu");
+        assert_eq!(json["metadata"]["profileType"]["periodUnit"], "nanoseconds");
+    }
+
+    #[test]
+    fn timeline_infers_bounds_and_limits_allocation() {
+        assert_eq!(timeline(&[], Some(5), Some(10), 100), None);
+        let totals = [(15, 2), (13, 1)];
+        let inferred = timeline(&totals, None, None, 100).unwrap();
+        assert_eq!(inferred.start_time, 13);
+        assert_eq!(inferred.samples, [1, 0, 2]);
+        assert_eq!(timeline(&totals, None, None, 0).unwrap().samples, [3]);
+        let wide = timeline(&totals, Some(i64::MIN), Some(i64::MAX), usize::MAX).unwrap();
+        assert!(wide.samples.len() <= 10_000);
+        assert_eq!(wide.samples.iter().sum::<u64>(), 3);
+    }
+
+    #[test]
+    fn discovery_preserves_period_and_supports_legacy_queriers() {
+        use datafusion::arrow::array::ArrayRef;
+        use std::sync::Arc;
+        let column = |value| Arc::new(StringArray::from(vec![value])) as ArrayRef;
+        let batch = RecordBatch::try_from_iter([
+            ("profile_type", column("samples:count")),
+            ("period_type", column("cpu")),
+            ("period_unit", column("nanoseconds")),
+        ])
+        .unwrap();
+        let types = decode_profile_types(std::slice::from_ref(&batch));
+        assert_eq!(types[0].period_type, "cpu");
+        assert_eq!(types[0].period_unit, "nanoseconds");
+        assert_eq!(
+            decode_profile_types(&[batch.project(&[0]).unwrap()]),
+            vec![ProfileType::from_type_unit("samples", "count")]
+        );
+    }
+
+    #[test]
     fn render_response_wire_format_is_stable() {
         let response = RenderResponse {
             flamebearer: Flamebearer {
@@ -670,6 +821,7 @@ mod tests {
             metadata: FlamebearerMetadata {
                 format: "single".to_string(),
                 spy_name: None,
+                profile_type: None,
                 sample_rate: 100,
                 units: "samples".to_string(),
                 name: "cpu".to_string(),

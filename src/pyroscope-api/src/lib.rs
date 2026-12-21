@@ -35,6 +35,9 @@ pub struct FlamebearerMetadata {
     /// Profiler that produced the data, when known (e.g. "gospy").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spy_name: Option<String>,
+    /// Shared profile type for a single render, including its sampling period when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_type: Option<ProfileType>,
     /// Sample rate in Hz; 100 is the Pyroscope default for CPU profiles.
     pub sample_rate: u32,
     /// Value units (e.g. "samples", "objects", "bytes").
@@ -91,14 +94,23 @@ impl ProfileType {
     /// Build a profile type from a `{sample_type}:{sample_unit}` pair as
     /// returned by the querier's discovery queries.
     pub fn from_type_unit(sample_type: &str, sample_unit: &str) -> Self {
+        Self::with_period(sample_type, sample_unit, "", "")
+    }
+
+    pub fn with_period(
+        sample_type: &str,
+        sample_unit: &str,
+        period_type: &str,
+        period_unit: &str,
+    ) -> Self {
         let name = sample_type.to_string();
         Self {
             id: format!("{name}:{sample_type}:{sample_unit}"),
             name,
             sample_type: sample_type.to_string(),
             sample_unit: sample_unit.to_string(),
-            period_type: String::new(),
-            period_unit: String::new(),
+            period_type: period_type.to_owned(),
+            period_unit: period_unit.to_owned(),
         }
     }
 }
@@ -126,6 +138,7 @@ mod tests {
             metadata: FlamebearerMetadata {
                 format: "single".to_string(),
                 spy_name: None,
+                profile_type: None,
                 sample_rate: 100,
                 units: "samples".to_string(),
                 name: "cpu".to_string(),
@@ -185,6 +198,7 @@ mod tests {
                 units: "samples".to_string(),
                 name: "cpu".to_string(),
                 spy_name: None,
+                profile_type: None,
             },
             timeline: Some(Timeline {
                 start_time: 1_700_000_000,

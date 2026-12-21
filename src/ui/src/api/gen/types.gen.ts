@@ -1092,6 +1092,7 @@ export type FlamebearerMetadata = {
      * Display name of the rendered profile/query.
      */
     name: string;
+    profileType?: ProfileType | null;
     /**
      * Sample rate in Hz; 100 is the Pyroscope default for CPU profiles.
      */
@@ -8027,6 +8028,10 @@ export type PyroscopeRenderData = {
          */
         until?: string;
         /**
+         * Target timeline points for single renders (default 100, maximum 10000).
+         */
+        max_nodes?: number;
+        /**
          * Diff-only: baseline range start.
          */
         leftFrom?: string;
@@ -8103,6 +8108,10 @@ export type PyroscopeRenderDiffData = {
          * Range end, same forms as `from`.
          */
         until?: string;
+        /**
+         * Target timeline points for single renders (default 100, maximum 10000).
+         */
+        max_nodes?: number;
         /**
          * Diff-only: baseline range start.
          */
