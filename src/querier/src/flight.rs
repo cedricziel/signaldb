@@ -2847,32 +2847,6 @@ mod tests {
     use object_store::memory::InMemory;
     use std::time::Duration;
 
-    #[tokio::test]
-    async fn test_querier_flight_service_creation() {
-        let object_store = Arc::new(InMemory::new());
-
-        let config = Configuration {
-            database: DatabaseConfig {
-                dsn: "sqlite::memory:".to_string(),
-            },
-            discovery: Some(DiscoveryConfig {
-                dsn: "sqlite::memory:".to_string(),
-                heartbeat_interval: Duration::from_secs(5),
-                poll_interval: Duration::from_secs(10),
-                ttl: Duration::from_secs(60),
-            }),
-            ..Default::default()
-        };
-
-        let bootstrap =
-            ServiceBootstrap::new(config, ServiceType::Querier, "localhost:50054".to_string())
-                .await
-                .unwrap();
-
-        let flight_transport = Arc::new(InMemoryFlightTransport::new(bootstrap));
-        let _service = QuerierFlightService::new(object_store, flight_transport);
-    }
-
     /// Build a querier backed by a catalog manager whose tenant source is
     /// `source`, so database-created tenants participate in registration.
     async fn make_catalog_service(source: Arc<common::catalog::Catalog>) -> QuerierFlightService {

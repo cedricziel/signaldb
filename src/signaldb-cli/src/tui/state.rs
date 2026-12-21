@@ -354,6 +354,9 @@ mod tests {
         assert_eq!(state.last_error, None);
         assert_eq!(state.last_error_at, None);
         assert_eq!(state.url, "http://localhost:3000");
+        assert_eq!(state.time_range, TimeRange::default());
+        assert_eq!(state.active_overlay, ActiveOverlay::None);
+        assert!(!state.pending_context_refresh);
     }
 
     #[test]
@@ -575,17 +578,5 @@ mod tests {
         });
         assert_eq!(state.active_tenant, None);
         assert_eq!(state.active_dataset, None);
-    }
-
-    #[test]
-    fn test_app_state_new_has_default_time_range() {
-        let state = AppState::new(
-            "http://localhost:3000".to_string(),
-            "http://localhost:50053".to_string(),
-            Duration::from_secs(5),
-        );
-        assert_eq!(state.time_range, TimeRange::default());
-        assert_eq!(state.active_overlay, ActiveOverlay::None);
-        assert!(!state.pending_context_refresh);
     }
 }

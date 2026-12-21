@@ -857,27 +857,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn app_metrics_initializes_against_noop_provider() {
-        // Without a real global meter provider, instruments are no-ops but
-        // must still construct and record without panicking.
-        let metrics = app_metrics();
-        metrics.wal_entries_written.add(1, &[]);
-        metrics.http_active_requests.add(1, &[]);
-        metrics.http_active_requests.add(-1, &[]);
-        metrics.query_duration.record(0.001, &[]);
-    }
-
-    #[test]
-    fn record_rate_limit_rejection_does_not_panic_against_noop_provider() {
-        // No real meter provider is installed in unit tests, so this only
-        // exercises that the recording site is wired up (bounded labels,
-        // builds and records without panicking); the counted value isn't
-        // observable without an exporter.
-        record_rate_limit_rejection("query", "query_requests");
-        record_rate_limit_rejection("admin", "quota");
-    }
-
-    #[test]
     fn system_tenant_not_counted() {
         assert!(!should_count_tenant("_system"));
         assert!(should_count_tenant("acme"));

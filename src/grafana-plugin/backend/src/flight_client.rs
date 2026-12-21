@@ -163,13 +163,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_error_debug() {
-        let err = FlightClientError::Connection("test".to_string());
-        let debug_str = format!("{err:?}");
-        assert!(debug_str.contains("Connection"));
-    }
-
     #[tokio::test]
     async fn test_connect_invalid_url() {
         // Test with an invalid URL

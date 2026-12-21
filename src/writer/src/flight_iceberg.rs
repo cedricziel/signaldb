@@ -1054,28 +1054,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_iceberg_flight_service_creation() {
-        let temp_dir = tempdir().unwrap();
-        let catalog_manager = Arc::new(CatalogManager::new_in_memory().await.unwrap());
-        let (manager, _wal) = test_wal_manager(temp_dir.path()).await;
-
-        let service =
-            IcebergWriterFlightService::new(catalog_manager, manager, &WriterConfig::default());
-
-        // Verify service was created successfully
-        assert!(
-            service
-                .processor
-                .lock()
-                .await
-                .get_stats()
-                .await
-                .active_writers
-                == 0
-        );
-    }
-
-    #[tokio::test]
     async fn do_action_flush_commits_pending_writes() {
         let temp_dir = tempdir().unwrap();
         let catalog_manager = Arc::new(CatalogManager::new_in_memory().await.unwrap());

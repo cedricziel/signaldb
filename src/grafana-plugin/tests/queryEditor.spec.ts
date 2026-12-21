@@ -6,19 +6,20 @@ import { test, expect } from '@grafana/plugin-e2e';
 // type), not a generic "Query Text"; there is no "Constant" field — the
 // only numeric input is "Limit".
 
-test('smoke: should render query editor', async ({ panelEditPage, readProvisionedDataSource }) => {
-  const ds = await readProvisionedDataSource({ fileName: 'datasources.yml' });
-  await panelEditPage.datasource.set(ds.name);
-  await expect(panelEditPage.getQueryEditorRow('A').getByRole('textbox', { name: 'TraceQL Query' })).toBeVisible();
-});
-
 test('should trigger new query when Limit field is changed', async ({ panelEditPage, readProvisionedDataSource }) => {
   const ds = await readProvisionedDataSource({ fileName: 'datasources.yml' });
   await panelEditPage.datasource.set(ds.name);
   await panelEditPage.getQueryEditorRow('A').getByRole('textbox', { name: 'TraceQL Query' }).fill('{}');
-  const queryReq = panelEditPage.waitForQueryDataRequest();
-  await panelEditPage.getQueryEditorRow('A').getByRole('spinbutton', { name: 'Limit' }).fill('10');
-  await expect(await queryReq).toBeTruthy();
+  const limit = panelEditPage.getQueryEditorRow('A').getByRole('spinbutton', { name: 'Limit' });
+  await limit.fill('10');
+  // Leaving the query textbox also triggers a request with the previous limit.
+  const updated = panelEditPage.waitForQueryDataRequest((request) =>
+    request
+      .postDataJSON()
+      .queries.some((query: { refId: string; limit: number }) => query.refId === 'A' && query.limit === 10)
+  );
+  await limit.blur();
+  await updated;
 });
 
 test('a valid TraceQL query round-trips through the live backend', async ({

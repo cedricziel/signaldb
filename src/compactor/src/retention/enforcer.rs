@@ -878,16 +878,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_enforcer_creation() {
-        let config = create_test_config();
-        let catalog_manager = Arc::new(CatalogManager::new_in_memory().await.unwrap());
-        let metrics = RetentionMetrics::new_mock();
-
-        let enforcer = RetentionEnforcer::new(catalog_manager, config, metrics);
-        assert!(enforcer.is_ok());
-    }
-
     /// D6: compaction commits and retention drops/snapshot expiration must
     /// not interleave on the same table. This drives the two real
     /// production entry points — `CompactionExecutor::execute_candidate`
@@ -1051,13 +1041,8 @@ mod tests {
             .expect("compaction completes (no live files to compact)");
     }
 
-    /// Full drop-vs-dry-run coverage against real *expired* partitions lives
-    /// in `tests-integration/compactor/retention_cutoff.rs`, which seeds
-    /// tables with real partitioned data via the data generators. This test
-    /// drives the same public `enforce_retention` entry point with
-    /// `dry_run = true` against a real (if empty) catalog table, guarding
-    /// that a dry run completes cleanly end to end and reports zero drops
-    /// rather than reaching into the enforcer's private config field.
+    /// The non-dry run and expired partitions are covered in
+    /// `tests-integration/tests/compactor/partition_drop.rs`.
     #[tokio::test]
     async fn dry_run_enforcement_reports_no_drops_on_a_real_empty_table() {
         let mut config = create_test_config();

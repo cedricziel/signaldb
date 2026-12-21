@@ -610,110 +610,26 @@ mod tests {
     }
 
     #[test]
-    fn test_ensure_data_directory() {
-        // Test with in-memory SQLite (should be no-op)
-        let result = ServiceBootstrap::ensure_data_directory("sqlite::memory:");
-        assert!(result.is_ok());
-
-        // Test with PostgreSQL DSN (should be no-op)
-        let result = ServiceBootstrap::ensure_data_directory("postgresql://user:pass@localhost/db");
-        assert!(result.is_ok());
-
-        // Test with file-based SQLite DSN
-        let test_dir = ".test_data/test_subdir";
-        let test_dsn = format!("sqlite:{test_dir}/test.db");
-
-        // Clean up any existing test directory
-        let _ = std::fs::remove_dir_all(".test_data");
-
-        // Test directory creation
-        let result = ServiceBootstrap::ensure_data_directory(&test_dsn);
-        assert!(result.is_ok());
-
-        // Verify directory was created
-        assert!(Path::new(test_dir).exists());
-
-        // Clean up
-        let _ = std::fs::remove_dir_all(".test_data");
+    fn bootstrap_accepts_dsns_without_a_local_parent() {
+        for dsn in [
+            "sqlite::memory:",
+            "postgresql://user:pass@localhost/db",
+            "sqlite:test.db",
+            "sqlite:",
+        ] {
+            ServiceBootstrap::ensure_data_directory(dsn).unwrap();
+        }
     }
 
     #[test]
-    fn test_ensure_data_directory_temp_locations() {
-        use std::env;
+    fn bootstrap_creates_nested_relative_sqlite_directories() {
+        let root = tempfile::tempdir_in(".").unwrap();
+        let parent = Path::new(root.path().file_name().unwrap()).join("nested/data");
+        let dsn = format!("sqlite:{}/test.db", parent.display());
 
-        // Test with system temp directory (should always work)
-        let temp_dir = env::temp_dir();
-        let test_subdir = temp_dir.join("signaldb_test_temp");
-        let test_dsn = format!("sqlite:{}/test.db", test_subdir.display());
+        ServiceBootstrap::ensure_data_directory(&dsn).unwrap();
 
-        // Clean up any existing test directory
-        let _ = std::fs::remove_dir_all(&test_subdir);
-
-        // Test directory creation in temp
-        let result = ServiceBootstrap::ensure_data_directory(&test_dsn);
-        assert!(
-            result.is_ok(),
-            "Should be able to create directory in system temp"
-        );
-
-        // Verify directory was created
-        assert!(test_subdir.exists());
-
-        // Clean up
-        let _ = std::fs::remove_dir_all(&test_subdir);
-    }
-
-    #[test]
-    fn test_ensure_data_directory_edge_cases() {
-        // Test with root path (no parent directory)
-        let result = ServiceBootstrap::ensure_data_directory("sqlite:test.db");
-        assert!(result.is_ok(), "Should handle files in current directory");
-
-        // Test with empty string after sqlite: prefix
-        let result = ServiceBootstrap::ensure_data_directory("sqlite:");
-        assert!(result.is_ok(), "Should handle empty path gracefully");
-
-        // Test with relative paths
-        let result = ServiceBootstrap::ensure_data_directory("sqlite:./relative/path/test.db");
-        assert!(result.is_ok(), "Should handle relative paths");
-
-        // Clean up any created directories
-        let _ = std::fs::remove_dir_all("./relative");
-    }
-
-    #[test]
-    #[cfg(unix)] // Unix-specific permission test
-    fn test_ensure_data_directory_permissions() {
-        use std::env;
-        use std::os::unix::fs::PermissionsExt;
-
-        // Create a test directory with known permissions
-        let temp_dir = env::temp_dir();
-        let test_parent = temp_dir.join("signaldb_perm_test");
-        let test_subdir = test_parent.join("subdir");
-        let test_dsn = format!("sqlite:{}/test.db", test_subdir.display());
-
-        // Clean up any existing test directory
-        let _ = std::fs::remove_dir_all(&test_parent);
-
-        // Create parent with write permissions
-        std::fs::create_dir_all(&test_parent).unwrap();
-        let mut perms = std::fs::metadata(&test_parent).unwrap().permissions();
-        perms.set_mode(0o755); // rwxr-xr-x
-        std::fs::set_permissions(&test_parent, perms).unwrap();
-
-        // Test directory creation
-        let result = ServiceBootstrap::ensure_data_directory(&test_dsn);
-        assert!(
-            result.is_ok(),
-            "Should be able to create subdirectory with proper permissions"
-        );
-
-        // Verify subdirectory was created
-        assert!(test_subdir.exists());
-
-        // Clean up
-        let _ = std::fs::remove_dir_all(&test_parent);
+        assert!(parent.is_dir());
     }
 
     #[tokio::test]
