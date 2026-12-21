@@ -69,7 +69,7 @@ use axum::http::{Request, StatusCode, header};
 use common::catalog::{Catalog, GrantSource, MembershipRole};
 use common::config::{
     ApiKeyConfig, AuthConfig, Configuration, DatasetConfig, GroupMapping, OAuthConfig, OidcConfig,
-    TenantConfig,
+    OidcProviderConfig, TenantConfig,
 };
 use common::testing::start_container_with_retry;
 use router::{RouterAppState, create_router};
@@ -225,16 +225,19 @@ fn tenant_config() -> TenantConfig {
 /// `tests/oauth_connector_flow.rs` drives it over a password session.
 async fn router_state_with_oidc(issuer_url: String) -> RouterAppState {
     let oidc = OidcConfig {
-        issuer_url,
-        client_id: CLIENT_ID.to_string(),
-        client_secret: CLIENT_SECRET.to_string(),
-        redirect_url: Some(REDIRECT_URL.to_string()),
-        group_claim: Some("groups".to_string()),
-        group_mappings: vec![GroupMapping {
-            group: MAPPED_GROUP.to_string(),
-            tenant: MAPPED_TENANT.to_string(),
-            role: MembershipRole::Member,
-        }],
+        provider: OidcProviderConfig {
+            issuer_url,
+            client_id: CLIENT_ID.to_string(),
+            client_secret: CLIENT_SECRET.to_string(),
+            redirect_url: Some(REDIRECT_URL.to_string()),
+            group_claim: Some("groups".to_string()),
+            group_mappings: vec![GroupMapping {
+                group: MAPPED_GROUP.to_string(),
+                tenant: MAPPED_TENANT.to_string(),
+                role: MembershipRole::Member,
+            }],
+            ..OidcProviderConfig::default()
+        },
         ..OidcConfig::default()
     };
     let catalog = Catalog::new("sqlite::memory:")

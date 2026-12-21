@@ -40,7 +40,7 @@ use sha2::Sha256;
 use tokio::sync::RwLock;
 use tracing::Instrument;
 
-use common::config::{OidcConfig, OidcPrompt};
+use common::config::{OidcPrompt, OidcProviderConfig};
 use common::self_monitoring::spans::{
     http_client_span, record_http_client_result, record_span_error,
 };
@@ -49,7 +49,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// ID-token claims beyond the fixed OIDC standard set, captured as a
 /// flexible map rather than a fixed struct (tasks 3.2/3.3): the group-claim
-/// name is dynamic (`OidcConfig.group_claim`), so it must be looked up by
+/// name is dynamic (`OidcProviderConfig.group_claim`), so it must be looked up by
 /// key at runtime instead of being declared as a typed field.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
@@ -432,7 +432,10 @@ pub enum ExchangeError {
 }
 
 impl DiscoveredProvider {
-    async fn discover(config: &OidcConfig, http_client: &TracedHttpClient) -> anyhow::Result<Self> {
+    async fn discover(
+        config: &OidcProviderConfig,
+        http_client: &TracedHttpClient,
+    ) -> anyhow::Result<Self> {
         let issuer = IssuerUrl::new(config.issuer_url.clone())
             .map_err(|e| anyhow::anyhow!("invalid issuer_url: {e}"))?;
         let metadata = ProviderMetadataWithLogout::discover_async(issuer.clone(), http_client)
@@ -839,7 +842,7 @@ enum ProviderStatus {
 pub struct OidcRuntime {
     pub issuer_url: String,
     pub display_name: String,
-    pub config: OidcConfig,
+    pub config: OidcProviderConfig,
     status: Arc<RwLock<ProviderStatus>>,
     http_client: Option<Arc<TracedHttpClient>>,
 }
@@ -858,14 +861,14 @@ impl OidcRuntime {
     /// minutes — design decision 10). Discovery itself runs entirely in the
     /// background, so this never blocks startup: the instance is up whether
     /// or not the issuer answers.
-    pub fn spawn(config: OidcConfig) -> Arc<Self> {
+    pub fn spawn(config: OidcProviderConfig) -> Arc<Self> {
         Self::spawn_with_backoff(config, Duration::from_secs(1), Duration::from_secs(300))
     }
 
     /// Test seam: a short backoff so "discovery recovers without a restart"
     /// tests don't wait minutes.
     pub fn spawn_with_backoff(
-        config: OidcConfig,
+        config: OidcProviderConfig,
         initial_delay: Duration,
         max_delay: Duration,
     ) -> Arc<Self> {
@@ -943,12 +946,12 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn test_config(issuer_url: String) -> OidcConfig {
-        OidcConfig {
+    fn test_config(issuer_url: String) -> OidcProviderConfig {
+        OidcProviderConfig {
             issuer_url,
             client_id: "test-client".to_string(),
             client_secret: "test-secret".to_string(),
-            ..OidcConfig::default()
+            ..OidcProviderConfig::default()
         }
     }
 
