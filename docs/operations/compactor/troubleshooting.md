@@ -74,6 +74,19 @@ chmod +x /tmp/compactor_status.sh
 /tmp/compactor_status.sh
 ```
 
+## Trace index coverage
+
+If `Trace index maintenance failed` appears, check the tenant and dataset
+in the log. Verify the `trace_index` source UUID matches the current
+`traces` table. A recreated traces table requires a fresh companion.
+Check both tables for readable manifests and data files. A missing hour
+partition or unsupported delete file stops the pass before it can claim
+coverage. After recovery the next compaction cycle retries.
+
+An unindexed append, an untagged rewrite or an expired ancestor breaks
+the snapshot chain. Expect the next pass to seed coverage again. A
+`complete_from` timestamp alone does not establish completeness.
+
 ## Retention Issues
 
 ### Issue 1: No Partitions Being Dropped

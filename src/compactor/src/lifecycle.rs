@@ -68,7 +68,8 @@ async fn active_tenants_or_empty(
 /// List the signal tables that actually exist in a dataset's namespace,
 /// so lifecycle jobs neither chase phantom tables nor skip real ones.
 ///
-/// Membership is decided by [`SignalType::from_table_name`], shared with the
+/// Include the trace companion explicitly because it has no signal type.
+/// Signal membership uses [`SignalType::from_table_name`], shared with the
 /// retention enforcer, so every signal the schema registry can create is
 /// covered — a local name allowlist here left `profiles` with no orphan
 /// cleanup at all (#1014).
@@ -89,7 +90,9 @@ async fn list_signal_tables(
     let mut tables: Vec<String> = identifiers
         .iter()
         .map(|identifier| identifier.name().to_string())
-        .filter(|name| SignalType::from_table_name(name).is_ok())
+        .filter(|name| {
+            name == common::iceberg::trace_index::TABLE || SignalType::from_table_name(name).is_ok()
+        })
         .collect();
     tables.sort();
     Ok(tables)
@@ -98,6 +101,7 @@ async fn list_signal_tables(
 /// Schedules compaction candidates fairly and executes each one under a
 /// distributed lease.
 pub(crate) struct CompactionCycle {
+    manager: Arc<CatalogManager>,
     scheduler: RoundRobinScheduler,
     executor: Arc<CompactionExecutor>,
     lease_manager: LeaseManager,
@@ -106,12 +110,14 @@ pub(crate) struct CompactionCycle {
 
 impl CompactionCycle {
     pub(crate) fn new(
+        manager: Arc<CatalogManager>,
         scheduler: RoundRobinScheduler,
         executor: Arc<CompactionExecutor>,
         lease_manager: LeaseManager,
         metrics: CompactionMetrics,
     ) -> Self {
         Self {
+            manager,
             scheduler,
             executor,
             lease_manager,
@@ -129,6 +135,26 @@ impl CompactionCycle {
     /// One compaction cycle: schedule candidates fairly, then execute each
     /// under a distributed lease.
     pub(crate) async fn run(&mut self) {
+        if self.manager.config().trace_index.enabled {
+            for tenant in active_tenants_or_empty(&self.manager, "trace index").await {
+                for dataset in tenant.datasets {
+                    if let Err(error) = crate::trace_index::run_leased(
+                        &self.manager,
+                        &self.lease_manager,
+                        &tenant.id,
+                        &dataset.id,
+                    )
+                    .await
+                    {
+                        tracing::warn!(
+                            "Trace index maintenance failed for {}/{}: {error:#}",
+                            tenant.id,
+                            dataset.id
+                        );
+                    }
+                }
+            }
+        }
         tracing::debug!("Running compaction planning cycle");
 
         // The declined-file counters are cumulative for the process lifetime,

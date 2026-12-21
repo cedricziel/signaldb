@@ -288,6 +288,7 @@ impl CompactorService {
         };
 
         let compaction = CompactionCycle::new(
+            catalog_manager.clone(),
             scheduler,
             executor.clone(),
             lease_manager.clone(),

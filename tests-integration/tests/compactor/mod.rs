@@ -14,5 +14,6 @@ mod retention_cutoff;
 mod snapshot_expiration;
 mod sort_attestation;
 mod target_encoded_file_size;
+mod trace_index;
 mod typed_attr_demotion_rewrite;
 mod typed_attr_promotion_rewrite;
