@@ -2125,11 +2125,16 @@ export type LogicalType = 'string' | 'bool' | 'int64' | 'float64' | 'timestamp_n
 
 /**
  * `GET /ui/session/config`'s response: which credentials the login page
- * may offer. `oidc` is `null` until an OIDC provider is configured.
+ * may offer.
  */
 export type LoginConfigResponse = {
     demo: DemoLoginConfig | null;
     oidc: OidcLoginConfig | null;
+    /**
+     * Every provider whose discovery has succeeded, in configuration order;
+     * empty when none is available.
+     */
+    oidc_providers: Array<OidcLoginConfig>;
     password_enabled: boolean;
 };
 
@@ -2356,9 +2361,17 @@ export type MultiQueryIrRequest = {
  */
 export type OidcLoginConfig = {
     /**
+     * Provider id, the `{id}` in its `/ui/session/oidc/{id}/...` paths.
+     */
+    id: string;
+    /**
      * Display name shown on the "Continue with {name}" control.
      */
     name: string;
+    /**
+     * Same-origin path that starts a login with this provider.
+     */
+    start_url: string;
 };
 
 /**

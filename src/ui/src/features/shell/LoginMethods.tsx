@@ -1,7 +1,7 @@
 // Renders the credential step purely from the login-configuration probe
 // (design decision 4): password form, SSO control, both with a divider
-// between them, or a probe-unavailable fallback. A future list-valued probe
-// is a one-line change to `providers` below, not a new component.
+// between them, or a probe-unavailable fallback. One SSO control renders per
+// entry of the probe's `oidc_providers`.
 
 import { useEffect, useRef } from "react";
 import type {
@@ -52,8 +52,7 @@ export function LoginMethods({
   }
 
   const demo = config !== "unavailable" ? config.demo : null;
-  const providers =
-    config !== "unavailable" && config.oidc ? [config.oidc] : [];
+  const providers = config !== "unavailable" ? config.oidc_providers : [];
   // Never hide the password form on a probe failure, and never hide it when
   // the probe itself reports no method at all (a config error the server
   // would refuse anyway) — break-glass access must survive a UI bug.
@@ -83,9 +82,9 @@ export function LoginMethods({
       )}
       {providers.map((provider) => (
         <SsoButton
-          key={provider.name}
+          key={provider.id}
           name={provider.name}
-          startUrl={`/ui/session/oidc/start?redirect=${encodeURIComponent(redirect)}`}
+          startUrl={`${provider.start_url}?redirect=${encodeURIComponent(redirect)}`}
         />
       ))}
       {providers.length > 0 && showPassword && (

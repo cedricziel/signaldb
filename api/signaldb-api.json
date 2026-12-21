@@ -6107,7 +6107,7 @@
           "session"
         ],
         "summary": "GET /ui/session/config",
-        "description": "Unauthenticated probe the login page reads before rendering its\ncredential step. `oidc` is populated once `[auth.oidc]` is configured\n*and* its provider discovery has succeeded — otherwise `null`, so an\nunreachable issuer degrades to password-only rather than offering a\nbroken SSO button (change: oidc-login). `password_enabled` reflects\n`[auth.oidc].disable_password_login`.",
+        "description": "Unauthenticated probe the login page reads before rendering its\ncredential step. `oidc_providers` lists each configured OIDC provider\nwhose discovery has succeeded, in configuration order — an unreachable\nissuer is left out, so it degrades to the remaining methods rather than\noffering a broken SSO button (changes: oidc-login,\noidc-multiple-providers). The deprecated `oidc` mirrors its first entry.\n`password_enabled` reflects `[auth.oidc].disable_password_login`.",
         "operationId": "login_config",
         "responses": {
           "200": {
@@ -10671,10 +10671,11 @@
       },
       "LoginConfigResponse": {
         "type": "object",
-        "description": "`GET /ui/session/config`'s response: which credentials the login page\nmay offer. `oidc` is `null` until an OIDC provider is configured.",
+        "description": "`GET /ui/session/config`'s response: which credentials the login page\nmay offer.",
         "required": [
           "password_enabled",
           "oidc",
+          "oidc_providers",
           "demo"
         ],
         "properties": {
@@ -10693,12 +10694,19 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/OidcLoginConfig",
-                "description": "Always serialized, `null` until an OIDC provider is configured — not\nan omittable field."
+                "description": "The first entry of `oidc_providers`, `null` when there is none.\n\nDeprecated: use `oidc_providers`."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "oidc_providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OidcLoginConfig"
+            },
+            "description": "Every provider whose discovery has succeeded, in configuration order;\nempty when none is available."
           },
           "password_enabled": {
             "type": "boolean"
@@ -11222,12 +11230,22 @@
         "type": "object",
         "description": "A single-sign-on provider offered by the login-configuration probe.",
         "required": [
-          "name"
+          "id",
+          "name",
+          "start_url"
         ],
         "properties": {
+          "id": {
+            "type": "string",
+            "description": "Provider id, the `{id}` in its `/ui/session/oidc/{id}/...` paths."
+          },
           "name": {
             "type": "string",
             "description": "Display name shown on the \"Continue with {name}\" control."
+          },
+          "start_url": {
+            "type": "string",
+            "description": "Same-origin path that starts a login with this provider."
           }
         }
       },

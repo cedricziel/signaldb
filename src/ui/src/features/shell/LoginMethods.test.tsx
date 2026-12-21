@@ -4,18 +4,40 @@ import { describe, expect, it, vi } from "vitest";
 import { renderWithClient, stubFetchRoutes } from "../../test/render";
 import { LoginMethods } from "./LoginMethods";
 
-const passwordOnly = { password_enabled: true, oidc: null, demo: null };
+const acme = {
+  id: "acme",
+  name: "Acme SSO",
+  start_url: "/ui/session/oidc/acme/start",
+};
+const partner = {
+  id: "partner",
+  name: "Partner Login",
+  start_url: "/ui/session/oidc/partner/start",
+};
+const passwordOnly = {
+  password_enabled: true,
+  oidc: null,
+  oidc_providers: [],
+  demo: null,
+};
 const both = {
   password_enabled: true,
-  oidc: { name: "Acme SSO" },
+  oidc: acme,
+  oidc_providers: [acme],
   demo: null,
 };
 const ssoOnly = {
   password_enabled: false,
-  oidc: { name: "Acme SSO" },
+  oidc: acme,
+  oidc_providers: [acme],
   demo: null,
 };
-const neither = { password_enabled: false, oidc: null, demo: null };
+const neither = {
+  password_enabled: false,
+  oidc: null,
+  oidc_providers: [],
+  demo: null,
+};
 
 describe("LoginMethods", () => {
   it("probe pending (config undefined): shows the checking hint, no form or SSO control", () => {
@@ -120,7 +142,31 @@ describe("LoginMethods", () => {
       screen.getByRole("link", { name: "Continue with Acme SSO" }),
     ).toHaveAttribute(
       "href",
-      "/ui/session/oidc/start?redirect=%2Ftraces%3Frange%3D15m",
+      "/ui/session/oidc/acme/start?redirect=%2Ftraces%3Frange%3D15m",
+    );
+  });
+
+  it("renders one SSO link per provider, each at its own start URL", () => {
+    renderWithClient(
+      <LoginMethods
+        config={{
+          password_enabled: true,
+          oidc: acme,
+          oidc_providers: [acme, partner],
+          demo: null,
+        }}
+        redirect="/logs"
+        onAuthenticated={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("link", { name: "Continue with Acme SSO" }),
+    ).toHaveAttribute("href", "/ui/session/oidc/acme/start?redirect=%2Flogs");
+    expect(
+      screen.getByRole("link", { name: "Continue with Partner Login" }),
+    ).toHaveAttribute(
+      "href",
+      "/ui/session/oidc/partner/start?redirect=%2Flogs",
     );
   });
 
@@ -150,6 +196,7 @@ describe("LoginMethods", () => {
         config={{
           password_enabled: true,
           oidc: null,
+          oidc_providers: [],
           demo: { username: "demo", password: "demo" },
         }}
         redirect="/logs"
@@ -170,6 +217,7 @@ describe("LoginMethods", () => {
         config={{
           password_enabled: true,
           oidc: null,
+          oidc_providers: [],
           demo: { username: "demo", password: "demo" },
         }}
         redirect="/logs"
@@ -197,6 +245,7 @@ describe("LoginMethods", () => {
         config={{
           password_enabled: true,
           oidc: null,
+          oidc_providers: [],
           demo: { username: "demo", password: "demo" },
         }}
         redirect="/logs"

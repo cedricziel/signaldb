@@ -13,10 +13,10 @@ sources:
 
 # Setting up SSO / OIDC login
 
-SignalDB can act as an OIDC **relying party** against a single identity
-provider, so humans sign in to the Explore UI with your IdP instead of a
+SignalDB can act as an OIDC **relying party** against one or more identity
+providers, so humans sign in to the Explore UI with your IdP instead of a
 SignalDB password. This guide covers provider configuration, the reverse-proxy
-redirect-URL caveat, the just-in-time allowlist, group-to-role mapping,
+redirect-URL caveat, running several providers side by side, the just-in-time allowlist, group-to-role mapping,
 provider logout, degraded-startup behaviour, and rollback.
 
 SSO is a UI + HTTP surface only: it authenticates browser sessions (and, for
@@ -131,6 +131,116 @@ display_name = "Keycloak"
 
 Other standards-compliant providers (Dex, Pocket ID, hosted IdPs) work the same
 way: point `issuer_url` at their discovery document and register the callback.
+
+## Configure several providers (`[[auth.oidc.providers]]`)
+
+To offer more than one IdP, replace the single `[auth.oidc]` block with a list
+of `[[auth.oidc.providers]]` entries. Each entry takes an `id` plus the same
+settings as the single block: `issuer_url`, `client_id`, `client_secret`,
+`redirect_url`, `display_name`, `allowed_email_domains`,
+`allowlist_applies_to_linking`, `group_claim`, `group_mappings`, `prompt`, `max_age_secs`, `acr_values`,
+`logout_at_provider`, and `post_logout_redirect_url`. They apply to that
+provider only. `disable_password_login` stays in `[auth.oidc]` and applies to
+the whole instance.
+
+```toml
+[auth.oidc]
+disable_password_login = false   # optional; instance-wide
+
+[[auth.oidc.providers]]
+id = "corp"
+issuer_url = "https://keycloak.example.com/realms/observability"
+client_id = "signaldb"
+client_secret = "<client-secret>"
+display_name = "Corporate SSO"
+group_claim = "groups"
+
+[[auth.oidc.providers.group_mappings]]
+group = "observability-admins"
+tenant = "acme"
+role = "admin"
+
+[[auth.oidc.providers]]
+id = "partners"
+issuer_url = "https://authentik.example.com/application/o/signaldb/"
+client_id = "signaldb"
+client_secret = "<client-secret>"
+display_name = "Partner login"
+allowed_email_domains = ["partner.example"]
+```
+
+A `[[auth.oidc.providers.group_mappings]]` table belongs to the provider entry
+above it. The single `[auth.oidc]` block still works unchanged; SignalDB reads
+it as one provider with id `default`.
+
+The environment variables (`SIGNALDB__AUTH__OIDC__*`) only reach the single
+block. Configure the list form in TOML.
+
+### Provider ids and callback URLs
+
+An `id` is 1–32 characters of lowercase letters, digits, and hyphens, and
+starts and ends with a letter or digit. It appears in the provider's paths:
+
+- `/ui/session/oidc/{id}/start`
+- `/ui/session/oidc/{id}/callback`
+
+When `redirect_url` is unset, register this callback at each IdP:
+
+```
+{[public].api_url}/ui/session/oidc/{id}/callback
+```
+
+Provider `default` is the exception: its callback stays
+`{[public].api_url}/ui/session/oidc/callback`, the URL a single-block
+deployment already registered. The unprefixed `/ui/session/oidc/start` and
+`/ui/session/oidc/callback` paths serve provider `default`, and answer `404`
+when no provider has that id. An unknown id answers `404`.
+
+### What startup rejects
+
+Each of these stops the instance with a message naming the setting:
+
+- Per-provider settings such as `issuer_url` set directly in `[auth.oidc]`
+  alongside `[[auth.oidc.providers]]`. The two forms are mutually exclusive.
+- An entry with a missing id, or one that doesn't match the rule above.
+- The same id on two entries.
+- Two entries with the same `issuer_url`. A trailing slash doesn't make them
+  different.
+
+Errors in a provider's own settings name it as
+`[auth.oidc.providers.<id>].<field>`, for example
+`[auth.oidc.providers.corp].client_id`.
+
+### How providers behave side by side
+
+- **Login page.** It shows one SSO button per available provider, in
+  configuration order.
+- **Discovery is per provider.** Each provider is discovered and retried on
+  its own (see [Startup and degraded behaviour](#startup-and-degraded-behaviour)).
+  An unreachable provider is hidden from the login page and its start path
+  answers `503`; the others keep working.
+- **Accounts.** Users are keyed by issuer and subject. A user is linked to one
+  OIDC identity at a time: if two providers assert the same verified email,
+  each login through email linking re-links the account to that provider's
+  identity. Every provider you configure can therefore sign in as any
+  existing user, instance admins included, whose email it asserts as
+  verified. Only add providers you trust to verify email addresses, and set
+  [`allowlist_applies_to_linking`](#restrict-who-may-self-provision-allowed_email_domains)
+  on a provider to keep it from linking addresses outside its
+  `allowed_email_domains`.
+- **Sign-out.** Sessions record the issuer that created them, and
+  [provider logout](#sign-out-at-the-provider-too-optional) goes to that
+  provider, using its `logout_at_provider` setting. Sessions created before
+  this version count as provider `default`.
+
+### Move from the single block to the list
+
+1. Move the per-provider settings from `[auth.oidc]` into a
+   `[[auth.oidc.providers]]` entry. Leave `disable_password_login` in
+   `[auth.oidc]`.
+2. Give that entry `id = "default"` to keep its callback URL. With any other
+   id, first register `/ui/session/oidc/{id}/callback` at the IdP.
+3. Add the new providers and register each one's callback URL.
 
 ## Restrict who may self-provision (`allowed_email_domains`)
 
@@ -347,7 +457,7 @@ Env vars: `SIGNALDB__AUTH__OIDC__LOGOUT_AT_PROVIDER`,
 
 ## Startup and degraded behaviour
 
-SignalDB distinguishes an operator mistake from an IdP being down:
+Each provider goes through this on its own. SignalDB distinguishes an operator mistake from an IdP being down:
 
 - **Bad configuration fails startup, naming the setting.** A malformed
   `issuer_url`, a missing `client_id`/`client_secret`,
@@ -357,12 +467,13 @@ SignalDB distinguishes an operator mistake from an IdP being down:
   setting. The fix is local, so failing fast is correct.
 - **An unreachable or invalid issuer does *not* stop the instance.** If
   discovery can't be fetched or fails validation at startup (issuer down, DNS,
-  TLS, a bad discovery document), the instance still comes up with SSO marked
-  **unavailable**: the login-configuration probe (`GET /ui/session/config`)
-  reports `oidc: null`, the SSO start endpoint answers `503` naming the issuer,
-  and an error naming the issuer is logged. A background task retries discovery
-  with exponential backoff (starting at 1s, capped at 5 minutes) and flips SSO
-  to available as soon as it succeeds — **no restart required**.
+  TLS, a bad discovery document), the instance still comes up with that
+  provider marked **unavailable**: the login-configuration probe
+  (`GET /ui/session/config`) leaves it out of `oidc_providers`, its start path
+  answers `503` naming the issuer, and an error naming the issuer is logged. A
+  background task retries discovery with exponential backoff (starting at 1s,
+  capped at 5 minutes) and flips the provider to available as soon as it
+  succeeds — **no restart required**.
 
 This is what keeps break-glass honest: even a restart during an IdP outage
 still brings up password login (if enabled), API keys, and the bootstrap path.
@@ -387,16 +498,19 @@ cannot touch them.
 
 ## Verify
 
-- `GET /ui/session/config` returns `oidc: { name: ... }` once discovery has
-  succeeded (and `password_enabled` reflecting the switch above).
-- The login page shows the SSO button; completing a login sets a
+- `GET /ui/session/config` lists each provider whose discovery has succeeded
+  in `oidc_providers` as `{ "id": ..., "name": ..., "start_url": ... }`, and
+  `password_enabled` reflects the switch above. The older `oidc` field is
+  deprecated and equals the first entry.
+- The login page shows one SSO button per listed provider; completing a login sets a
   `signaldb_session` cookie and `GET /api/v1/whoami` names the user.
 - For a mapped user, `whoami` (or the membership views) shows the expected
   tenant membership, sourced from the mapping.
 
 ## Rollback
 
-To turn SSO off, unset `[auth.oidc]` and redeploy — zero behaviour change
+To turn SSO off, remove `[auth.oidc]` and any `[[auth.oidc.providers]]`
+entries and redeploy — zero behaviour change
 otherwise. SSO-only users then fall back to an admin setting them a password;
 mapped memberships remain until an admin removes them.
 

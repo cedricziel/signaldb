@@ -154,7 +154,7 @@ function stubSuccessfulLogin() {
     { match: SESSION, method: "GET", body: {}, status: 401 },
     {
       match: "/ui/session/config",
-      body: { password_enabled: true, oidc: null },
+      body: { password_enabled: true, oidc: null, oidc_providers: [] },
     },
     {
       match: SESSION,
@@ -322,7 +322,7 @@ describe("LoginRoute", () => {
       { match: SESSION, method: "GET", body: {}, status: 401 },
       {
         match: "/ui/session/config",
-        body: { password_enabled: true, oidc: null },
+        body: { password_enabled: true, oidc: null, oidc_providers: [] },
       },
       {
         match: SESSION,

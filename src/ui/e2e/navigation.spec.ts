@@ -258,8 +258,17 @@ test("/login renders standalone, without the explore shell", async ({
 test("/login offers SSO when the login-configuration probe reports a provider", async ({
   page,
 }) => {
+  const acme = {
+    id: "acme",
+    name: "Acme",
+    start_url: "/ui/session/oidc/acme/start",
+  };
   await page.route("**/ui/session/config", (route) =>
-    json(route, { password_enabled: true, oidc: { name: "Acme" } }),
+    json(route, {
+      password_enabled: true,
+      oidc: acme,
+      oidc_providers: [acme],
+    }),
   );
   await page.route("**/ui/session", (route) =>
     route.request().method() === "GET"
@@ -271,7 +280,10 @@ test("/login offers SSO when the login-configuration probe reports a provider", 
 
   const ssoLink = page.getByRole("link", { name: "Continue with Acme" });
   await expect(ssoLink).toBeVisible();
-  await expect(ssoLink).toHaveAttribute("href", /^\/ui\/session\/oidc\/start/);
+  await expect(ssoLink).toHaveAttribute(
+    "href",
+    /^\/ui\/session\/oidc\/acme\/start\?redirect=/,
+  );
 });
 
 test("/login stays usable at a narrow (360x740) viewport", async ({ page }) => {

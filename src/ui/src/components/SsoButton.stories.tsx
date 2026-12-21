@@ -10,9 +10,9 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Okta: Story = {
-  args: { name: "Okta", startUrl: "/ui/session/oidc/start" },
+  args: { name: "Okta", startUrl: "/ui/session/oidc/okta/start" },
 };
 
 export const Google: Story = {
-  args: { name: "Google", startUrl: "/ui/session/oidc/start" },
+  args: { name: "Google", startUrl: "/ui/session/oidc/google/start" },
 };

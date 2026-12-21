@@ -542,10 +542,14 @@ async fn provider_end_session_url(
 }
 
 /// A single-sign-on provider offered by the login-configuration probe.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct OidcLoginConfig {
+    /// Provider id, the `{id}` in its `/ui/session/oidc/{id}/...` paths.
+    pub id: String,
     /// Display name shown on the "Continue with {name}" control.
     pub name: String,
+    /// Same-origin path that starts a login with this provider.
+    pub start_url: String,
 }
 
 /// The demo account's credentials, returned by `login_config` only when
@@ -558,14 +562,19 @@ pub struct DemoLoginConfig {
 }
 
 /// `GET /ui/session/config`'s response: which credentials the login page
-/// may offer. `oidc` is `null` until an OIDC provider is configured.
+/// may offer.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct LoginConfigResponse {
     pub password_enabled: bool,
-    /// Always serialized, `null` until an OIDC provider is configured — not
-    /// an omittable field.
+    /// The first entry of `oidc_providers`, `null` when there is none.
+    ///
+    /// Deprecated: use `oidc_providers`.
+    #[deprecated(note = "use `oidc_providers`")]
     #[schema(required = true)]
     pub oidc: Option<OidcLoginConfig>,
+    /// Every provider whose discovery has succeeded, in configuration order;
+    /// empty when none is available.
+    pub oidc_providers: Vec<OidcLoginConfig>,
     /// Always serialized, `null` unless `[demo].enabled` is true (change:
     /// demo-mode) — not an omittable field.
     #[schema(required = true)]
@@ -575,11 +584,12 @@ pub struct LoginConfigResponse {
 /// GET /ui/session/config
 ///
 /// Unauthenticated probe the login page reads before rendering its
-/// credential step. `oidc` is populated once `[auth.oidc]` is configured
-/// *and* its provider discovery has succeeded — otherwise `null`, so an
-/// unreachable issuer degrades to password-only rather than offering a
-/// broken SSO button (change: oidc-login). `password_enabled` reflects
-/// `[auth.oidc].disable_password_login`.
+/// credential step. `oidc_providers` lists each configured OIDC provider
+/// whose discovery has succeeded, in configuration order — an unreachable
+/// issuer is left out, so it degrades to the remaining methods rather than
+/// offering a broken SSO button (changes: oidc-login,
+/// oidc-multiple-providers). The deprecated `oidc` mirrors its first entry.
+/// `password_enabled` reflects `[auth.oidc].disable_password_login`.
 #[utoipa::path(
     get,
     path = "/ui/session/config",
@@ -591,17 +601,18 @@ pub struct LoginConfigResponse {
     )
 )]
 pub async fn login_config(State(state): State<RouterAppState>) -> Response {
-    let mut oidc = None;
+    let mut oidc_providers = Vec::new();
     for runtime in state
         .oidc()
         .into_iter()
         .flat_map(|registry| registry.iter())
     {
         if runtime.provider().await.is_some() {
-            oidc = Some(OidcLoginConfig {
+            oidc_providers.push(OidcLoginConfig {
+                id: runtime.id.clone(),
                 name: runtime.display_name.clone(),
+                start_url: format!("/ui/session/oidc/{}/start", runtime.id),
             });
-            break;
         }
     }
     let password_enabled = !state
@@ -614,12 +625,14 @@ pub async fn login_config(State(state): State<RouterAppState>) -> Response {
         username: state.config().demo.username.clone(),
         password: state.config().demo.password.clone(),
     });
-    Json(LoginConfigResponse {
+    #[allow(deprecated)]
+    let response = LoginConfigResponse {
         password_enabled,
-        oidc,
+        oidc: oidc_providers.first().cloned(),
+        oidc_providers,
         demo,
-    })
-    .into_response()
+    };
+    Json(response).into_response()
 }
 
 /// The signed-in user, as reported by `GET /ui/session`.
@@ -3349,6 +3362,7 @@ mod tests {
         assert_eq!(body["password_enabled"], true);
         assert!(body.get("oidc").is_some(), "oidc key must be present");
         assert_eq!(body["oidc"], Value::Null);
+        assert_eq!(body["oidc_providers"], serde_json::json!([]));
         assert!(body.get("demo").is_some(), "demo key must be present");
         assert_eq!(body["demo"], Value::Null, "demo is null when disabled");
     }

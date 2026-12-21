@@ -1255,11 +1255,12 @@ export const createSession = <ThrowOnError extends boolean = false>(options: Opt
  * GET /ui/session/config
  *
  * Unauthenticated probe the login page reads before rendering its
- * credential step. `oidc` is populated once `[auth.oidc]` is configured
- * *and* its provider discovery has succeeded — otherwise `null`, so an
- * unreachable issuer degrades to password-only rather than offering a
- * broken SSO button (change: oidc-login). `password_enabled` reflects
- * `[auth.oidc].disable_password_login`.
+ * credential step. `oidc_providers` lists each configured OIDC provider
+ * whose discovery has succeeded, in configuration order — an unreachable
+ * issuer is left out, so it degrades to the remaining methods rather than
+ * offering a broken SSO button (changes: oidc-login,
+ * oidc-multiple-providers). The deprecated `oidc` mirrors its first entry.
+ * `password_enabled` reflects `[auth.oidc].disable_password_login`.
  */
 export const loginConfig = <ThrowOnError extends boolean = false>(options?: Options<LoginConfigData, ThrowOnError>): RequestResult<LoginConfigResponses, unknown, ThrowOnError> => (options?.client ?? client).get<LoginConfigResponses, unknown, ThrowOnError>({ url: '/ui/session/config', ...options });
 

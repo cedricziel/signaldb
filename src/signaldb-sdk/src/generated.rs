@@ -4259,17 +4259,21 @@ pub mod types {
         }
     }
     /**`GET /ui/session/config`'s response: which credentials the login page
-    may offer. `oidc` is `null` until an OIDC provider is configured.*/
+    may offer.*/
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
     pub struct LoginConfigResponse {
         /**Always serialized, `null` unless `[demo].enabled` is true (change:
         demo-mode) — not an omittable field.*/
         #[serde(deserialize_with = "::std::option::Option::deserialize")]
         pub demo: ::std::option::Option<DemoLoginConfig>,
-        /**Always serialized, `null` until an OIDC provider is configured — not
-        an omittable field.*/
+        /**The first entry of `oidc_providers`, `null` when there is none.
+
+        Deprecated: use `oidc_providers`.*/
         #[serde(deserialize_with = "::std::option::Option::deserialize")]
         pub oidc: ::std::option::Option<OidcLoginConfig>,
+        /**Every provider whose discovery has succeeded, in configuration order;
+        empty when none is available.*/
+        pub oidc_providers: ::std::vec::Vec<OidcLoginConfig>,
         pub password_enabled: bool,
     }
     impl LoginConfigResponse {
@@ -4679,8 +4683,12 @@ pub mod types {
     ///A single-sign-on provider offered by the login-configuration probe.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
     pub struct OidcLoginConfig {
+        ///Provider id, the `{id}` in its `/ui/session/oidc/{id}/...` paths.
+        pub id: ::std::string::String,
         ///Display name shown on the "Continue with {name}" control.
         pub name: ::std::string::String,
+        ///Same-origin path that starts a login with this provider.
+        pub start_url: ::std::string::String,
     }
     impl OidcLoginConfig {
         pub fn builder() -> builder::OidcLoginConfig {
@@ -16628,6 +16636,10 @@ pub mod types {
                 ::std::option::Option<super::OidcLoginConfig>,
                 ::std::string::String,
             >,
+            oidc_providers: ::std::result::Result<
+                ::std::vec::Vec<super::OidcLoginConfig>,
+                ::std::string::String,
+            >,
             password_enabled: ::std::result::Result<bool, ::std::string::String>,
         }
         impl ::std::default::Default for LoginConfigResponse {
@@ -16635,6 +16647,7 @@ pub mod types {
                 Self {
                     demo: Err("no value supplied for demo".to_string()),
                     oidc: Err("no value supplied for oidc".to_string()),
+                    oidc_providers: Err("no value supplied for oidc_providers".to_string()),
                     password_enabled: Err("no value supplied for password_enabled".to_string()),
                 }
             }
@@ -16660,6 +16673,16 @@ pub mod types {
                     .map_err(|e| format!("error converting supplied value for oidc: {e}"));
                 self
             }
+            pub fn oidc_providers<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::vec::Vec<super::OidcLoginConfig>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.oidc_providers = value.try_into().map_err(|e| {
+                    format!("error converting supplied value for oidc_providers: {e}")
+                });
+                self
+            }
             pub fn password_enabled<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<bool>,
@@ -16679,6 +16702,7 @@ pub mod types {
                 Ok(Self {
                     demo: value.demo?,
                     oidc: value.oidc?,
+                    oidc_providers: value.oidc_providers?,
                     password_enabled: value.password_enabled?,
                 })
             }
@@ -16688,6 +16712,7 @@ pub mod types {
                 Self {
                     demo: Ok(value.demo),
                     oidc: Ok(value.oidc),
+                    oidc_providers: Ok(value.oidc_providers),
                     password_enabled: Ok(value.password_enabled),
                 }
             }
@@ -18227,16 +18252,30 @@ pub mod types {
         }
         #[derive(Clone, Debug)]
         pub struct OidcLoginConfig {
+            id: ::std::result::Result<::std::string::String, ::std::string::String>,
             name: ::std::result::Result<::std::string::String, ::std::string::String>,
+            start_url: ::std::result::Result<::std::string::String, ::std::string::String>,
         }
         impl ::std::default::Default for OidcLoginConfig {
             fn default() -> Self {
                 Self {
+                    id: Err("no value supplied for id".to_string()),
                     name: Err("no value supplied for name".to_string()),
+                    start_url: Err("no value supplied for start_url".to_string()),
                 }
             }
         }
         impl OidcLoginConfig {
+            pub fn id<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.id = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for id: {e}"));
+                self
+            }
             pub fn name<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<::std::string::String>,
@@ -18247,19 +18286,35 @@ pub mod types {
                     .map_err(|e| format!("error converting supplied value for name: {e}"));
                 self
             }
+            pub fn start_url<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.start_url = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for start_url: {e}"));
+                self
+            }
         }
         impl ::std::convert::TryFrom<OidcLoginConfig> for super::OidcLoginConfig {
             type Error = super::error::ConversionError;
             fn try_from(
                 value: OidcLoginConfig,
             ) -> ::std::result::Result<Self, super::error::ConversionError> {
-                Ok(Self { name: value.name? })
+                Ok(Self {
+                    id: value.id?,
+                    name: value.name?,
+                    start_url: value.start_url?,
+                })
             }
         }
         impl ::std::convert::From<super::OidcLoginConfig> for OidcLoginConfig {
             fn from(value: super::OidcLoginConfig) -> Self {
                 Self {
+                    id: Ok(value.id),
                     name: Ok(value.name),
+                    start_url: Ok(value.start_url),
                 }
             }
         }
@@ -26444,11 +26499,12 @@ impl Client {
     /**GET /ui/session/config
 
     Unauthenticated probe the login page reads before rendering its
-    credential step. `oidc` is populated once `[auth.oidc]` is configured
-    *and* its provider discovery has succeeded — otherwise `null`, so an
-    unreachable issuer degrades to password-only rather than offering a
-    broken SSO button (change: oidc-login). `password_enabled` reflects
-    `[auth.oidc].disable_password_login`.
+    credential step. `oidc_providers` lists each configured OIDC provider
+    whose discovery has succeeded, in configuration order — an unreachable
+    issuer is left out, so it degrades to the remaining methods rather than
+    offering a broken SSO button (changes: oidc-login,
+    oidc-multiple-providers). The deprecated `oidc` mirrors its first entry.
+    `password_enabled` reflects `[auth.oidc].disable_password_login`.
 
     Sends a `GET` request to `/ui/session/config`
 
