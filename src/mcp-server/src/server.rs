@@ -3806,7 +3806,7 @@ impl McpServer {
     // spec's "Unauthorized management call is denied cleanly" scenario. ----
 
     #[tool(
-        description = "List the caller's own tenant's datasets (management API; tenant administration or matching `dataset:manage:<name>` grant).",
+        description = "List the caller's own tenant's datasets (requires tenant admin, `tenant:manage`, or a matching `dataset:manage:<name>` grant).",
         annotations(read_only_hint = true)
     )]
     async fn tenant_list_datasets(
@@ -3826,7 +3826,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Create a dataset for the caller's own tenant (management API; tenant administration or matching `dataset:manage:<name>` grant)."
+        description = "Create a dataset for the caller's own tenant (requires tenant admin, `tenant:manage`, or a matching `dataset:manage:<name>` grant)."
     )]
     async fn tenant_create_dataset(
         &self,
@@ -3846,7 +3846,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Delete a dataset from the caller's own tenant, by name (management API; tenant administration or matching `dataset:manage:<name>` grant). Requires `confirm` equal to `dataset_name`.",
+        description = "Delete a dataset from the caller's own tenant, by name (requires tenant admin, `tenant:manage`, or a matching `dataset:manage:<name>` grant). Requires `confirm` equal to `dataset_name`.",
         annotations(destructive_hint = true, read_only_hint = false)
     )]
     async fn tenant_delete_dataset(
