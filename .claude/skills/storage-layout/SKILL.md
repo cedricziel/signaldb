@@ -17,7 +17,7 @@ sources:
 Read `docs/architecture/storage-layout.md` for the three-tier storage model
 (WAL → Iceberg SQL catalog on SQLite or PostgreSQL → object store), object-store
 path layout and backends, per-dataset storage overrides, Iceberg catalog/
-namespace/pragma configuration, metadata retention, table types (traces, logs,
+namespace/pragma configuration, metadata retention, table types (traces, optional `trace_index`, logs,
 `metrics` + `metric_exemplars`, profiles), the declared sort order and its
 per-file attestation rule, per-signal Iceberg schemas, the typed attribute
 layout (one-shot cutover), attribute storage tiers (typed maps, opt-in warm
@@ -38,6 +38,10 @@ and backpressure, whole-segment reclamation, the instance cap,
 and deployment sizing/capacity planning.
 
 ## Gotchas not fully covered by the docs
+
+- Keep the trace index append and catalog verification ahead of the span
+  commit. Its `prefix` is a materialized partition key while the Iceberg
+  writer lacks string truncate. Preserve timestamp-first ordering on traces.
 
 - `iceberg-rust`/`datafusion_iceberg`/`iceberg-sql-catalog` are git-pinned to
   a `cedricziel/iceberg-rust` fork rev: an upstream JanKaul/iceberg-rust `main`

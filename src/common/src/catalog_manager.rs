@@ -261,7 +261,8 @@ impl CatalogManager {
             .and_then(|table| table.attribute_type_signal())
             .filter(|signal| schema_config.warm_index.applies_to(*signal, dataset_id))
             .map(|_| schema_config.warm_index.clone());
-        self.table_manager
+        let table = self
+            .table_manager
             .ensure_table_with_warm_index(
                 &tenant_slug,
                 &dataset_slug,
@@ -269,7 +270,11 @@ impl CatalogManager {
                 &schema_config.materialized_labels,
                 warm_index,
             )
-            .await
+            .await?;
+        if table_name == "traces" && self.config.trace_index.enabled {
+            iceberg::trace_index::ensure(self, tenant_id, dataset_id, &table).await?;
+        }
+        Ok(table)
     }
 
     /// Ensure the dataset holds a table for every signal type enabled **for

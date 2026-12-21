@@ -260,3 +260,12 @@ field_additions = [
     { name = "resource_attributes", type = "typed_attributes", required = false },
     { name = "scope_attributes", type = "typed_attributes", required = false },
 ]
+
+[trace_index.physical-v1]
+description = "Distinct trace IDs and UTC event hours per commit"
+fields = [
+    { name = "trace_id", type = "string", required = true },
+    { name = "ts_hour", type = "timestamp_ns", required = true },
+    { name = "prefix", type = "string", required = true },
+]
+partition_by = ["prefix"]

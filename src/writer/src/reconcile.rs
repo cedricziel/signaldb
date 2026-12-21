@@ -497,6 +497,19 @@ mod tests {
         assert_eq!(retry.tables_failed, all_signal_tables());
     }
 
+    #[tokio::test]
+    async fn trace_index_reconciles_with_each_enabled_dataset() {
+        let mut config = config_with(vec![config_tenant("acme", &["production", "staging"])]);
+        config.trace_index.enabled = true;
+        let manager = Arc::new(CatalogManager::new(config).await.unwrap());
+        let reconciler = TableReconciler::new(manager.clone());
+        assert_eq!(reconciler.run_pass().await.unwrap().tables_failed, 0);
+        for dataset in ["production", "staging"] {
+            let names = tables_in(&manager, "acme", dataset).await;
+            assert!(names.iter().any(|name| name == "trace_index"));
+        }
+    }
+
     // Task 4.8 — once converged, a pass issues no catalog traffic.
     #[tokio::test]
     async fn a_converged_deployment_checks_nothing() {

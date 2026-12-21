@@ -11,6 +11,8 @@ use crate::schema::typed_attributes;
 pub struct SchemaDefinitions {
     pub metadata: SchemaMetadata,
     pub traces: HashMap<String, TableSchemaDefinition>,
+    #[serde(default)]
+    pub trace_index: HashMap<String, TableSchemaDefinition>,
     pub logs: HashMap<String, TableSchemaDefinition>,
     /// The wide, one-row-per-datapoint metrics table (otel-native-schema
     /// layer 7, D10). Declared at `physical-v4` only.
