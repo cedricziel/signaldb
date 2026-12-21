@@ -352,6 +352,9 @@ impl ServiceBootstrap {
             return Ok(());
         }
 
+        // Only the path belongs in filesystem operations and path diagnostics.
+        // The catalog still receives the original DSN with its connection options.
+        let dsn = dsn.split_once('?').map_or(dsn, |(path, _)| path);
         // Extract the file path from the SQLite DSN
         // Handle different SQLite DSN formats:
         // - sqlite::memory: (in-memory)

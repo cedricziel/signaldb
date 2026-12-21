@@ -18,10 +18,12 @@ pub static CONFIG: OnceCell<Configuration> = OnceCell::new();
 
 /// Redact credentials in a DSN for safe logging:
 /// `scheme://user:pass@host/db` becomes `scheme://***@host/db`.
-/// DSNs without a userinfo component (e.g. sqlite paths) pass through.
+/// Drop the entire query and fragment, since driver-specific parameters
+/// can contain credentials even when there is no userinfo.
 pub fn redact_dsn(dsn: &str) -> String {
+    let dsn = dsn.split(['?', '#']).next().unwrap_or_default();
     if let Some((scheme, rest)) = dsn.split_once("://")
-        && let Some((_credentials, tail)) = rest.split_once('@')
+        && let Some((_credentials, tail)) = rest.rsplit_once('@')
     {
         return format!("{scheme}://***@{tail}");
     }
@@ -4842,6 +4844,19 @@ mod tests {
             "sqlite://.data/signaldb.db"
         );
         assert_eq!(redact_dsn("sqlite::memory:"), "sqlite::memory:");
+        assert_eq!(
+            redact_dsn("postgres://user:p@ss@db/app?password=secret#fragment"),
+            "postgres://***@db/app"
+        );
+        assert_eq!(
+            redact_dsn("postgres://db/app?token=secret@example.org"),
+            "postgres://db/app"
+        );
+        assert_eq!(
+            redact_dsn("sqlite:file:test.db?key=secret"),
+            "sqlite:file:test.db"
+        );
+        assert_eq!(redact_dsn("postgres://db/app#secret"), "postgres://db/app");
     }
 
     #[test]
