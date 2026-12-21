@@ -47,13 +47,16 @@ not on which attributes happen to be promoted today. That makes a parser usable
 in a CI check, an editor, a WASM build in the browser, or a downstream project —
 none of which can run a query engine.
 
-PromQL has no parser crate of ours; the third-party `promql-parser` supplies
-the grammar. `ql-ir` lowers the parsed expression onto a `query-ir` document
-(`ql_ir::promql_to_ir`), the same way it lowers LogQL and TraceQL. The
-Prometheus `query` and `query_range` endpoints run on that lowering through the
-Query IR; there is no second metric evaluator. Constructs the IR can't
-express come back as `LowerError::Inexpressible`, naming the construct; a query
-that doesn't parse, or bad range parameters, as `LowerError::InvalidPromql`.
+The third-party `promql-parser` supplies the PromQL grammar.
+For instant queries, `ql_ir::plan_promql_instant` returns the decoded value
+of a top-level string literal, including one wrapped in parentheses. The
+router pairs it with the evaluation timestamp. Numeric expressions use the
+same IR lowering as `ql_ir::promql_to_ir`, which handles range queries.
+The querier evaluates the resulting document for both endpoints.
+
+Unsupported constructs, including string results in range queries, produce
+`LowerError::Inexpressible`. Parse errors and bad range parameters produce
+`LowerError::InvalidPromql`.
 
 ### How the rule is enforced
 

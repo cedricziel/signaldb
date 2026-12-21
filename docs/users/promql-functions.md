@@ -12,7 +12,12 @@ sources:
 What SignalDB's `/prometheus` query API supports today, and what it doesn't
 yet. See [Query metrics with PromQL](querying-promql.md) for usage.
 
-SignalDB lowers a parsed PromQL expression to a [Query IR](querying-ir.md)
+An instant query for a string literal such as `"hello"` returns
+`resultType: "string"` with a single `[timestamp, "hello"]` pair.
+The router decodes the literal directly. Range queries reject string
+results with `400 bad_data`.
+
+SignalDB lowers numeric PromQL expressions to a [Query IR](querying-ir.md)
 document over the `metrics` source and executes it on the IR's metric
 operators. Each series is evaluated at the instants `start + k·step`: an
 instant selector reads the series' latest point in the 5-minute lookback, and a
@@ -123,7 +128,6 @@ These parse as PromQL but have no Query IR equivalent yet. Both
 `bad_data` and an `error` naming the construct:
 
 - a range vector as the result (`metric[5m]` outside a range function)
-- a string literal as a value
 - `timestamp()`, and any function not listed on this page (e.g.
   `predict_linear`, `holt_winters`, `limitk`, trigonometric functions)
 - a negative `offset`, and `offset`/`@` on a subquery
