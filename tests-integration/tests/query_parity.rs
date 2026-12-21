@@ -9,6 +9,8 @@
 //! flag, and SQL — served over Arrow Flight, which the MCP server (an HTTP
 //! forwarder with no Flight client) cannot reach — stays CLI-only.
 
+// This file is both a standalone test crate and a module of the integration suite.
+#[path = "query_parity/deferrals.rs"]
 mod deferrals;
 
 use clap::CommandFactory;
