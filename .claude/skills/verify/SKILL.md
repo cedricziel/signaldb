@@ -93,9 +93,19 @@ SIGNALDB__MCP__ROUTER_URL=http://localhost:3000 \
 
 ## Drive it
 
-When testing discovery, leave the discovery DSN unset on a fresh start.
-Use the printed default key to send an OTLP log and query it through Query IR.
-A file-backed catalog can hide accidental isolation between SQLite pools.
+### Default discovery and first boot
+
+Run this from the repository root with the service ports free, before starting
+the configured monolith above. Its `dev` and `_system` tenants suppress default
+key generation, and its file-backed catalog can hide isolated pools.
+
+```bash
+python3 scripts/test-default-monolith.py target/ci-test/signaldb
+```
+
+The test starts the binary in a fresh directory without a config or SignalDB
+environment overrides. It uses the generated default tenant key to ingest an
+OTLP log, checks the matching Query IR row, then stops the process.
 
 ### Query IR (first-party read path)
 
