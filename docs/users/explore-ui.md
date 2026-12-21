@@ -1460,8 +1460,9 @@ while you are offline.
 If a reverse proxy with its own login (Pangolin, Authelia, oauth2-proxy)
 sits in front of SignalDB, an expired proxy session makes the proxy
 redirect the UI's data requests to its login page. The browser blocks those
-redirects, so panels fail with network errors. The UI spots this, reloads
-the page once, and the proxy shows its login page; after you sign in you
+redirects, so panels fail with network errors. The UI checks for a redirect
+with a single uncached SDK request to `/api/v1/whoami`. If the proxy
+redirects that request, the UI reloads once. After you sign in you
 land back in the UI, and the update check can find new builds again. The UI
 won't reload a second time until a request gets through, so it can't loop.
 
