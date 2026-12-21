@@ -21,7 +21,10 @@ connection-pooling + round-robin discovery mechanics (the acceptor→writer
 forward uses rendezvous hashing on `ingest_id` instead; see
 `docs/architecture/flight-communication.md`).
 
-Register through `ServiceBootstrap::from_bind_addr()`, which applies the
+In the monolith, use `router_bootstrap.register_peer()` for each additional
+service so default in-memory discovery sees all registrations.
+
+For standalone services, register through `ServiceBootstrap::from_bind_addr()`, which applies the
 `<SERVICE>_ADVERTISE_ADDR` override; `ServiceBootstrap::new()` registers its
 address verbatim. Advertised addresses for containers and multi-host setups:
 `docs/operations/binaries.md#advertised-addresses`.

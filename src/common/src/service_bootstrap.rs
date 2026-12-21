@@ -176,6 +176,32 @@ impl ServiceBootstrap {
         Self::ensure_data_directory(dsn)?;
 
         let catalog = Catalog::new(dsn).await?;
+        Self::register(config, service_type, address, catalog).await
+    }
+
+    /// Register a co-located service with its own identity and heartbeat.
+    /// Reopening an in-memory SQLite DSN would create an isolated registry.
+    pub async fn register_peer(
+        &self,
+        service_type: ServiceType,
+        bind: std::net::SocketAddr,
+    ) -> Result<Self> {
+        let address = service_type.advertise_addr(bind);
+        Self::register(
+            self.config.clone(),
+            service_type,
+            address,
+            self.catalog.clone(),
+        )
+        .await
+    }
+
+    async fn register(
+        config: Configuration,
+        service_type: ServiceType,
+        address: String,
+        catalog: Catalog,
+    ) -> Result<Self> {
         let service_id = Uuid::new_v4();
 
         tracing::info!(signaldb.service.type = %service_type, service.instance.id = %service_id, signaldb.service.address = %address, "Registering service with catalog");

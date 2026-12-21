@@ -1,6 +1,6 @@
 use acceptor::{
-    GrpcAcceptorConfig, HttpAcceptorConfig, init_acceptor_resources, serve_otlp_grpc,
-    serve_otlp_http,
+    GrpcAcceptorConfig, HttpAcceptorConfig, init_acceptor_resources_with_bootstrap,
+    serve_otlp_grpc, serve_otlp_http,
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -296,10 +296,10 @@ async fn main() -> Result<()> {
     // Initialize Writer service bootstrap for catalog-based discovery
     // This registers the Writer with Storage capability so the Acceptor can discover it
     let writer_flight_addr = SocketAddr::from(([0, 0, 0, 0], 50051));
-    let writer_bootstrap =
-        ServiceBootstrap::from_bind_addr(config.clone(), ServiceType::Writer, writer_flight_addr)
-            .await
-            .context("Failed to initialize writer service bootstrap")?;
+    let writer_bootstrap = router_bootstrap
+        .register_peer(ServiceType::Writer, writer_flight_addr)
+        .await
+        .context("Failed to initialize writer service bootstrap")?;
     tracing::info!(
         "Writer service registered with ID: {}",
         writer_bootstrap.service_id()
@@ -307,10 +307,10 @@ async fn main() -> Result<()> {
 
     // Initialize Querier service bootstrap for catalog-based discovery
     let querier_flight_addr = SocketAddr::from(([0, 0, 0, 0], 50054));
-    let querier_bootstrap =
-        ServiceBootstrap::from_bind_addr(config.clone(), ServiceType::Querier, querier_flight_addr)
-            .await
-            .context("Failed to initialize querier service bootstrap")?;
+    let querier_bootstrap = router_bootstrap
+        .register_peer(ServiceType::Querier, querier_flight_addr)
+        .await
+        .context("Failed to initialize querier service bootstrap")?;
 
     // Periodically flush attribute query-demand counters (epic #737, #733)
     // into the catalog's advisory `attribute_stats` table.
@@ -365,13 +365,10 @@ async fn main() -> Result<()> {
         // Register with the real Flight address so operators can reach the
         // compactor's do_action control surface through the router ops API.
         let compactor_flight_addr = SocketAddr::from(([0, 0, 0, 0], 50055));
-        let compactor_bootstrap = ServiceBootstrap::from_bind_addr(
-            config.clone(),
-            ServiceType::Compactor,
-            compactor_flight_addr,
-        )
-        .await
-        .context("Failed to initialize compactor service bootstrap")?;
+        let compactor_bootstrap = router_bootstrap
+            .register_peer(ServiceType::Compactor, compactor_flight_addr)
+            .await
+            .context("Failed to initialize compactor service bootstrap")?;
 
         tracing::info!(
             "Compactor service registered with ID: {} (Flight: {compactor_flight_addr})",
@@ -464,7 +461,11 @@ async fn main() -> Result<()> {
     );
     let grpc_addr = SocketAddr::from(([0, 0, 0, 0], common::endpoints::DEFAULT_OTLP_GRPC_PORT));
     let http_addr = SocketAddr::from(([0, 0, 0, 0], common::endpoints::DEFAULT_OTLP_HTTP_PORT));
-    let acceptor_resources = init_acceptor_resources(config.clone(), grpc_addr, wal_dir)
+    let acceptor_bootstrap = router_bootstrap
+        .register_peer(ServiceType::Acceptor, grpc_addr)
+        .await
+        .context("Failed to initialize acceptor service bootstrap")?;
+    let acceptor_resources = init_acceptor_resources_with_bootstrap(acceptor_bootstrap, wal_dir)
         .await
         .context("Failed to initialize acceptor resources")?;
 
@@ -730,6 +731,72 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[tokio::test]
+    async fn default_monolith_shares_bootstrap_credentials_and_service_registrations() {
+        let config = common::config::Configuration::default();
+        let addr = |port| SocketAddr::from(([127, 0, 0, 1], port));
+        let router =
+            ServiceBootstrap::from_bind_addr(config.clone(), ServiceType::Router, addr(50053))
+                .await
+                .unwrap();
+        let key = common::bootstrap::bootstrap_default_tenant(router.catalog(), &config)
+            .await
+            .unwrap()
+            .unwrap();
+        let writer = router
+            .register_peer(ServiceType::Writer, addr(50051))
+            .await
+            .unwrap();
+        let querier = router
+            .register_peer(ServiceType::Querier, addr(50054))
+            .await
+            .unwrap();
+        let compactor = router
+            .register_peer(ServiceType::Compactor, addr(50055))
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let acceptor = router
+            .register_peer(ServiceType::Acceptor, addr(4317))
+            .await
+            .unwrap();
+        let resources = init_acceptor_resources_with_bootstrap(acceptor, dir.path().into())
+            .await
+            .unwrap();
+        resources
+            .authenticator
+            .authenticate(&key, "default", Some("default"))
+            .await
+            .unwrap();
+        for (capability, peer) in [
+            (ServiceCapability::Storage, &writer),
+            (ServiceCapability::QueryExecution, &querier),
+            (ServiceCapability::StorageMaintenance, &compactor),
+        ] {
+            let peers = resources
+                .flight_transport
+                .discover_services_by_capability(capability)
+                .await;
+            assert_eq!(peers.len(), 1);
+            assert_eq!(peers[0].service_id, peer.service_id());
+            assert!(
+                peer.catalog()
+                    .get_tenant("default")
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        writer.shutdown().await.unwrap();
+        assert!(
+            router
+                .discover_services_by_capability(ServiceCapability::Storage)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).unwrap_or_else(|e| panic!("parse {args:?}: {e}"))

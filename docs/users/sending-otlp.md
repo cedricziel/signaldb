@@ -32,7 +32,9 @@ JSON bodies, authenticated) — see
 - A running SignalDB acceptor (standalone `signaldb acceptor` or the
   monolithic `signaldb` binary). Default ports: gRPC 4317, HTTP 4318.
 - An API key and tenant ID. See [Authentication](authentication.md) for how
-  these are provisioned and what the headers mean.
+  these are provisioned and what the headers mean. On a fresh monolith
+  with no configured tenants, use the key printed at startup and tenant
+  ID `default` for both OTLP ingestion and queries.
 
 ## Steps
 

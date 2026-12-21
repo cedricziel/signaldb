@@ -93,6 +93,10 @@ SIGNALDB__MCP__ROUTER_URL=http://localhost:3000 \
 
 ## Drive it
 
+When testing discovery, leave the discovery DSN unset on a fresh start.
+Use the printed default key to send an OTLP log and query it through Query IR.
+A file-backed catalog can hide accidental isolation between SQLite pools.
+
 ### Query IR (first-party read path)
 
 ```bash
