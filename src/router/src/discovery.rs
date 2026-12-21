@@ -267,6 +267,7 @@ mod tests {
 
     fn mock_ingester(address: &str) -> common::catalog::Ingester {
         common::catalog::Ingester {
+            routing_id: None,
             id: uuid::Uuid::new_v4(),
             address: address.to_string(),
             last_seen: chrono::Utc::now(),

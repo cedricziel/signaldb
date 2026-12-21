@@ -21,10 +21,13 @@ connection-pooling + round-robin discovery mechanics (the acceptor→writer
 forward uses rendezvous hashing on `ingest_id` instead; see
 `docs/architecture/flight-communication.md`).
 
-In the monolith, use `router_bootstrap.register_peer()` for each additional
-service so default in-memory discovery sees all registrations.
+Open `WriterIdentity` on the resolved writer WAL root before recovery. Pass it
+to `ServiceBootstrap::writer` for standalone startup or to the router's
+`register_writer_peer` in the monolith. Never hash a replacement writer's
+fresh heartbeat UUID when its persistent routing ID is available.
 
-For standalone services, register through `ServiceBootstrap::from_bind_addr()`, which applies the
+For other services, use `router_bootstrap.register_peer()` in the monolith.
+Standalone services register through `ServiceBootstrap::from_bind_addr()`, which applies the
 `<SERVICE>_ADVERTISE_ADDR` override; `ServiceBootstrap::new()` registers its
 address verbatim. Advertised addresses for containers and multi-host setups:
 `docs/operations/binaries.md#advertised-addresses`.

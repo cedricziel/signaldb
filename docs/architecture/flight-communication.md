@@ -306,6 +306,13 @@ entries marked processed, so it is never committed. `ingest_id` is absent for
 acceptors that predate the field, which fall back to non-deduped behavior; a
 present-but-unparseable id is rejected with `invalid_argument`.
 
+The hash pairs `ingest_id` with the writer's persistent `routing_id`. Restarting
+a writer on its original volume preserves its share of keys even if the
+advertised address changes. Older registrations lack this field, so acceptors
+use the registration UUID for those peers. During a rolling upgrade, old and
+new acceptors can disagree on ownership. Adding or removing a volume can also
+move keys to a writer without the original retry history.
+
 Each acceptor also keeps a per-process cache of the fingerprints it flushed in
 the last `[acceptor].retry_dedup_window` (default 5m). It is a cheap first
 line: a resend that returns to the same acceptor is acked and retired without

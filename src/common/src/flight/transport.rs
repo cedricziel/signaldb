@@ -63,6 +63,7 @@ impl ServiceCapability {
 #[derive(Debug, Clone)]
 pub struct FlightServiceMetadata {
     pub service_id: Uuid,
+    pub routing_id: Uuid,
     pub service_type: ServiceType,
     pub address: String,
     pub port: u16,
@@ -84,12 +85,26 @@ impl FlightServiceMetadata {
         let endpoint = format!("http://{host}:{port}");
         Self {
             service_id,
+            routing_id: service_id,
             service_type,
             address, // Store the full address
             port,
             capabilities,
             endpoint,
         }
+    }
+
+    fn from_ingester(ingester: crate::catalog::Ingester) -> Option<Self> {
+        let (_, port) = split_host_port(&ingester.address)?;
+        let mut service = Self::new(
+            ingester.id,
+            ingester.service_type,
+            ingester.address,
+            port,
+            ingester.capabilities,
+        );
+        service.routing_id = ingester.routing_id.unwrap_or(ingester.id);
+        Some(service)
     }
 
     /// Check if service has a specific capability
@@ -325,20 +340,10 @@ impl InMemoryFlightTransport {
             // point only the outermost line of a context chain would survive.
             .map_err(|e| anyhow::anyhow!("catalog discovery failed for {capability:?}: {e:#}"))?;
 
-        let mut services = Vec::new();
-
-        for ingester in ingesters {
-            if let Some((_, port)) = split_host_port(&ingester.address) {
-                let metadata = FlightServiceMetadata::new(
-                    ingester.id,
-                    ingester.service_type,
-                    ingester.address.clone(),
-                    port,
-                    ingester.capabilities.clone(),
-                );
-                services.push(metadata);
-            }
-        }
+        let services: Vec<_> = ingesters
+            .into_iter()
+            .filter_map(FlightServiceMetadata::from_ingester)
+            .collect();
 
         tracing::debug!(
             "Discovered {} services with capability {:?} from catalog",
@@ -362,17 +367,8 @@ impl InMemoryFlightTransport {
             .find(|i| i.id == service_id)
             .ok_or("Service not found in catalog")?;
 
-        let Some((_, port)) = split_host_port(&ingester.address) else {
-            return Err("Invalid service address format".into());
-        };
-
-        let service_metadata = FlightServiceMetadata::new(
-            ingester.id,
-            ingester.service_type,
-            ingester.address,
-            port,
-            ingester.capabilities,
-        );
+        let service_metadata = FlightServiceMetadata::from_ingester(ingester)
+            .ok_or("Invalid service address format")?;
 
         self.client_for_endpoint(&service_metadata.endpoint).await
     }
@@ -476,7 +472,7 @@ impl InMemoryFlightTransport {
     }
 
     /// Pick a service by rendezvous (highest random weight) hashing of
-    /// `key` against each candidate's service id.
+    /// `key` against each candidate's routing id (registration id for legacy peers).
     ///
     /// Unlike round-robin, the same key always maps to the same service for
     /// a given set of candidates, and only the keys owned by a
@@ -500,7 +496,7 @@ impl InMemoryFlightTransport {
         services.into_iter().max_by_key(|service| {
             let mut input = Vec::with_capacity(32);
             input.extend_from_slice(key.as_bytes());
-            input.extend_from_slice(service.service_id.as_bytes());
+            input.extend_from_slice(service.routing_id.as_bytes());
             twox_hash::XxHash64::oneshot(RENDEZVOUS_SEED, &input)
         })
     }
@@ -649,22 +645,10 @@ impl InMemoryFlightTransport {
     /// Get all registered Flight services from catalog
     pub async fn list_services(&self) -> Vec<FlightServiceMetadata> {
         if let Ok(ingesters) = self.bootstrap.discover_ingesters().await {
-            let mut services = Vec::new();
-
-            for ingester in ingesters {
-                if let Some((_, port)) = split_host_port(&ingester.address) {
-                    let metadata = FlightServiceMetadata::new(
-                        ingester.id,
-                        ingester.service_type,
-                        ingester.address,
-                        port,
-                        ingester.capabilities,
-                    );
-                    services.push(metadata);
-                }
-            }
-
-            services
+            ingesters
+                .into_iter()
+                .filter_map(FlightServiceMetadata::from_ingester)
+                .collect()
         } else {
             Vec::new()
         }
@@ -1144,6 +1128,108 @@ mod tests {
             addr.to_string(),
             "returned address must be the bare host:port, not host:port:port"
         );
+    }
+
+    #[tokio::test]
+    async fn rendezvous_follows_wal_roots_across_restarts_and_membership_changes() {
+        use crate::service_bootstrap::WriterIdentity;
+
+        let dir = tempfile::tempdir().unwrap();
+        let transport = create_test_transport().await;
+        let register = |volume: u16, port: u16| {
+            let identity = WriterIdentity::open(&dir.path().join(volume.to_string())).unwrap();
+            transport
+                .bootstrap
+                .register_writer_peer(([127, 0, 0, 1], port).into(), identity)
+        };
+        let discover =
+            || transport.discover_services_by_capability_uncached(&ServiceCapability::Storage);
+        let owners = |services: &[FlightServiceMetadata]| -> Vec<Uuid> {
+            (0..10_000)
+                .map(|key| {
+                    InMemoryFlightTransport::select_rendezvous(
+                        services.to_vec(),
+                        Uuid::from_u128(key),
+                    )
+                    .unwrap()
+                    .routing_id
+                })
+                .collect()
+        };
+
+        let mut writers = Vec::new();
+        for volume in 0..3 {
+            writers.push(register(volume, 6000 + volume).await.unwrap());
+        }
+        let original = discover().await.unwrap();
+        assert_eq!(original.len(), 3);
+        let before = owners(&original);
+        // Crash without deregistration. Restart in reverse order on new ports
+        // while all three abandoned registration rows are still within TTL.
+        drop(writers);
+        let mut replacements = Vec::new();
+        for volume in (0..3).rev() {
+            replacements.push(register(volume, 7000 + volume).await.unwrap());
+        }
+        let restarted = discover().await.unwrap();
+        assert_eq!(restarted.len(), 3);
+        for service in &restarted {
+            let old = original
+                .iter()
+                .find(|old| old.routing_id == service.routing_id)
+                .unwrap();
+            assert_ne!(service.service_id, old.service_id);
+            assert_eq!(service.port, old.port + 1000);
+            transport
+                .bootstrap
+                .catalog()
+                .deregister_ingester(old.service_id)
+                .await
+                .unwrap();
+        }
+        assert_eq!(before, owners(&discover().await.unwrap()));
+
+        let removed = replacements.pop().unwrap();
+        let removed_id = restarted
+            .iter()
+            .find(|s| s.service_id == removed.service_id())
+            .unwrap()
+            .routing_id;
+        removed.shutdown().await.unwrap();
+        let remaining = discover().await.unwrap();
+        assert_eq!(remaining.len(), 2);
+        let after = owners(&remaining);
+        for (old, new) in before.iter().zip(&after) {
+            assert_eq!(old != new, *old == removed_id);
+        }
+        let extra = register(3, 7003).await.unwrap();
+        let expanded = discover().await.unwrap();
+        let added_id = expanded
+            .iter()
+            .find(|s| s.service_id == extra.service_id())
+            .unwrap()
+            .routing_id;
+        assert!(original.iter().all(|s| s.routing_id != added_id));
+        let expanded_owners = owners(&expanded);
+        assert!(expanded_owners.contains(&added_id));
+        for (old, new) in after.iter().zip(&expanded_owners) {
+            assert_eq!(old != new, *new == added_id);
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_registrations_still_hash_the_service_id() {
+        let transport = create_test_transport().await;
+        let writer = transport
+            .bootstrap
+            .register_peer(ServiceType::Writer, ([127, 0, 0, 1], 50051).into())
+            .await
+            .unwrap();
+        let services = transport
+            .discover_services_by_capability(ServiceCapability::Storage)
+            .await;
+        assert_eq!(services.len(), 1);
+        assert_eq!(services[0].routing_id, writer.service_id());
     }
 
     /// Build `count` fake storage services for `select_rendezvous` tests,

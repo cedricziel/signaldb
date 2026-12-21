@@ -551,7 +551,7 @@ The `ServiceCapability` enum (`src/common/src/flight/transport.rs`) defines six 
 Each service creates a `ServiceBootstrap` at startup which:
 
 1. Connects to the service catalog (SQLite or PostgreSQL, from `[discovery]` or `[database]` DSN)
-2. Generates a unique UUID `service_id`
+2. Generates a fresh `service_id` for heartbeats. Writers also load a stable `routing_id` from the WAL root for ingest routing.
 3. Registers in the `ingesters` table with service_type, address, and capabilities (comma-separated)
 4. Spawns a background heartbeat task updating `last_seen` at the configured interval
 5. On shutdown, deregisters from the catalog and stops the heartbeat

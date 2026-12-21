@@ -125,9 +125,19 @@ volumes:
       device: ./data/acceptor-wal
 ```
 
+## Writer routing identity
+
+Give each writer replica a separate persistent WAL root. The writer locks
+`routing.id` there before recovery and keeps the lock while registered.
+A second writer using that path fails to start. The filesystem must support
+exclusive file locks. Keep this file with the WAL when moving or restoring a
+replica. Never copy it to a new replica that will run alongside the original.
+A new volume gets a new identity. The per-signal `writer.id` files still
+identify individual WALs for commit recovery.
+
 ## Kubernetes Configuration
 
-Use PersistentVolumeClaims to ensure WAL data survives pod restarts:
+This example is for a single writer. Stop the old pod before starting its replacement. For multiple replicas, use a StatefulSet with one claim per ordinal.
 
 ```yaml
 apiVersion: apps/v1
@@ -204,6 +214,7 @@ structure:
 
 ```text
 /data/wal/                          # ACCEPTOR_WAL_DIR or WRITER_WAL_DIR
+├── routing.id                      # Writer root only, stable across restarts
 └── acme/                           # Tenant
     └── production/                 # Dataset
         └── traces/                 # Signal type

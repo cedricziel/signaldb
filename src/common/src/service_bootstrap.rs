@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -121,8 +121,50 @@ impl std::fmt::Display for ServiceType {
     }
 }
 
+/// One routing identity per writer WAL root, independent of the per-stream
+/// WAL commit markers. Keep the lock until the writer stops using this root.
+pub struct WriterIdentity {
+    id: Uuid,
+    _lock: fs::File,
+}
+
+impl WriterIdentity {
+    pub fn open(root: &Path) -> Result<Self> {
+        use std::io::{Read, Write};
+        fs::create_dir_all(root)?;
+        let path = root.join("routing.id");
+        let mut file = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        file.try_lock().with_context(|| {
+            format!(
+                "Cannot claim writer WAL root {} exclusively",
+                root.display()
+            )
+        })?;
+        let id = if file.metadata()?.len() == 0 {
+            let id = Uuid::new_v4();
+            file.write_all(id.to_string().as_bytes())?;
+            file.sync_all()?;
+            #[cfg(unix)]
+            fs::File::open(root)?.sync_all()?;
+            id
+        } else {
+            let mut contents = String::new();
+            file.read_to_string(&mut contents)?;
+            Uuid::parse_str(contents.trim())
+                .with_context(|| format!("Invalid writer routing identity in {}", path.display()))?
+        };
+        Ok(Self { id, _lock: file })
+    }
+}
+
 /// Shared service bootstrap that handles catalog registration and discovery
 pub struct ServiceBootstrap {
+    _writer_identity: Option<WriterIdentity>,
     catalog: Catalog,
     service_id: Uuid,
     service_type: ServiceType,
@@ -157,6 +199,11 @@ impl ServiceBootstrap {
         service_type: ServiceType,
         address: String,
     ) -> Result<Self> {
+        let catalog = Self::open_catalog(&config).await?;
+        Self::register(config, service_type, address, catalog, None).await
+    }
+
+    async fn open_catalog(config: &Configuration) -> Result<Catalog> {
         // Use discovery config DSN if available, fallback to database DSN
         let dsn = if let Some(discovery_config) = &config.discovery {
             &discovery_config.dsn
@@ -175,8 +222,40 @@ impl ServiceBootstrap {
         // Ensure data directory exists for SQLite databases
         Self::ensure_data_directory(dsn)?;
 
-        let catalog = Catalog::new(dsn).await?;
-        Self::register(config, service_type, address, catalog).await
+        Ok(Catalog::new(dsn).await?)
+    }
+
+    /// Register a standalone writer with the identity of its WAL root.
+    pub async fn writer(
+        config: Configuration,
+        bind: std::net::SocketAddr,
+        identity: WriterIdentity,
+    ) -> Result<Self> {
+        let catalog = Self::open_catalog(&config).await?;
+        Self::register(
+            config,
+            ServiceType::Writer,
+            ServiceType::Writer.advertise_addr(bind),
+            catalog,
+            Some(identity),
+        )
+        .await
+    }
+
+    /// Register a writer in the monolith's shared catalog.
+    pub async fn register_writer_peer(
+        &self,
+        bind: std::net::SocketAddr,
+        identity: WriterIdentity,
+    ) -> Result<Self> {
+        Self::register(
+            self.config.clone(),
+            ServiceType::Writer,
+            ServiceType::Writer.advertise_addr(bind),
+            self.catalog.clone(),
+            Some(identity),
+        )
+        .await
     }
 
     /// Register a co-located service with its own identity and heartbeat.
@@ -192,6 +271,7 @@ impl ServiceBootstrap {
             service_type,
             address,
             self.catalog.clone(),
+            None,
         )
         .await
     }
@@ -201,6 +281,7 @@ impl ServiceBootstrap {
         service_type: ServiceType,
         address: String,
         catalog: Catalog,
+        writer_identity: Option<WriterIdentity>,
     ) -> Result<Self> {
         let service_id = Uuid::new_v4();
 
@@ -210,9 +291,15 @@ impl ServiceBootstrap {
         let capabilities = Self::get_default_capabilities(&service_type);
 
         // Register as ingester with service type and capabilities
-        catalog
-            .register_ingester(service_id, &address, service_type, &capabilities)
-            .await?;
+        if let Some(identity) = &writer_identity {
+            catalog
+                .register_writer(service_id, identity.id, &address, &capabilities)
+                .await?;
+        } else {
+            catalog
+                .register_ingester(service_id, &address, service_type, &capabilities)
+                .await?;
+        }
 
         // Start heartbeat, using the configured interval or a default.
         let heartbeat_interval = config
@@ -235,6 +322,7 @@ impl ServiceBootstrap {
         let reaper_handle = Some(catalog.spawn_ingester_reaper(ttl, ttl * 2));
 
         Ok(ServiceBootstrap {
+            _writer_identity: writer_identity,
             catalog,
             service_id,
             service_type,
@@ -515,6 +603,7 @@ impl ServiceBootstrap {
             .await?;
 
         Ok(ServiceBootstrap {
+            _writer_identity: None,
             catalog,
             service_id,
             service_type,
@@ -566,6 +655,18 @@ mod tests {
     use super::*;
     use crate::config::{DatabaseConfig, DiscoveryConfig};
     use std::time::Duration;
+
+    #[test]
+    fn writer_identity_requires_exclusive_access_and_rejects_corruption() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = WriterIdentity::open(root.path()).unwrap();
+        assert!(WriterIdentity::open(root.path()).is_err());
+        drop(owner);
+        let path = root.path().join("routing.id");
+        fs::write(&path, "broken").unwrap();
+        assert!(WriterIdentity::open(root.path()).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "broken");
+    }
 
     #[test]
     fn every_service_type_has_its_own_advertise_env_var() {
