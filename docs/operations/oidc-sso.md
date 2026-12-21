@@ -188,7 +188,16 @@ How mapped memberships behave:
 - **A lost group revokes only the mapped membership.** If a user's token no
   longer carries a group that previously granted a membership, that mapped row
   is removed at the next login — any locally granted membership for the same
-  tenant stays.
+  tenant stays. A group claim that is present but empty (`[]`) counts as
+  "no groups" and revokes every mapped membership the same way.
+- **An absent group claim changes nothing.** If neither the ID token nor
+  userinfo carries the configured claim, or the provider has no userinfo
+  endpoint, the login proceeds and mapped memberships stay as they are. The
+  router logs a warning naming the issuer and the claim. A claim whose value
+  is neither a string nor an array of strings counts as absent. This keeps a
+  provider misconfiguration, such as a removed scope or claim mapper, from
+  revoking mapped access for everyone who signs in. Watch for the warning: while
+  the claim is missing, group changes at the IdP don't reach SignalDB.
 - **Mapping never grants instance-admin.** The instance-admin flag is never set
   or cleared by group mapping; grant it locally.
 - **A rule naming a nonexistent tenant is skipped, not fatal.** If a mapping
