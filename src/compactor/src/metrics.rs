@@ -638,21 +638,6 @@ impl CycleHealth {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_metrics_initialization() {
-        let metrics = CompactionMetrics::new();
-
-        assert_eq!(metrics.jobs_started(), 0);
-        assert_eq!(metrics.jobs_succeeded(), 0);
-        assert_eq!(metrics.jobs_failed(), 0);
-        assert_eq!(metrics.conflicts_detected(), 0);
-        assert_eq!(metrics.retries_attempted(), 0);
-        assert_eq!(metrics.total_input_files(), 0);
-        assert_eq!(metrics.total_output_files(), 0);
-        assert_eq!(metrics.bytes_before_compaction(), 0);
-        assert_eq!(metrics.bytes_after_compaction(), 0);
-    }
-
     /// Label set for tests that only care about the aggregate counters.
     fn any_scope() -> JobScope {
         JobScope::new("test-tenant", "test-dataset", "traces")

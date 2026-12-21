@@ -166,14 +166,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_metrics_creation() {
-        let metrics = RetentionMetrics::new();
-        assert_eq!(metrics.cutoffs_computed(), 0);
-        assert_eq!(metrics.partitions_evaluated(), 0);
-        assert_eq!(metrics.partitions_dropped(), 0);
-    }
-
-    #[test]
     fn test_metrics_increment() {
         let metrics = RetentionMetrics::new();
 

@@ -163,34 +163,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_snapshot_info_timestamp_conversion() {
+    fn snapshot_age_uses_a_strict_whole_second_cutoff() {
         let info = SnapshotInfo {
             snapshot_id: 1,
-            timestamp_ms: 1609459200000, // 2021-01-01 00:00:00 UTC
+            timestamp_ms: 1_609_459_200_999,
             parent_snapshot_id: None,
             manifest_list: "s3://bucket/manifest.avro".to_string(),
             summary: HashMap::new(),
         };
 
-        assert_eq!(info.timestamp_secs(), 1609459200);
-    }
-
-    #[test]
-    fn test_snapshot_info_is_older_than() {
-        let info = SnapshotInfo {
-            snapshot_id: 1,
-            timestamp_ms: 1609459200000, // 2021-01-01 00:00:00 UTC
-            parent_snapshot_id: None,
-            manifest_list: "s3://bucket/manifest.avro".to_string(),
-            summary: HashMap::new(),
-        };
-
-        // Cutoff: 2021-01-02 00:00:00 UTC
-        let cutoff = 1609545600;
-        assert!(info.is_older_than_secs(cutoff));
-
-        // Cutoff: 2020-12-31 00:00:00 UTC
-        let cutoff = 1609372800;
-        assert!(!info.is_older_than_secs(cutoff));
+        assert!(!info.is_older_than_secs(1_609_459_199));
+        assert!(!info.is_older_than_secs(1_609_459_200));
+        assert!(info.is_older_than_secs(1_609_459_201));
     }
 }

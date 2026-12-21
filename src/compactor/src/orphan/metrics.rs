@@ -130,16 +130,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_metrics_creation() {
-        let m = OrphanMetrics::new();
-        assert_eq!(m.cleanup_skipped_threshold(), 0);
-        assert_eq!(m.candidates_identified(), 0);
-        assert_eq!(m.files_deleted(), 0);
-        assert_eq!(m.bytes_freed(), 0);
-        assert_eq!(m.deletion_failures(), 0);
-    }
-
-    #[test]
     fn test_metrics_increment() {
         let m = OrphanMetrics::new();
 

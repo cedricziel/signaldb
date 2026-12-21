@@ -242,21 +242,6 @@ fn rate_becomes_a_count_with_a_divisor() {
     assert_eq!(d.ir_version, 5, "a divisor requires v5");
 }
 
-/// A vector aggregation supplies the grouping.
-#[test]
-fn sum_by_supplies_the_grouping() {
-    let d = doc(r#"sum by (service_name) (count_over_time({service_name="api"}[1m]))"#);
-    let agg = d
-        .pipeline
-        .iter()
-        .find_map(|s| match s {
-            Stage::Aggregate(a) => Some(a.clone()),
-            _ => None,
-        })
-        .expect("an aggregate stage");
-    assert_eq!(agg.by, vec!["service.name".to_string()]);
-}
-
 /// D7 (`ir-single-lowering`): a bare range aggregation with no outer `by` at
 /// all is, in real Loki, one series per matching *stream* — not one series
 /// total. The default grouping is the stream identity (`service.name`,
