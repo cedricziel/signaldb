@@ -577,15 +577,13 @@ impl WalManager {
     }
 
     /// Run [`Wal::cleanup`] over every cached WAL: delete sealed segments
-    /// whose entries are all processed, compact the rest.
+    /// whose entries are all processed.
     ///
     /// Until #1305 nothing called `Wal::cleanup` in any service, so processed
     /// segments were never reclaimed — they accumulated on disk and were
     /// re-read into memory at every start.
     ///
     /// **Call this from the task that drains these WALs, between passes.**
-    /// Compaction rewrites sealed segments, and running it alongside a drain
-    /// would have it moving entries under a consumer that is mid-pass.
     ///
     /// Different WALs share no state, so the sweep runs them concurrently:
     /// its cost is the slowest single WAL rather than the sum of all of them,
@@ -1767,7 +1765,7 @@ mod tests {
     #[tokio::test]
     async fn cleanup_all_if_due_sweeps_once_then_throttles() {
         // The services call this at every pass boundary — many times a minute
-        // — and the throttle is what keeps that from compacting segments on
+        // — and the throttle is what keeps that from scanning segments on
         // every tick. The first call must still sweep: a process restarting
         // more often than the interval would otherwise never reclaim anything.
         let temp_dir = TempDir::new().unwrap();

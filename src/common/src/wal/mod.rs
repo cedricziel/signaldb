@@ -119,11 +119,10 @@ pub struct WalSegment {
     /// speed. This index turns entry lookups (`mark_processed_many`,
     /// `Wal::read_entry_data`) from an O(entries-in-segment) linear scan
     /// into an O(1) lookup; without it those scans dominated CPU on hosts
-    /// with large, not-yet-compacted segments (issue #1112).
+    /// with large segments (issue #1112).
     entry_index: rustc_hash::FxHashMap<Uuid, usize>,
     /// On-disk layout of this segment (see [`framing`]). Only [`SegmentFormat::V1`]
-    /// segments accept appends; legacy segments are read-only survivors that
-    /// compaction rewrites into v1.
+    /// segments accept appends; legacy segments stay read-only until reclamation.
     format: SegmentFormat,
     #[cfg(test)]
     fail_sync: bool,
@@ -215,8 +214,7 @@ impl WalSegment {
                 segment_id,
                 path = %path.display(),
                 "WAL segment uses the legacy unframed format (pre-#946); it is read on \
-                 the legacy layout, sealed against new appends, and rewritten into the \
-                 framed format on compaction"
+                 the legacy layout and sealed against new appends"
             );
         }
         let mut is_empty_v1 = false;
@@ -448,9 +446,6 @@ impl WalSegment {
     /// This segment's own copy of `entry_id`, resolved through `entry_index`
     /// (O(1), the lookup #1112 introduced) rather than by scanning entries.
     ///
-    /// This is the authoritative copy: compaction rewrites a segment and
-    /// moves surviving entries to new offsets, so a caller's older clone of
-    /// the same entry can carry a stale `data_offset`.
     fn entry_by_id(&self, entry_id: &Uuid) -> Option<&WalEntry> {
         self.entries.get(*self.entry_index.get(entry_id)?)
     }
@@ -465,36 +460,7 @@ impl WalSegment {
         dataset_id: &str,
         metadata: Option<String>,
     ) -> Result<Uuid> {
-        self.append_at(
-            entry_id,
-            unix_now_secs(),
-            operation,
-            data,
-            tenant_id,
-            dataset_id,
-            metadata,
-        )
-        .await
-    }
-
-    /// Append an entry carrying an explicit creation `timestamp`.
-    ///
-    /// Only compaction ([`Wal::cleanup`]) uses this: a rewritten segment must
-    /// re-append its surviving entries with the timestamps they were first
-    /// written with. Stamping them "now" would reset the entry age the
-    /// acceptor's retry loop gates on, so every cleanup pass would postpone
-    /// the retry of the entries it just rewrote.
-    #[allow(clippy::too_many_arguments)]
-    async fn append_at(
-        &mut self,
-        entry_id: Uuid,
-        timestamp: u64,
-        operation: WalOperation,
-        data: &[u8],
-        tenant_id: &str,
-        dataset_id: &str,
-        metadata: Option<String>,
-    ) -> Result<Uuid> {
+        let timestamp = unix_now_secs();
         // Write the payload to the data file at its authoritative offset.
         //
         // `data_offset` is recorded on the entry and later drives the read
@@ -516,7 +482,7 @@ impl WalSegment {
         // `if let Some(..)` arms below would then skip the bytes but still
         // advance the offsets and record the entry — durability claimed for
         // data never written, and every later offset pointing past a hole.
-        // Refuse instead: the caller (rotation, compaction, idle eviction)
+        // Refuse instead: the caller (rotation or idle eviction)
         // must open a fresh segment.
         if self.file.is_none() || self.data_file.is_none() {
             anyhow::bail!(
@@ -866,7 +832,7 @@ pub struct WalConfig {
     /// therefore has no effect; lowering it speeds up the sweep for all of
     /// them.
     pub cleanup_interval_secs: u64,
-    /// Threshold percentage (0.0-1.0) of processed entries before compacting a segment
+    /// Retained for source compatibility. Cleanup only reclaims fully processed sealed segments.
     pub compaction_threshold: f64,
 }
 
@@ -884,7 +850,7 @@ impl WalConfig {
             dataset_id: "default".to_string(),
             retention_secs: 3600,       // 1 hour
             cleanup_interval_secs: 300, // 5 minutes
-            compaction_threshold: 0.5,  // 50% processed entries triggers compaction
+            compaction_threshold: 0.5,
         }
     }
 }
@@ -1850,12 +1816,7 @@ impl Wal {
     /// Locates the segment that contains the entry (offsets are relative to
     /// each segment's own data file) and reads from there.
     ///
-    /// The read uses the segment's **own** copy of the entry, not the caller's:
-    /// [`Self::cleanup`] compacts sealed segments, which moves surviving
-    /// entries to new offsets, so a consumer that listed entries before a
-    /// compaction still holds stale offsets. Honouring those verbatim would
-    /// read another entry's bytes — the offset-desync class behind the hive
-    /// WAL corruption (#865/#883). Only the id is taken from the caller.
+    /// Resolve the offset from the segment index using only the supplied ID.
     pub async fn read_entry_data(&self, entry: &WalEntry) -> Result<Bytes> {
         let segments = self.segments.lock().await;
         for segment_arc in segments.iter() {
@@ -1949,7 +1910,7 @@ impl Wal {
 
         // Search all segments, not just current. Each id is looked up via
         // `entry_index` (O(1)) instead of scanning every entry in the
-        // segment — with large, not-yet-compacted segments the scan used to
+        // segment — with large segments the scan used to
         // dominate CPU (issue #1112).
         let segments = self.segments.lock().await;
         let segment_count = segments.len();
@@ -2058,124 +2019,10 @@ impl Wal {
         Ok(deleted_count)
     }
 
-    /// Compact a segment by rewriting it without processed entries
-    async fn compact_segment(
-        segment_arc: &Arc<Mutex<WalSegment>>,
-        config: &WalConfig,
-    ) -> Result<bool> {
-        let mut segment = segment_arc.lock().await;
-
-        // Check if compaction is needed
-        let processed_pct = segment.processed_percentage();
-        if processed_pct < config.compaction_threshold {
-            return Ok(false);
-        }
-
-        // Store original entry count before filtering
-        let original_entry_count = segment.entries.len();
-
-        tracing::info!(
-            "Compacting segment {} ({:.1}% processed)",
-            segment.id,
-            processed_pct * 100.0
-        );
-
-        // Collect unprocessed entries
-        let unprocessed_entries: Vec<_> = segment
-            .entries
-            .iter()
-            .filter(|e| !e.processed)
-            .cloned()
-            .collect();
-
-        if unprocessed_entries.is_empty() {
-            // All entries processed, segment can be deleted (handled by delete_fully_processed_segments)
-            return Ok(false);
-        }
-
-        // Read data for unprocessed entries
-        let mut entries_with_data = Vec::new();
-        for entry in &unprocessed_entries {
-            let data = segment.read_entry_data(entry).await?;
-            entries_with_data.push((entry.clone(), data));
-        }
-
-        // Close current segment files
-        segment.close().await?;
-
-        // Create temporary new segment
-        let temp_segment_id = segment.id;
-
-        // Delete old files
-        if segment.path.exists() {
-            tokio::fs::remove_file(&segment.path).await?;
-        }
-        if segment.data_path.exists() {
-            tokio::fs::remove_file(&segment.data_path).await?;
-        }
-        if segment.index_path.exists() {
-            tokio::fs::remove_file(&segment.index_path).await?;
-        }
-
-        // Create new compacted segment
-        let mut new_segment = WalSegment::new(&config.wal_dir, temp_segment_id).await?;
-
-        // Write unprocessed entries to new segment, each keeping the
-        // timestamp it was originally written with.
-        for (entry, data) in entries_with_data {
-            new_segment
-                .append_at(
-                    entry.id,
-                    entry.timestamp,
-                    entry.operation,
-                    &data,
-                    &entry.tenant_id,
-                    &entry.dataset_id,
-                    entry.metadata,
-                )
-                .await?;
-        }
-
-        new_segment.close().await?;
-
-        // Replace old segment with compacted one
-        *segment = new_segment;
-
-        tracing::info!(
-            "Compacted segment {} from {} to {} entries",
-            temp_segment_id,
-            original_entry_count,
-            unprocessed_entries.len()
-        );
-
-        Ok(true)
-    }
-
-    /// Reclaim WAL disk: delete sealed segments whose entries are all
-    /// processed, and compact the rest past `compaction_threshold`.
-    ///
-    /// **Call this from the same task that drains the WAL, between passes.**
-    /// Compaction rewrites a segment and moves its surviving entries to new
-    /// offsets. [`Self::read_entry_data`] re-resolves offsets so a stale entry
-    /// copy still reads correctly, but running cleanup concurrently with a
-    /// drain would still have it rewriting segments under a consumer that is
-    /// mid-pass. [`crate::wal::manager::WalManager::cleanup_all`] is the
-    /// sweep both services call at the end of a pass.
+    /// Keep a sealed segment intact until every entry has been processed.
+    /// Rewriting it in place would expose pending entries to loss on interruption.
     pub async fn cleanup(&self) -> Result<()> {
-        // Delete fully-processed old segments
         self.delete_fully_processed_segments().await?;
-
-        // Compact segments that exceed the threshold
-        let segments = self.segments.lock().await;
-        for (i, segment_arc) in segments.iter().enumerate() {
-            // Skip the current segment (last one)
-            if i == segments.len() - 1 {
-                continue;
-            }
-
-            Self::compact_segment(segment_arc, &self.config).await?;
-        }
-
         Ok(())
     }
 }
@@ -3881,71 +3728,98 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compaction_preserves_unprocessed_payloads_and_their_timestamps() {
-        // Compaction rewrites a sealed segment without its processed entries.
-        // The survivors must read back byte-identical, and keep their original
-        // timestamps: the acceptor's retry loop gates on entry age, so a
-        // refreshed timestamp would silently postpone a retry every time
-        // cleanup ran.
-        let temp_dir = TempDir::new().unwrap();
-        let wal = Wal::new(rotating_config(temp_dir.path())).await.unwrap();
+    async fn interrupted_segment_removal_preserves_pending_neighbors() {
+        // Model a stop before or after each unlink in delete_files.
+        for removed in 0..=3 {
+            let dir = TempDir::new().unwrap();
+            let config = rotating_config(dir.path());
+            let wal = Wal::new(config.clone()).await.unwrap();
+            let append =
+                |byte| wal.append(WalOperation::WriteLogs, Bytes::from(vec![byte; 600]), None);
+            let first = append(1).await.unwrap();
+            let done = append(2).await.unwrap();
+            let last = append(3).await.unwrap();
+            wal.mark_processed(done).await.unwrap();
+            let entries = wal.get_unprocessed_entries().await.unwrap();
+            assert_eq!(wal.segment_count().await, 3);
+            drop(wal);
+            let (log, data, index) = WalSegment::segment_paths(dir.path(), 1);
+            for path in [log, data, index].into_iter().take(removed) {
+                std::fs::remove_file(path).unwrap();
+            }
 
-        let ids = append_rotating(&wal, 12).await;
-        let before = wal.get_entries().await.unwrap();
-        let mut payloads: std::collections::HashMap<Uuid, Bytes> = Default::default();
-        for entry in &before {
-            payloads.insert(entry.id, wal.read_entry_data(entry).await.unwrap());
-        }
-        let timestamps: std::collections::HashMap<Uuid, u64> =
-            before.iter().map(|e| (e.id, e.timestamp)).collect();
-
-        // Process every second entry: sealed segments cross the 50% threshold
-        // without becoming fully reclaimable.
-        for id in ids.iter().step_by(2) {
-            wal.mark_processed(*id).await.unwrap();
-        }
-
-        // WAL timestamps have second granularity, so a compaction that ran in
-        // the same wall-clock second as the appends would re-stamp entries
-        // without the assertion below noticing. Cross a second boundary so a
-        // re-stamped entry is provably distinguishable from a preserved one.
-        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-
-        wal.cleanup().await.unwrap();
-
-        let survivors = wal.get_unprocessed_entries().await.unwrap();
-        assert_eq!(
-            survivors.len(),
-            ids.len() - ids.iter().step_by(2).count(),
-            "compaction must keep every unprocessed entry"
-        );
-        for entry in &survivors {
-            assert_eq!(
-                wal.read_entry_data(entry).await.unwrap(),
-                payloads[&entry.id],
-                "payload for {} changed across compaction",
-                entry.id
-            );
-            assert_eq!(
-                entry.timestamp, timestamps[&entry.id],
-                "compaction reset the timestamp of {}",
-                entry.id
-            );
+            let reopened = Wal::new(config).await.unwrap();
+            reopened.cleanup().await.unwrap();
+            let survivors = reopened.get_unprocessed_entries().await.unwrap();
+            assert_eq!(survivors.len(), 2);
+            for (i, (id, byte)) in [(first, 1), (last, 3)].into_iter().enumerate() {
+                let entry = &survivors[i];
+                assert_eq!(entry.id, id);
+                assert_eq!(entry.timestamp, entries[i].timestamp);
+                assert_eq!(
+                    reopened.read_entry_data(entry).await.unwrap(),
+                    vec![byte; 600]
+                );
+            }
         }
     }
 
     #[tokio::test]
+    async fn cleanup_keeps_partial_segments_intact_across_restart() {
+        let dir = TempDir::new().unwrap();
+        let mut config = rotating_config(dir.path());
+        config.compaction_threshold = 0.0;
+        let wal = Wal::new(config.clone()).await.unwrap();
+        let done = wal
+            .append(WalOperation::WriteLogs, Bytes::from_static(b"done"), None)
+            .await
+            .unwrap();
+        let pending = wal
+            .append(
+                WalOperation::WriteLogs,
+                Bytes::from_static(b"pending"),
+                None,
+            )
+            .await
+            .unwrap();
+        let before = wal.get_entries().await.unwrap();
+        assert_eq!(wal.segment_count().await, 1);
+        wal.append(WalOperation::WriteLogs, Bytes::from(vec![0; 1024]), None)
+            .await
+            .unwrap();
+        assert_eq!(wal.segment_count().await, 2);
+        wal.mark_processed(done).await.unwrap();
+
+        let (log, data, index) = WalSegment::segment_paths(dir.path(), 0);
+        let files = [log, data, index];
+        let snapshot = || files.each_ref().map(|path| std::fs::read(path).unwrap());
+        let original = snapshot();
+        wal.cleanup().await.unwrap();
+        assert_eq!(snapshot(), original);
+        drop(wal);
+
+        let reopened = Wal::new(config).await.unwrap();
+        let survivors = reopened.get_unprocessed_entries().await.unwrap();
+        assert_eq!(survivors.len(), 2);
+        let entry = survivors.iter().find(|e| e.id == pending).unwrap();
+        assert_eq!(entry.timestamp, before[1].timestamp);
+        assert_eq!(
+            reopened.read_entry_data(entry).await.unwrap(),
+            &b"pending"[..]
+        );
+        reopened.mark_processed(pending).await.unwrap();
+        reopened.cleanup().await.unwrap();
+        assert_eq!(reopened.segment_count().await, 1);
+        assert!(files.iter().all(|path| !path.exists()));
+    }
+
+    #[tokio::test]
     async fn read_entry_data_resolves_offsets_against_the_live_segment() {
-        // Compaction moves surviving entries to new offsets. A consumer that
-        // listed entries before the compaction still holds the old offsets —
-        // reading those verbatim is the offset-desync class that corrupted
-        // hive's WAL (#865/#883), so the read must resolve the entry's
-        // location from the segment itself, not from the caller's copy.
         let temp_dir = TempDir::new().unwrap();
         let wal = Wal::new(rotating_config(temp_dir.path())).await.unwrap();
 
         let ids = append_rotating(&wal, 12).await;
-        let stale: Vec<WalEntry> = wal.get_entries().await.unwrap();
+        let mut stale: Vec<WalEntry> = wal.get_entries().await.unwrap();
         let mut payloads: std::collections::HashMap<Uuid, Bytes> = Default::default();
         for entry in &stale {
             payloads.insert(entry.id, wal.read_entry_data(entry).await.unwrap());
@@ -3964,12 +3838,14 @@ mod tests {
             .map(|e| e.id)
             .collect();
 
-        // Read using the PRE-compaction entry copies.
+        for entry in &mut stale {
+            entry.data_offset = u64::MAX;
+        }
         for entry in stale.iter().filter(|e| survivors.contains(&e.id)) {
             assert_eq!(
                 wal.read_entry_data(entry).await.unwrap(),
                 payloads[&entry.id],
-                "stale entry copy for {} read the wrong bytes after compaction",
+                "stale entry copy for {} read the wrong bytes after cleanup",
                 entry.id
             );
         }
