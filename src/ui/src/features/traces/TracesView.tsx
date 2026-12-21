@@ -1076,6 +1076,38 @@ function TraceDetail({ state, update }: Props) {
   if (!waterfall || !trace.data) return null;
   const traceData = trace.data;
 
+  const openTraceLogs = () => {
+    // A trace found by the wider ID lookup may be outside the visible range.
+    // Leave room on both sides for clock skew between services.
+    const current = resolveRange(state.range, Date.now());
+    const start = waterfall.traceStartNs;
+    const end = start + waterfall.traceDurationNs;
+    const fromMs = Number(start / 1_000_000n);
+    const toMs = Number((end + 999_999n) / 1_000_000n);
+    const outside =
+      start > 0n && (fromMs < current.fromMs || toMs > current.toMs);
+    const paddingMs = 60_000;
+    update(
+      {
+        signal: "logs",
+        trace: "",
+        raw: "",
+        search: "",
+        group: "",
+        traceFilters: [],
+        filters: [{ label: "trace_id", op: "=", value: traceData.traceId }],
+        ...(outside && {
+          range: {
+            type: "absolute" as const,
+            fromMs: Math.max(0, fromMs - paddingMs),
+            toMs: toMs + paddingMs,
+          },
+        }),
+      },
+      { push: true },
+    );
+  };
+
   const hoveredRow = hoveredSpanId
     ? waterfall.rows.find((r) => r.span.spanId === hoveredSpanId)
     : undefined;
@@ -1282,7 +1314,7 @@ function TraceDetail({ state, update }: Props) {
               >
                 <SpanDetail
                   span={selectedRow.span}
-                  traceId={traceData.traceId}
+                  onOpenTraceLogs={openTraceLogs}
                   profiles={traceData.profiles}
                   kind={spanKinds[selectedRow.span.spanId]}
                   update={update}
@@ -1344,7 +1376,7 @@ function stringEntries(entries: [string, AttrValue][]): [string, string][] {
 
 function SpanDetail({
   span,
-  traceId,
+  onOpenTraceLogs,
   profiles,
   kind,
   update,
@@ -1353,7 +1385,7 @@ function SpanDetail({
   linkedFrom,
 }: {
   span: TempoSpan;
-  traceId: string;
+  onOpenTraceLogs: () => void;
   profiles: ProfileSummaryView[];
   /** OTel span kind, when the IR row carried one. */
   kind: string | undefined;
@@ -1470,23 +1502,7 @@ function SpanDetail({
       </div>
       <button
         className="act-primary btn btn-primary"
-        onClick={() =>
-          update(
-            {
-              signal: "logs",
-              trace: "",
-              raw: "",
-              // Trace-only params must not ride into /logs — an active
-              // search/group-detail/trace-filter selection would silently
-              // narrow (or error against) a view that doesn't understand it.
-              search: "",
-              group: "",
-              traceFilters: [],
-              filters: [{ label: "trace_id", op: "=", value: traceId }],
-            },
-            { push: true },
-          )
-        }
+        onClick={onOpenTraceLogs}
       >
         Logs for this trace →
       </button>

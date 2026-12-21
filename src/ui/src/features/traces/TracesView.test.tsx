@@ -1466,7 +1466,7 @@ describe("TracesView detail", () => {
     // Enrichment shows on the group heading (title + namespace, once) and a
     // dotted-underline key — no inline brief without the descriptions
     // toggle (see the log-detail equivalent for that behavior).
-    expect(within(detail).getByText("Kubernetes")).toBeInTheDocument();
+    expect(await within(detail).findByText("Kubernetes")).toBeInTheDocument();
     expect(within(detail).getByText("otel")).toBeInTheDocument();
     expect(
       within(detail).queryByText("The UID of the Pod."),
@@ -1772,6 +1772,7 @@ describe("TracesView detail", () => {
     stubFetchRoutes(traceRoutes(TRACE_BODY));
     const update = renderView({
       trace: "t1cafe",
+      range: { type: "absolute", fromMs: 500, toMs: 2000 },
       search: "stale",
       group: "stale-group",
       traceFilters: [{ field: "service.name", value: "gateway" }],
@@ -1789,6 +1790,23 @@ describe("TracesView detail", () => {
         traceFilters: [],
         filters: [{ label: "trace_id", op: "=", value: "t1cafe" }],
       },
+      { push: true },
+    );
+  });
+
+  it("opens logs around the whole trace when it falls outside the current window", async () => {
+    stubFetchRoutes(traceRoutes(TRACE_BODY));
+    const update = renderView({ trace: "t1cafe" });
+    // The error span is selected, but the root extends beyond it on both sides.
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Logs for this trace →" }),
+    );
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        signal: "logs",
+        range: { type: "absolute", fromMs: 0, toMs: 61_412 },
+        filters: [{ label: "trace_id", op: "=", value: "t1cafe" }],
+      }),
       { push: true },
     );
   });
