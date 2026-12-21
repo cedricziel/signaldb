@@ -157,6 +157,7 @@ updates:
     labels:
       - "dependencies"
       - "docs-not-needed"
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
