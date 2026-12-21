@@ -23,17 +23,18 @@ use hmac::{Hmac, KeyInit, Mac};
 use openidconnect::core::{
     CoreAuthDisplay, CoreAuthPrompt, CoreAuthenticationFlow, CoreErrorResponseType,
     CoreGenderClaim, CoreIdTokenVerifier, CoreJsonWebKey, CoreJsonWebKeySet,
-    CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreProviderMetadata,
-    CoreRevocableToken, CoreRevocationErrorResponse, CoreTokenIntrospectionResponse, CoreTokenType,
+    CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreRevocableToken,
+    CoreRevocationErrorResponse, CoreTokenIntrospectionResponse, CoreTokenType,
 };
 use openidconnect::{
     AccessToken, AdditionalClaims, AsyncHttpClient, AuthenticationContextClass, AuthorizationCode,
     ClaimsVerificationError, Client, ClientId, ClientSecret, CsrfToken, EmptyExtraTokenFields,
-    EndUserEmail, EndUserName, EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpRequest,
-    HttpResponse, IdToken, IdTokenClaims, IdTokenFields, IdTokenVerifier, IssuerUrl, JsonWebKeySet,
-    JsonWebKeySetUrl, LocalizedClaim, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
-    PkceCodeVerifier, RedirectUrl, Scope, SignatureVerificationError, StandardErrorResponse,
-    StandardTokenResponse, SubjectIdentifier, TokenResponse, UserInfoClaims, UserInfoError,
+    EndSessionUrl, EndUserEmail, EndUserName, EndpointMaybeSet, EndpointNotSet, EndpointSet,
+    HttpRequest, HttpResponse, IdToken, IdTokenClaims, IdTokenFields, IdTokenVerifier, IssuerUrl,
+    JsonWebKeySet, JsonWebKeySetUrl, LocalizedClaim, LogoutRequest, Nonce, OAuth2TokenResponse,
+    PkceCodeChallenge, PkceCodeVerifier, PostLogoutRedirectUrl, ProviderMetadataWithLogout,
+    RedirectUrl, Scope, SignatureVerificationError, StandardErrorResponse, StandardTokenResponse,
+    SubjectIdentifier, TokenResponse, UserInfoClaims, UserInfoError,
 };
 use sha2::Sha256;
 use tokio::sync::RwLock;
@@ -382,6 +383,7 @@ pub struct DiscoveredProvider {
     /// Kept beside the JWKS because the verifier is rebuilt per login with
     /// the current keys, not taken from `client`.
     id_token_signing_algs: Vec<CoreJwsSigningAlgorithm>,
+    end_session_endpoint: Option<EndSessionUrl>,
 }
 
 /// The verified identity a callback resolves to, extracted from the ID
@@ -433,13 +435,21 @@ impl DiscoveredProvider {
     async fn discover(config: &OidcConfig, http_client: &TracedHttpClient) -> anyhow::Result<Self> {
         let issuer = IssuerUrl::new(config.issuer_url.clone())
             .map_err(|e| anyhow::anyhow!("invalid issuer_url: {e}"))?;
-        let metadata = CoreProviderMetadata::discover_async(issuer.clone(), http_client)
+        let metadata = ProviderMetadataWithLogout::discover_async(issuer.clone(), http_client)
             .await
             .map_err(|e| anyhow::anyhow!("OIDC discovery failed: {e}"))?;
         let jwks_uri = metadata.jwks_uri().clone();
         let jwks = metadata.jwks().clone();
         let id_token_signing_algs =
             allowed_id_token_algs(metadata.id_token_signing_alg_values_supported());
+        let end_session_endpoint = metadata.additional_metadata().end_session_endpoint.clone();
+        if config.logout_at_provider && end_session_endpoint.is_none() {
+            tracing::warn!(
+                issuer = %config.issuer_url,
+                "logout_at_provider is enabled but the provider advertises no end_session_endpoint; \
+                 SSO sign-out will only end the local session"
+            );
+        }
         let client_id = ClientId::new(config.client_id.clone());
         let client_secret = ClientSecret::new(config.client_secret.clone());
         let client = GroupsClient::from_provider_metadata(
@@ -466,7 +476,23 @@ impl DiscoveredProvider {
             max_age_secs: config.max_age_secs,
             acr_values: config.acr_values.clone(),
             id_token_signing_algs,
+            end_session_endpoint,
         })
+    }
+
+    /// RP-Initiated Logout URL at the provider, or `None` when discovery
+    /// found no `end_session_endpoint` (or the redirect URI is invalid).
+    /// Carries `client_id` in place of an `id_token_hint`, which is not
+    /// stored.
+    pub fn end_session_url(&self, post_logout_redirect_uri: &str) -> Option<url::Url> {
+        let endpoint = self.end_session_endpoint.clone()?;
+        let redirect = PostLogoutRedirectUrl::new(post_logout_redirect_uri.to_string()).ok()?;
+        Some(
+            LogoutRequest::from(endpoint)
+                .set_client_id(self.client_id.clone())
+                .set_post_logout_redirect_uri(redirect)
+                .http_get_url(),
+        )
     }
 
     /// Begin an authorization-code + PKCE request (task 2.3/2.4): generates

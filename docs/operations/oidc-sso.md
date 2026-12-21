@@ -17,7 +17,7 @@ SignalDB can act as an OIDC **relying party** against a single identity
 provider, so humans sign in to the Explore UI with your IdP instead of a
 SignalDB password. This guide covers provider configuration, the reverse-proxy
 redirect-URL caveat, the just-in-time allowlist, group-to-role mapping,
-degraded-startup behaviour, and rollback.
+provider logout, degraded-startup behaviour, and rollback.
 
 SSO is a UI + HTTP surface only: it authenticates browser sessions (and, for
 free, the MCP OAuth consent flow that rides a browser session). API keys, the
@@ -282,6 +282,51 @@ offers only SSO. This flag is **only honoured when a provider is configured** â€
 setting it without a valid `[auth.oidc]` provider is a startup error, so you
 cannot lock every human out by typo. It does not affect API keys, the
 `admin_api_key`, or the CLI bootstrap path.
+
+## Sign out at the provider too (optional)
+
+By default, **Sign out** ends only the SignalDB session; the user stays signed
+in at the IdP, so the next SSO click logs them straight back in. To end the IdP
+session as well (OpenID Connect RP-Initiated Logout 1.0):
+
+```toml
+[auth.oidc]
+# ...
+logout_at_provider = true
+# Optional; defaults to {[public].api_url}/login, never derived from request headers.
+post_logout_redirect_url = "https://signaldb.example.com/login"
+```
+
+**Register the post-logout URL with the IdP before turning this on.** The IdP
+rejects a `post_logout_redirect_uri` it doesn't know, and SignalDB can't check
+the registration; setting the flag is your statement that it's done.
+
+- **Keycloak** (18+): add the URL to the client's **Valid post logout redirect
+  URIs** (`+` reuses the valid redirect URIs).
+- **Authentik**: the provider advertises its end-session endpoint
+  (`https://<authentik>/application/o/<app-slug>/end-session/`) in discovery,
+  and logout runs the provider's invalidation flow. If users don't land back on
+  the SignalDB login page, check that flow redirects rather than ending on its
+  own logout page.
+
+How it behaves:
+
+- **SSO sessions only.** Password sessions, and sessions created before this
+  version (no recorded login method), sign out locally only.
+- **Needs `end_session_endpoint` in discovery.** If the provider doesn't
+  advertise one, the router logs a warning once and signs out locally only.
+  Sign-out is also local-only while discovery hasn't succeeded. After that the
+  endpoint is cached, so a later IdP outage still sends the browser there.
+- **Expect a confirmation page.** SignalDB sends `client_id` and
+  `post_logout_redirect_uri` but no `id_token_hint` (it doesn't keep ID tokens)
+  and no `state`, so many providers, Keycloak included, ask the user to confirm
+  the logout.
+- `DELETE /ui/session` answers `200` with `{"end_session_url": "..."}` when
+  provider logout applies and `204` otherwise; both revoke the session and
+  clear the cookie.
+
+Env vars: `SIGNALDB__AUTH__OIDC__LOGOUT_AT_PROVIDER`,
+`SIGNALDB__AUTH__OIDC__POST_LOGOUT_REDIRECT_URL`.
 
 ## Startup and degraded behaviour
 

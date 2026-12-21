@@ -590,7 +590,7 @@ mod tests {
     use crate::{RouterAppState, create_router};
     use axum::body::Body;
     use axum::http::{Request, header};
-    use common::auth::SESSION_COOKIE;
+    use common::auth::{SESSION_COOKIE, cleared_session_cookie_header};
     use common::catalog::{Catalog, GrantSource, SessionAuthMethod};
     use common::config::{
         ApiKeyConfig, AuthConfig, Configuration, DatasetConfig, OidcPrompt, TenantConfig,
@@ -689,14 +689,16 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     }
 
     async fn mount_discovery_and_jwks(server: &MockServer, keys: Vec<serde_json::Value>) {
-        mount_discovery(server, keys, false).await;
+        mount_discovery(server, keys, &[]).await;
     }
 
-    /// `advertise_userinfo` adds a `userinfo_endpoint` at `/userinfo`.
+    /// Each `(field, path)` in `extra_endpoints` adds a discovery field
+    /// pointing at `path` on the mock server, e.g.
+    /// `("userinfo_endpoint", "/userinfo")`.
     async fn mount_discovery(
         server: &MockServer,
         keys: Vec<serde_json::Value>,
-        advertise_userinfo: bool,
+        extra_endpoints: &[(&str, &str)],
     ) {
         let mut discovery = json!({
             "issuer": server.uri(),
@@ -707,8 +709,8 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
             "subject_types_supported": ["public"],
             "id_token_signing_alg_values_supported": ["RS256"],
         });
-        if advertise_userinfo {
-            discovery["userinfo_endpoint"] = json!(format!("{}/userinfo", server.uri()));
+        for (field, endpoint_path) in extra_endpoints {
+            discovery[*field] = json!(format!("{}{endpoint_path}", server.uri()));
         }
         Mock::given(method("GET"))
             .and(path("/.well-known/openid-configuration"))
@@ -2760,7 +2762,12 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     #[tokio::test]
     async fn callback_grants_mapped_membership_from_groups_only_in_userinfo() {
         let server = MockServer::start().await;
-        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], true).await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
         config.group_mappings = vec![group_mapping(
             "observability-admins",
@@ -2809,7 +2816,12 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     #[tokio::test]
     async fn callback_links_existing_user_via_verified_email_only_in_userinfo() {
         let server = MockServer::start().await;
-        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], true).await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
         let state = test_state(Some(oidc_config(
             server.uri(),
             Some(REDIRECT_URL.to_string()),
@@ -2851,7 +2863,12 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     #[tokio::test]
     async fn callback_refuses_login_when_userinfo_subject_differs() {
         let server = MockServer::start().await;
-        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], true).await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
         let state = test_state(Some(oidc_config(
             server.uri(),
             Some(REDIRECT_URL.to_string()),
@@ -2890,7 +2907,12 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     #[tokio::test]
     async fn callback_refuses_login_and_keeps_mapped_memberships_when_userinfo_fails() {
         let server = MockServer::start().await;
-        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], true).await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
         config.group_mappings = vec![group_mapping(
             "observability-admins",
@@ -2939,7 +2961,12 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     #[tokio::test]
     async fn callback_uses_id_token_claims_when_userinfo_fails_and_groups_are_not_needed() {
         let server = MockServer::start().await;
-        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], true).await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
         let state = test_state(Some(oidc_config(
             server.uri(),
             Some(REDIRECT_URL.to_string()),
@@ -2979,7 +3006,12 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     #[tokio::test]
     async fn callback_does_not_call_userinfo_when_the_id_token_has_every_claim() {
         let server = MockServer::start().await;
-        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], true).await;
+        mount_discovery(
+            &server,
+            vec![jwk_json(KEY_1_PEM, "kid1")],
+            &[("userinfo_endpoint", "/userinfo")],
+        )
+        .await;
         let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
         config.group_mappings = vec![group_mapping(
             "observability-admins",
@@ -3348,5 +3380,141 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
             .unwrap()
             .to_string();
         assert_eq!(body["oidc"]["name"], expected_name);
+    }
+
+    /// Signs out a seeded session of the given kind against a provider
+    /// configured by the other arguments, asserts the part every variant
+    /// shares (session revoked, cookie cleared), and returns the response.
+    async fn logout(
+        advertise_end_session: bool,
+        logout_at_provider: bool,
+        post_logout_redirect_url: Option<&str>,
+        auth_method: Option<SessionAuthMethod>,
+    ) -> (axum::response::Response, MockServer) {
+        let server = MockServer::start().await;
+        let end_session: &[(&str, &str)] = if advertise_end_session {
+            &[("end_session_endpoint", "/logout")]
+        } else {
+            &[]
+        };
+        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], end_session).await;
+        let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
+        config.logout_at_provider = logout_at_provider;
+        config.post_logout_redirect_url = post_logout_redirect_url.map(str::to_string);
+        let public = PublicEndpointsConfig {
+            api_url: Some("https://signaldb.example.com".to_string()),
+            ..Default::default()
+        };
+        let state = test_state_with_public(Some(config), public).await;
+        wait_for_ready(&state).await;
+        let catalog = state.catalog().clone();
+        let user = catalog
+            .create_user("logout@example.com", None, None, false)
+            .await
+            .unwrap();
+        let token = generate_session_token();
+        let token_hash = hash_session_token(&token);
+        catalog
+            .create_user_session(
+                &user.id,
+                &token_hash,
+                Utc::now() + chrono::Duration::hours(1),
+                auth_method,
+            )
+            .await
+            .unwrap();
+
+        let response = create_router(state)
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/ui/session")
+                    .header(header::COOKIE, format!("{SESSION_COOKIE}={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            response.headers().get(header::SET_COOKIE).unwrap(),
+            cleared_session_cookie_header().as_str()
+        );
+        assert!(
+            catalog
+                .get_valid_session(&token_hash)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        (response, server)
+    }
+
+    async fn end_session_url(response: axum::response::Response) -> Url {
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        Url::parse(body["end_session_url"].as_str().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn logout_of_an_oidc_session_returns_the_end_session_url() {
+        let (response, server) = logout(true, true, None, Some(SessionAuthMethod::Oidc)).await;
+
+        let url = end_session_url(response).await;
+        assert!(
+            url.as_str()
+                .starts_with(&format!("{}/logout?", server.uri())),
+            "{url}"
+        );
+        assert_eq!(query_param(&url, "client_id"), "test-client");
+        assert_eq!(
+            query_param(&url, "post_logout_redirect_uri"),
+            "https://signaldb.example.com/login"
+        );
+        assert!(url.query_pairs().all(|(k, _)| k != "id_token_hint"));
+        assert!(url.query_pairs().all(|(k, _)| k != "state"));
+    }
+
+    #[tokio::test]
+    async fn logout_uses_the_configured_post_logout_redirect_url() {
+        let (response, _server) = logout(
+            true,
+            true,
+            Some("https://app.example.com/signed-out"),
+            Some(SessionAuthMethod::Oidc),
+        )
+        .await;
+
+        let url = end_session_url(response).await;
+        assert_eq!(
+            query_param(&url, "post_logout_redirect_uri"),
+            "https://app.example.com/signed-out"
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_stays_local_unless_sso_session_flag_and_endpoint_all_hold() {
+        for (case, advertise, flag, method) in [
+            (
+                "password session",
+                true,
+                true,
+                Some(SessionAuthMethod::Password),
+            ),
+            ("session without method", true, true, None),
+            ("flag off", true, false, Some(SessionAuthMethod::Oidc)),
+            (
+                "no end_session_endpoint",
+                false,
+                true,
+                Some(SessionAuthMethod::Oidc),
+            ),
+        ] {
+            let (response, _server) = logout(advertise, flag, None, method).await;
+            assert_eq!(response.status(), StatusCode::NO_CONTENT, "{case}");
+        }
     }
 }
