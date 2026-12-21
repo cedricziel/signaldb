@@ -776,12 +776,8 @@ profiles = "30d"                      # Profile data retention (default: 30 days
 # Uses a 4-phase detection algorithm with safety-first design.
 #
 # IMPORTANT: Always test with dry_run = true first!
-# Attribute auto-promotion (epic #737): decide from the persisted
-# attribute statistics (compactor scan stats + querier query-demand
-# counters in the catalog's attribute_stats table) which attribute keys
-# should become materialized label_<key> columns. Dry-run logs the
-# decision only; the schema-changing rewrite is gated behind dry_run=false
-# (not yet implemented).
+# Attribute auto-promotion copies frequently queried keys from typed maps
+# into typed columns during compaction. The maps remain queryable.
 # [compactor.attr_promotion]
 # enabled = false               # Enable the decision pass (default: false)
 # dry_run = true                # Log decisions without schema changes (default: true)
@@ -791,6 +787,16 @@ profiles = "30d"                      # Profile data retention (default: 30 days
 # promote_streak = 3            # Consecutive over-threshold cycles before promotion
 # max_promotions_per_cycle = 4  # Promotion cap per rewrite cycle
 # demote_after_idle = "7d"      # Fold a promoted column back into the typed map once this long unqueried; "0s" disables idle demotion
+
+# Each budget setting inherits from the dataset's tenant, then the global section.
+# Use tenant and dataset IDs. The example dataset inherits 8 promotions per cycle.
+# [compactor.attr_promotion.tenant_overrides.acme]
+# max_labels_per_table = 64
+# max_promotions_per_cycle = 8
+#
+# [compactor.attr_promotion.tenant_overrides.acme.dataset_overrides."wide.events"]
+# max_labels_per_table = 500
+# promote_streak = 1
 
 [compactor.orphan_cleanup]
 enabled = true                        # Enable orphan cleanup (default: true)

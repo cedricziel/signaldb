@@ -614,6 +614,7 @@ impl ParquetRewriter {
         // namespace slug `dataset` is here -- resolve it or a
         // slug-!=-id dataset finds no rows and promotion silently stops.
         let dataset_id = config.get_dataset_id_by_slug(&tenant_id, dataset);
+        let promotion = &promotion.for_dataset(&tenant_id, &dataset_id);
         let types = match catalog
             .list_attribute_types_for_table(&tenant_id, &dataset_id, source_signal)
             .await
