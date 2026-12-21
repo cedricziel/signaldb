@@ -392,11 +392,11 @@ pub struct VerifiedIdentity {
     pub email: Option<String>,
     pub email_verified: bool,
     pub name: Option<String>,
-    /// The IdP groups asserted by the configured `group_claim`, if any
-    /// (tasks 3.2/3.3). Empty when `group_claim` is unset, the claim is
-    /// absent from the token, or it carries neither a string nor an array
-    /// of strings.
-    pub groups: Vec<String>,
+    /// The IdP groups asserted by the configured `group_claim` (tasks
+    /// 3.2/3.3). `None` when `group_claim` is unset or neither the ID token
+    /// nor userinfo asserted a usable claim, so the login-time sync can
+    /// leave mapped memberships alone instead of revoking them.
+    pub groups: Option<Vec<String>>,
 }
 
 /// The parts of a fresh authorization request the start endpoint needs:
@@ -553,9 +553,9 @@ impl DiscoveredProvider {
     }
 
     /// Fill the claims the ID token lacks from userinfo, if discovery
-    /// advertised it. Fails closed when groups are missing: the login-time
-    /// sync would read an empty set as "lost every group" and revoke mapped
-    /// memberships.
+    /// advertised it. Fails closed when groups are missing: treating the
+    /// outage as an absent claim would keep mapped memberships the IdP may
+    /// have since withdrawn.
     async fn fill_from_userinfo(
         &self,
         claims: AssertedClaims,
@@ -684,24 +684,24 @@ fn allowed_id_token_algs(advertised: &[CoreJwsSigningAlgorithm]) -> Vec<CoreJwsS
 }
 
 /// Read the configured group claim out of a claim set's additional claims:
-/// `None` when no group claim is configured or the claim is
-/// absent, so the caller can tell "not asserted" from "no groups". A single
-/// string or an array of strings yields those groups; any other JSON shape
-/// yields no groups rather than an error, since a malformed claim should
-/// degrade to "no mapping applies" rather than fail the whole login.
+/// `None` when no group claim is configured or the claim is absent, so the
+/// caller can tell "not asserted" from "no groups". A single string or an
+/// array of strings yields those groups; any other JSON shape counts as
+/// absent, since it says nothing about membership.
 fn extract_groups(
     additional_claims: &GroupAwareClaims,
     group_claim: Option<&str>,
 ) -> Option<Vec<String>> {
-    let value = additional_claims.0.get(group_claim?)?;
-    Some(match value {
-        serde_json::Value::Array(values) => values
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_string))
-            .collect(),
-        serde_json::Value::String(s) => vec![s.clone()],
-        _ => Vec::new(),
-    })
+    match additional_claims.0.get(group_claim?)? {
+        serde_json::Value::Array(values) => Some(
+            values
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+        ),
+        serde_json::Value::String(s) => Some(vec![s.clone()]),
+        _ => None,
+    }
 }
 
 /// The identity claims one source (ID token or userinfo) asserted, `None`
@@ -796,7 +796,7 @@ impl AssertedClaims {
             email: self.email,
             email_verified: self.email_verified.unwrap_or(false),
             name: self.name,
-            groups: self.groups.unwrap_or_default(),
+            groups: self.groups,
         }
     }
 }

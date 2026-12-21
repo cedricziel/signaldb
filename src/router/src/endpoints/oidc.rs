@@ -301,13 +301,29 @@ pub async fn callback(
     // Group-claim -> membership mapping (tasks 3.2/3.3, design decision 6):
     // only touches `granted_by = 'oidc_mapping'` rows, and only when mapping
     // is actually configured — "no mapping, no membership changes" (spec).
-    // Never grants or revokes `is_instance_admin`.
-    if runtime.config.group_claim.is_some() && !runtime.config.group_mappings.is_empty() {
+    // Never grants or revokes `is_instance_admin`. An absent (or malformed)
+    // claim says nothing about membership, so it leaves mapped rows alone
+    // rather than revoking them.
+    let mapped_groups = match &runtime.config.group_claim {
+        Some(claim) if !runtime.config.group_mappings.is_empty() => {
+            if identity.groups.is_none() {
+                tracing::warn!(
+                    user_id = %user.id,
+                    issuer = %runtime.issuer_url,
+                    group_claim = %claim,
+                    "OIDC group claim absent from ID token and userinfo; leaving mapped memberships unchanged"
+                );
+            }
+            identity.groups.as_ref()
+        }
+        _ => None,
+    };
+    if let Some(groups) = mapped_groups {
         let mut desired: Vec<(String, MembershipRole)> = runtime
             .config
             .group_mappings
             .iter()
-            .filter(|mapping| identity.groups.iter().any(|g| g == &mapping.group))
+            .filter(|mapping| groups.iter().any(|g| g == &mapping.group))
             .map(|mapping| (mapping.tenant.clone(), mapping.role))
             .collect();
 
@@ -771,14 +787,38 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         group_claim_name: &str,
         groups: &[&str],
     ) -> String {
+        sign_id_token_with_group_claim(
+            pem,
+            kid,
+            issuer,
+            audience,
+            subject,
+            nonce,
+            email,
+            group_claim_name,
+            json!(groups),
+        )
+    }
+
+    /// Like [`sign_id_token_with_groups`] but with any JSON value as the
+    /// group claim, for the malformed-shape tests.
+    #[allow(clippy::too_many_arguments)]
+    fn sign_id_token_with_group_claim(
+        pem: &str,
+        kid: &str,
+        issuer: &str,
+        audience: &str,
+        subject: &str,
+        nonce: &str,
+        email: &str,
+        group_claim_name: &str,
+        group_claim: serde_json::Value,
+    ) -> String {
         use crate::oidc::{GroupAwareClaims, GroupsIdToken, GroupsIdTokenClaims};
 
         let key = signing_key(pem, kid);
         let mut additional = std::collections::HashMap::new();
-        additional.insert(
-            group_claim_name.to_string(),
-            json!(groups.iter().collect::<Vec<_>>()),
-        );
+        additional.insert(group_claim_name.to_string(), group_claim);
         let claims = GroupsIdTokenClaims::new(
             IssuerUrl::new(issuer.to_string()).expect("issuer parses"),
             vec![Audience::new(audience.to_string())],
@@ -2429,36 +2469,13 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     async fn callback_lost_group_removes_only_mapped_row_and_leaves_local_membership() {
         let server = MockServer::start().await;
         mount_discovery_and_jwks(&server, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
-        let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
-        config.group_mappings = vec![group_mapping(
-            "observability-admins",
-            "globex",
-            MembershipRole::Admin,
-        )];
-        let state = test_state_with_mapping(config).await;
-        wait_for_ready(&state).await;
+        let (state, user_id) = state_with_mapped_and_local_membership(
+            &server,
+            "idp-subject-loses-group",
+            "loses-group@example.com",
+        )
+        .await;
         let catalog = state.catalog().clone();
-
-        // A prior login already granted the mapped membership in `globex`,
-        // and an admin has separately, locally granted this user `viewer`
-        // in `acme`.
-        let user = catalog
-            .create_oidc_user(
-                "loses-group@example.com",
-                Some("Loses Group"),
-                &server.uri(),
-                "idp-subject-loses-group",
-            )
-            .await
-            .unwrap();
-        catalog
-            .sync_oidc_memberships(&user.id, &[("globex".to_string(), MembershipRole::Admin)])
-            .await
-            .unwrap();
-        catalog
-            .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
-            .await
-            .unwrap();
 
         let app = create_router(state);
         let login = drive_start(&app, None).await;
@@ -2487,19 +2504,158 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
 
         assert!(
             catalog
-                .get_tenant_membership(&user.id, "globex")
+                .get_tenant_membership(&user_id, "globex")
                 .await
                 .unwrap()
                 .is_none(),
             "the mapped membership must be removed once the group disappears"
         );
         let local = catalog
-            .get_tenant_membership(&user.id, "acme")
+            .get_tenant_membership(&user_id, "acme")
             .await
             .unwrap()
             .expect("the locally granted membership must survive");
         assert_eq!(local.role, MembershipRole::Viewer);
         assert_eq!(local.granted_by, GrantSource::Local);
+    }
+
+    /// A mapping-config state plus an OIDC user who holds a mapped `admin`
+    /// row in `globex` (from an earlier login) and a local `viewer` row in
+    /// `acme`.
+    async fn state_with_mapped_and_local_membership(
+        server: &MockServer,
+        subject: &str,
+        email: &str,
+    ) -> (RouterAppState, String) {
+        let mut config = oidc_config(server.uri(), Some(REDIRECT_URL.to_string()));
+        config.group_mappings = vec![group_mapping(
+            "observability-admins",
+            "globex",
+            MembershipRole::Admin,
+        )];
+        let state = test_state_with_mapping(config).await;
+        wait_for_ready(&state).await;
+        let catalog = state.catalog();
+        let user = catalog
+            .create_oidc_user(email, None, &server.uri(), subject)
+            .await
+            .unwrap();
+        catalog
+            .sync_oidc_memberships(&user.id, &[("globex".to_string(), MembershipRole::Admin)])
+            .await
+            .unwrap();
+        catalog
+            .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
+            .await
+            .unwrap();
+        (state, user.id)
+    }
+
+    async fn assert_mapped_and_local_membership_kept(catalog: &Catalog, user_id: &str) {
+        let mapped = catalog
+            .get_tenant_membership(user_id, "globex")
+            .await
+            .unwrap()
+            .expect("an absent group claim must not revoke the mapped membership");
+        assert_eq!(mapped.role, MembershipRole::Admin);
+        assert_eq!(mapped.granted_by, GrantSource::OidcMapping);
+        let local = catalog
+            .get_tenant_membership(user_id, "acme")
+            .await
+            .unwrap()
+            .expect("the locally granted membership must survive");
+        assert_eq!(local.granted_by, GrantSource::Local);
+    }
+
+    #[tokio::test]
+    async fn callback_keeps_mapped_memberships_when_group_claim_is_absent_without_userinfo() {
+        let server = MockServer::start().await;
+        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], false).await;
+        let (state, user_id) = state_with_mapped_and_local_membership(
+            &server,
+            "idp-subject-absent",
+            "absent@example.com",
+        )
+        .await;
+        let catalog = state.catalog().clone();
+        let app = create_router(state);
+
+        let response = login_with_userinfo(
+            &app,
+            &server,
+            "idp-subject-absent",
+            Some("absent@example.com"),
+            Some(true),
+            ResponseTemplate::new(200),
+            0,
+        )
+        .await;
+        assert_session_issued(&response);
+        assert_mapped_and_local_membership_kept(&catalog, &user_id).await;
+    }
+
+    #[tokio::test]
+    async fn callback_keeps_mapped_memberships_when_userinfo_omits_group_claim() {
+        let server = MockServer::start().await;
+        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], true).await;
+        let (state, user_id) = state_with_mapped_and_local_membership(
+            &server,
+            "idp-subject-omitted",
+            "omitted@example.com",
+        )
+        .await;
+        let catalog = state.catalog().clone();
+        let app = create_router(state);
+
+        let response = login_with_userinfo(
+            &app,
+            &server,
+            "idp-subject-omitted",
+            Some("omitted@example.com"),
+            Some(true),
+            ResponseTemplate::new(200).set_body_json(json!({ "sub": "idp-subject-omitted" })),
+            1,
+        )
+        .await;
+        assert_session_issued(&response);
+        assert_mapped_and_local_membership_kept(&catalog, &user_id).await;
+    }
+
+    #[tokio::test]
+    async fn callback_keeps_mapped_memberships_when_group_claim_is_malformed() {
+        let server = MockServer::start().await;
+        mount_discovery(&server, vec![jwk_json(KEY_1_PEM, "kid1")], false).await;
+        let (state, user_id) = state_with_mapped_and_local_membership(
+            &server,
+            "idp-subject-malformed",
+            "malformed@example.com",
+        )
+        .await;
+        let catalog = state.catalog().clone();
+        let app = create_router(state);
+
+        let login = drive_start(&app, None).await;
+        let id_token = sign_id_token_with_group_claim(
+            KEY_1_PEM,
+            "kid1",
+            &server.uri(),
+            "test-client",
+            "idp-subject-malformed",
+            &login.nonce,
+            "malformed@example.com",
+            "groups",
+            json!({ "observability-admins": true }),
+        );
+        mount_token_response(&server, &id_token).await;
+        let response = drive_callback(
+            &app,
+            Some("code"),
+            Some(&login.state),
+            Some(&login.pending_cookie),
+        )
+        .await;
+        assert_session_issued(&response);
+        assert_mapped_and_local_membership_kept(&catalog, &user_id).await;
     }
 
     #[tokio::test]
