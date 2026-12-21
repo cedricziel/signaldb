@@ -27,18 +27,18 @@ use openidconnect::core::{
     CoreRevocableToken, CoreRevocationErrorResponse, CoreTokenIntrospectionResponse, CoreTokenType,
 };
 use openidconnect::{
-    AdditionalClaims, AsyncHttpClient, AuthorizationCode, ClaimsVerificationError, Client,
-    ClientId, ClientSecret, CsrfToken, EmptyExtraTokenFields, EndpointMaybeSet, EndpointNotSet,
-    EndpointSet, HttpRequest, HttpResponse, IdToken, IdTokenClaims, IdTokenFields, IdTokenVerifier,
-    IssuerUrl, JsonWebKeySet, JsonWebKeySetUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier,
-    RedirectUrl, Scope, SignatureVerificationError, StandardErrorResponse, StandardTokenResponse,
-    TokenResponse,
+    AdditionalClaims, AsyncHttpClient, AuthenticationContextClass, AuthorizationCode,
+    ClaimsVerificationError, Client, ClientId, ClientSecret, CsrfToken, EmptyExtraTokenFields,
+    EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpRequest, HttpResponse, IdToken,
+    IdTokenClaims, IdTokenFields, IdTokenVerifier, IssuerUrl, JsonWebKeySet, JsonWebKeySetUrl,
+    Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, SignatureVerificationError,
+    StandardErrorResponse, StandardTokenResponse, TokenResponse,
 };
 use sha2::Sha256;
 use tokio::sync::RwLock;
 use tracing::Instrument;
 
-use common::config::OidcConfig;
+use common::config::{OidcConfig, OidcPrompt};
 use common::self_monitoring::spans::{
     http_client_span, record_http_client_result, record_span_error,
 };
@@ -132,7 +132,8 @@ pub const PENDING_COOKIE_TTL_SECS: i64 = 300;
 /// Bounded allowance for a negative cookie age: replicas' clocks can skew
 /// slightly, so a cookie verified on a different router instance than the
 /// one that issued it may appear to have been issued a few seconds in the
-/// future.
+/// future. Also the slack granted on top of `max_age` when checking an ID
+/// token's `auth_time` against the IdP's clock.
 const CLOCK_SKEW_LEEWAY_SECS: i64 = 30;
 
 /// Domain-separation label for deriving the pending-cookie HMAC key from the
@@ -374,6 +375,9 @@ pub struct DiscoveredProvider {
     client_secret: ClientSecret,
     jwks_uri: JsonWebKeySetUrl,
     jwks: RwLock<CoreJsonWebKeySet>,
+    prompt: Vec<CoreAuthPrompt>,
+    max_age_secs: Option<u64>,
+    acr_values: Vec<String>,
 }
 
 /// The verified identity a callback resolves to, extracted from the ID
@@ -442,6 +446,17 @@ impl DiscoveredProvider {
             client_secret,
             jwks_uri,
             jwks: RwLock::new(jwks),
+            prompt: config
+                .prompt
+                .iter()
+                .map(|prompt| match prompt {
+                    OidcPrompt::Login => CoreAuthPrompt::Login,
+                    OidcPrompt::Consent => CoreAuthPrompt::Consent,
+                    OidcPrompt::SelectAccount => CoreAuthPrompt::SelectAccount,
+                })
+                .collect(),
+            max_age_secs: config.max_age_secs,
+            acr_values: config.acr_values.clone(),
         })
     }
 
@@ -454,10 +469,8 @@ impl DiscoveredProvider {
         let redirect_url = RedirectUrl::new(redirect_uri.to_string())
             .map_err(|e| anyhow::anyhow!("invalid redirect_uri: {e}"))?;
         let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
-        let (authorization_url, state, nonce) = self
-            .client
-            .clone()
-            .set_redirect_uri(redirect_url)
+        let client = self.client.clone().set_redirect_uri(redirect_url);
+        let mut request = client
             .authorize_url(
                 CoreAuthenticationFlow::AuthorizationCode,
                 CsrfToken::new_random,
@@ -465,8 +478,17 @@ impl DiscoveredProvider {
             )
             .add_scope(Scope::new("email".to_string()))
             .add_scope(Scope::new("profile".to_string()))
-            .set_pkce_challenge(pkce_challenge)
-            .url();
+            .set_pkce_challenge(pkce_challenge);
+        for prompt in &self.prompt {
+            request = request.add_prompt(prompt.clone());
+        }
+        if let Some(max_age_secs) = self.max_age_secs {
+            request = request.set_max_age(Duration::from_secs(max_age_secs));
+        }
+        for acr in &self.acr_values {
+            request = request.add_auth_context_value(AuthenticationContextClass::new(acr.clone()));
+        }
+        let (authorization_url, state, nonce) = request.url();
         Ok(AuthorizationStart {
             authorization_url,
             state,
@@ -536,14 +558,39 @@ impl DiscoveredProvider {
             .map_err(|e| ExchangeError::Claims(e.to_string()))
     }
 
+    /// The verifier also enforces `max_age` and `acr_values` when configured:
+    /// both request parameters are only hints the provider may ignore.
     async fn build_verifier(&self) -> CoreIdTokenVerifier<'static> {
         let jwks = self.jwks.read().await.clone();
-        IdTokenVerifier::new_confidential_client(
+        let mut verifier = IdTokenVerifier::new_confidential_client(
             self.client_id.clone(),
             self.client_secret.clone(),
             self.issuer.clone(),
             jwks,
-        )
+        );
+        if let Some(max_age_secs) = self.max_age_secs {
+            let max_age_with_leeway = i64::try_from(max_age_secs)
+                .unwrap_or(i64::MAX)
+                .saturating_add(CLOCK_SKEW_LEEWAY_SECS);
+            verifier = verifier.set_auth_time_verifier_fn(move |auth_time| match auth_time {
+                Some(auth_time)
+                    if (chrono::Utc::now() - auth_time).num_seconds() <= max_age_with_leeway =>
+                {
+                    Ok(())
+                }
+                Some(auth_time) => Err(format!("auth_time {auth_time} is older than max_age")),
+                None => Err("auth_time missing although max_age was requested".to_string()),
+            });
+        }
+        if !self.acr_values.is_empty() {
+            let acr_values = self.acr_values.clone();
+            verifier = verifier.set_auth_context_verifier_fn(move |acr| match acr {
+                Some(acr) if acr_values.iter().any(|v| v == acr.as_str()) => Ok(()),
+                Some(acr) => Err(format!("acr {} is not one of acr_values", acr.as_str())),
+                None => Err("acr missing although acr_values was requested".to_string()),
+            });
+        }
+        verifier
     }
 }
 

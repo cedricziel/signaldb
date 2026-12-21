@@ -1281,6 +1281,17 @@ pub struct GroupMapping {
     pub role: crate::catalog::MembershipRole,
 }
 
+/// An OIDC `prompt` value (OpenID Connect Core 1.0, section 3.1.2.1) for
+/// `[auth.oidc].prompt`. `none` is deliberately absent: the SSO button always
+/// starts an interactive login, so it fails to parse like any unknown value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OidcPrompt {
+    Login,
+    Consent,
+    SelectAccount,
+}
+
 /// Single-provider OIDC relying-party configuration, parsed from
 /// `[auth.oidc]` (change: oidc-login).
 ///
@@ -1325,6 +1336,15 @@ pub struct OidcConfig {
     /// 7) — see [`OidcConfig::validate`].
     #[serde(default)]
     pub disable_password_login: bool,
+    /// `prompt` values sent on every authorization request, e.g. `["login"]`
+    /// to force re-authentication. Empty sends no `prompt`.
+    pub prompt: Vec<OidcPrompt>,
+    /// Sent as `max_age`. When set, the ID token must carry an `auth_time`
+    /// no older than this (plus clock-skew leeway) or the login is refused.
+    pub max_age_secs: Option<u64>,
+    /// Sent as `acr_values`. When non-empty, the ID token's `acr` must be one
+    /// of these or the login is refused: the request is only a hint.
+    pub acr_values: Vec<String>,
 }
 
 /// Manual `Debug`: redacts `client_secret` so it can never leak via `{:?}`
@@ -1342,6 +1362,9 @@ impl std::fmt::Debug for OidcConfig {
             .field("group_claim", &self.group_claim)
             .field("group_mappings", &self.group_mappings)
             .field("disable_password_login", &self.disable_password_login)
+            .field("prompt", &self.prompt)
+            .field("max_age_secs", &self.max_age_secs)
+            .field("acr_values", &self.acr_values)
             .finish()
     }
 }
@@ -1382,6 +1405,9 @@ impl OidcConfig {
                  requires group_claim to name the ID-token/userinfo claim carrying groups"
                     .to_string(),
             );
+        }
+        if self.acr_values.iter().any(|v| v.trim().is_empty()) {
+            return Err("[auth.oidc].acr_values must not contain an empty value".to_string());
         }
         Ok(())
     }
@@ -4966,6 +4992,100 @@ mod tests {
 
             Ok(())
         });
+    }
+
+    #[test]
+    fn oidc_auth_request_settings_parse_from_toml() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "signaldb.toml",
+                r#"
+                [auth.oidc]
+                issuer_url = "https://idp.example.com"
+                client_id = "signaldb"
+                client_secret = "s3cret"
+                prompt = ["login", "select_account"]
+                max_age_secs = 600
+                acr_values = ["mfa", "phr"]
+                "#,
+            )?;
+            let config: Configuration = Figment::new()
+                .merge(Serialized::defaults(Configuration::default()))
+                .merge(figment::providers::Toml::file("signaldb.toml"))
+                .extract()?;
+            let oidc = config.auth.oidc.expect("[auth.oidc] parsed");
+            assert_eq!(
+                oidc.prompt,
+                vec![OidcPrompt::Login, OidcPrompt::SelectAccount]
+            );
+            assert_eq!(oidc.max_age_secs, Some(600));
+            assert_eq!(oidc.acr_values, vec!["mfa", "phr"]);
+            assert!(oidc.validate().is_ok());
+
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn oidc_auth_request_settings_env_var_overrides() {
+        Jail::expect_with(|jail| {
+            jail.set_env(
+                "SIGNALDB__AUTH__OIDC__ISSUER_URL",
+                "https://idp.example.com",
+            );
+            jail.set_env("SIGNALDB__AUTH__OIDC__CLIENT_ID", "signaldb");
+            jail.set_env("SIGNALDB__AUTH__OIDC__CLIENT_SECRET", "s3cret");
+            jail.set_env("SIGNALDB__AUTH__OIDC__PROMPT", "[login, consent]");
+            jail.set_env("SIGNALDB__AUTH__OIDC__MAX_AGE_SECS", "300");
+            jail.set_env("SIGNALDB__AUTH__OIDC__ACR_VALUES", "[mfa]");
+
+            let config = Figment::from(Serialized::defaults(Configuration::default()))
+                .merge(Env::prefixed("SIGNALDB__").split("__"))
+                .extract::<Configuration>()?;
+            let oidc = config.auth.oidc.expect("[auth.oidc] set via env vars");
+            assert_eq!(oidc.prompt, vec![OidcPrompt::Login, OidcPrompt::Consent]);
+            assert_eq!(oidc.max_age_secs, Some(300));
+            assert_eq!(oidc.acr_values, vec!["mfa"]);
+
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn oidc_unknown_prompt_value_fails_to_load_naming_the_setting() {
+        for value in ["none", "sometimes"] {
+            Jail::expect_with(|jail| {
+                jail.create_file(
+                    "signaldb.toml",
+                    &format!(
+                        r#"
+                        [auth.oidc]
+                        issuer_url = "https://idp.example.com"
+                        client_id = "signaldb"
+                        client_secret = "s3cret"
+                        prompt = ["{value}"]
+                        "#
+                    ),
+                )?;
+                let err = Configuration::load_from_path(std::path::Path::new("signaldb.toml"))
+                    .expect_err("an unsupported prompt value must fail startup");
+                assert!(err.to_string().contains("auth.oidc.prompt"), "{err}");
+
+                Ok(())
+            });
+        }
+    }
+
+    #[test]
+    fn oidc_blank_acr_value_is_a_config_error() {
+        let config = OidcConfig {
+            issuer_url: "https://idp.example.com".to_string(),
+            client_id: "signaldb".to_string(),
+            client_secret: "s3cret".to_string(),
+            acr_values: vec![" ".to_string()],
+            ..OidcConfig::default()
+        };
+        assert!(config.validate().unwrap_err().contains("acr_values"));
     }
 
     #[test]
