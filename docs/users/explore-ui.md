@@ -840,8 +840,10 @@ replaced `/api/search/tags`
 Both the facet sidebar and the traces' span-detail panel are resizable: drag
 the handle on the sidebar's trailing edge with a mouse, finger or pen, or
 focus it and press the left and right arrow keys (Shift for larger steps).
-The facet/field sidebar's width is
-shared between the logs and traces tabs and persists across sessions.
+Logs and Traces share the same saved facet and field sidebar width across
+sessions. When space is limited, either pane may appear narrower than its
+saved width. Dragging outward at that limit leaves your preference intact,
+so the pane returns to its saved width when space allows.
 
 Below a 900px-wide viewport the facet/field sidebar (Logs, Traces, and
 Errors alike) is hidden by default rather than shown at a squeezed width; a
