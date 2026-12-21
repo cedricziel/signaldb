@@ -2874,6 +2874,19 @@ impl Configuration {
             github.validate()?;
         }
         self.demo.validate()?;
+        if self.demo.enabled
+            && self
+                .auth
+                .oidc
+                .as_ref()
+                .is_some_and(|oidc| oidc.disable_password_login)
+        {
+            return Err(
+                "[demo].enabled cannot be combined with [auth.oidc].disable_password_login: \
+                 the demo account signs in with a password"
+                    .to_string(),
+            );
+        }
         if self.querier.correlate_max_source_rows == 0 {
             return Err(
                 "[querier].correlate_max_source_rows must be greater than zero".to_string(),
@@ -5304,6 +5317,43 @@ mod tests {
         assert!(config.validate().is_ok());
         assert_eq!(config.demo.username, "demo@example.com");
         assert_eq!(config.demo.password, "demo");
+    }
+
+    fn valid_oidc(disable_password_login: bool) -> OidcConfig {
+        OidcConfig {
+            issuer_url: "https://idp.example.com".to_string(),
+            client_id: "signaldb".to_string(),
+            client_secret: "s3cret".to_string(),
+            disable_password_login,
+            ..OidcConfig::default()
+        }
+    }
+
+    fn demo_with_oidc(disable_password_login: bool) -> Configuration {
+        let mut config = Configuration::default();
+        config.demo.enabled = true;
+        config.demo.tenant_id = "demo".to_string();
+        config.auth.oidc = Some(valid_oidc(disable_password_login));
+        config
+    }
+
+    #[test]
+    fn demo_with_password_login_disabled_fails_validation() {
+        let err = demo_with_oidc(true).validate().unwrap_err();
+        assert!(err.contains("[demo].enabled"), "{err}");
+        assert!(err.contains("[auth.oidc].disable_password_login"), "{err}");
+    }
+
+    #[test]
+    fn demo_with_password_login_enabled_validates() {
+        assert!(demo_with_oidc(false).validate().is_ok());
+    }
+
+    #[test]
+    fn password_login_disabled_without_demo_validates() {
+        let mut config = Configuration::default();
+        config.auth.oidc = Some(valid_oidc(true));
+        assert!(config.validate().is_ok());
     }
 
     #[test]
