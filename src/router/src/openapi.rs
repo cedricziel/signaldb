@@ -136,6 +136,8 @@ impl Modify for ClosedIrVariants {
         crate::endpoints::session::whoami,
         crate::endpoints::oidc::start,
         crate::endpoints::oidc::callback,
+        crate::endpoints::oidc::provider_start,
+        crate::endpoints::oidc::provider_callback,
         crate::endpoints::session::connection_info,
         crate::endpoints::session::login_config,
         crate::endpoints::session::create_session,

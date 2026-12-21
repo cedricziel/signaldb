@@ -272,7 +272,10 @@ async fn router_state_with_oidc(issuer_url: String) -> RouterAppState {
 /// Polls the OIDC runtime's discovery status until the real Keycloak
 /// container answers, or panics after a generous timeout.
 async fn wait_for_oidc_ready(state: &RouterAppState) {
-    let runtime = state.oidc().expect("oidc is configured for this test");
+    let runtime = state
+        .oidc()
+        .and_then(|registry| registry.get("default"))
+        .expect("oidc is configured for this test");
     for _ in 0..600 {
         if runtime.provider().await.is_some() {
             return;

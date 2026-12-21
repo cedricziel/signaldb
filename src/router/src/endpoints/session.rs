@@ -29,6 +29,7 @@ use common::auth::{
     validate_tenant_id, verify_password,
 };
 use common::catalog::{MembershipRole, SessionAuthMethod, UserRecord, UserSessionRecord};
+use common::config::DEFAULT_OIDC_PROVIDER_ID;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -517,7 +518,10 @@ async fn provider_end_session_url(
     if session.auth_method != Some(SessionAuthMethod::Oidc) {
         return None;
     }
-    let runtime = state.oidc()?;
+    let registry = state.oidc()?;
+    let runtime = registry
+        .get(DEFAULT_OIDC_PROVIDER_ID)
+        .or_else(|| registry.iter().next())?;
     if !runtime.config.logout_at_provider {
         return None;
     }
@@ -583,12 +587,19 @@ pub struct LoginConfigResponse {
     )
 )]
 pub async fn login_config(State(state): State<RouterAppState>) -> Response {
-    let oidc = match state.oidc() {
-        Some(runtime) if runtime.provider().await.is_some() => Some(OidcLoginConfig {
-            name: runtime.display_name.clone(),
-        }),
-        _ => None,
-    };
+    let mut oidc = None;
+    for runtime in state
+        .oidc()
+        .into_iter()
+        .flat_map(|registry| registry.iter())
+    {
+        if runtime.provider().await.is_some() {
+            oidc = Some(OidcLoginConfig {
+                name: runtime.display_name.clone(),
+            });
+            break;
+        }
+    }
     let password_enabled = !state
         .config()
         .auth

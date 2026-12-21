@@ -68,7 +68,7 @@ pub struct RouterAppState {
     authenticator: Arc<Authenticator>,
     schema_resolver: SchemaResolver,
     processor_registry: Arc<common::processors::ProcessorRegistry>,
-    oidc: Option<Arc<oidc::OidcRuntime>>,
+    oidc: Option<Arc<oidc::OidcRegistry>>,
     github: Option<Arc<github::GitHubApp>>,
     source_context: Option<Arc<source_context::SourceContextService>>,
     catalog_manager: Arc<SharedCatalogManager>,
@@ -99,7 +99,7 @@ impl RouterAppState {
             Authenticator::new(config.auth.clone(), Arc::new(catalog.clone()))
                 .with_mcp_resource(config.mcp.oauth.resource_url.clone()),
         );
-        let oidc = spawn_oidc_runtime(&config);
+        let oidc = spawn_oidc_registry(&config);
         let (github, source_context) = build_github(&config);
 
         Self {
@@ -134,7 +134,7 @@ impl RouterAppState {
             Authenticator::new(config.auth.clone(), Arc::new(catalog.clone()))
                 .with_mcp_resource(config.mcp.oauth.resource_url.clone()),
         );
-        let oidc = spawn_oidc_runtime(&config);
+        let oidc = spawn_oidc_registry(&config);
         let (github, source_context) = build_github(&config);
 
         Self {
@@ -156,19 +156,14 @@ impl RouterAppState {
     }
 }
 
-/// Spawn the OIDC runtime for a configured `[auth.oidc]` section (change:
-/// oidc-login). Discovery runs entirely in the background (design decision
-/// 10), so this never blocks or fails construction — an unreachable issuer
-/// leaves the runtime in its `unavailable` state until a retry succeeds.
-fn spawn_oidc_runtime(config: &Configuration) -> Option<Arc<oidc::OidcRuntime>> {
-    let first = config
-        .auth
-        .oidc
-        .as_ref()?
-        .resolved_providers()
-        .into_iter()
-        .next()?;
-    Some(oidc::OidcRuntime::spawn(first.config))
+/// Spawn one OIDC runtime per provider of a configured `[auth.oidc]` section
+/// (change: oidc-login, oidc-multiple-providers). Discovery runs entirely in
+/// the background (design decision 10), so this never blocks or fails
+/// construction — an unreachable issuer leaves its runtime in the
+/// `unavailable` state until a retry succeeds.
+fn spawn_oidc_registry(config: &Configuration) -> Option<Arc<oidc::OidcRegistry>> {
+    let oidc = config.auth.oidc.as_ref()?;
+    Some(oidc::OidcRegistry::spawn(oidc.resolved_providers()))
 }
 
 /// Build the GitHub App client, and the source-context service wrapping it,
@@ -237,7 +232,7 @@ impl RouterAppState {
         self
     }
 
-    pub fn oidc(&self) -> Option<&Arc<oidc::OidcRuntime>> {
+    pub fn oidc(&self) -> Option<&Arc<oidc::OidcRegistry>> {
         self.oidc.as_ref()
     }
 

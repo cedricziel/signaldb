@@ -1,9 +1,12 @@
 //! # OIDC SSO login endpoints (change: oidc-login)
 //!
-//! `GET /ui/session/oidc/start` and `GET /ui/session/oidc/callback` — the
-//! two-endpoint authorization-code + PKCE flow beside the password session
-//! endpoints (design decision 2). Both are unauthenticated and 404 when
-//! `[auth.oidc]` is absent.
+//! `GET /ui/session/oidc/{provider}/start` and
+//! `GET /ui/session/oidc/{provider}/callback` — the two-endpoint
+//! authorization-code + PKCE flow beside the password session endpoints
+//! (design decision 2), one pair per configured provider. The unprefixed
+//! `/ui/session/oidc/start|callback` paths are aliases of the provider whose
+//! id is `default`. All are unauthenticated and 404 when `[auth.oidc]` is
+//! absent.
 //!
 //! The callback reuses the exact session-issuance path
 //! `POST /ui/session` uses (`common::auth::{generate_session_token,
@@ -20,7 +23,7 @@
 use axum::{
     Router,
     body::Body,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -30,13 +33,15 @@ use common::auth::{
     SESSION_TTL, generate_session_token, hash_session_token, session_cookie_header,
 };
 use common::catalog::{MembershipRole, SessionAuthMethod, UserRecord};
-use common::config::{OidcProviderConfig, PublicEndpointsConfig};
+use common::config::{DEFAULT_OIDC_PROVIDER_ID, OidcProviderConfig, PublicEndpointsConfig};
 use serde::Deserialize;
 use serde_json::json;
+use std::sync::Arc;
 
 use crate::RouterAppState;
 use crate::oidc::{
-    self, PENDING_COOKIE_NAME, PENDING_COOKIE_PATH, PENDING_COOKIE_TTL_SECS, VerifiedIdentity,
+    self, OidcRuntime, PENDING_COOKIE_NAME, PENDING_COOKIE_PATH, PENDING_COOKIE_TTL_SECS,
+    VerifiedIdentity,
 };
 
 /// `?error=` code for every generic callback failure — a bad/missing pending
@@ -55,6 +60,27 @@ pub fn router() -> Router<RouterAppState> {
     Router::new()
         .route("/ui/session/oidc/start", get(start))
         .route("/ui/session/oidc/callback", get(callback))
+        .route("/ui/session/oidc/{provider}/start", get(provider_start))
+        .route(
+            "/ui/session/oidc/{provider}/callback",
+            get(provider_callback),
+        )
+}
+
+/// Resolve the runtime a request addresses, or the 404 to answer with: OIDC
+/// absent altogether, or no provider with that id. The unknown-id message
+/// names no configuration.
+fn resolve_runtime(
+    state: &RouterAppState,
+    provider_id: &str,
+) -> Result<Arc<OidcRuntime>, Response> {
+    let registry = state
+        .oidc()
+        .ok_or_else(|| error_response(StatusCode::NOT_FOUND, "OIDC is not configured"))?;
+    registry
+        .get(provider_id)
+        .cloned()
+        .ok_or_else(|| error_response(StatusCode::NOT_FOUND, "Unknown OIDC provider"))
 }
 
 /// Query parameters `GET /ui/session/oidc/start` accepts.
@@ -95,9 +121,43 @@ pub async fn start(
     State(state): State<RouterAppState>,
     Query(params): Query<StartParams>,
 ) -> Response {
-    let Some(runtime) = state.oidc() else {
-        return error_response(StatusCode::NOT_FOUND, "OIDC is not configured");
-    };
+    match resolve_runtime(&state, DEFAULT_OIDC_PROVIDER_ID) {
+        Ok(runtime) => start_for(&state, &runtime, params).await,
+        Err(response) => response,
+    }
+}
+
+/// GET /ui/session/oidc/{provider}/start
+///
+/// [`start`] for the provider with the given id; 404 for an unknown id.
+#[utoipa::path(
+    get,
+    path = "/ui/session/oidc/{provider}/start",
+    operation_id = "session_oidc_provider_start",
+    tag = "tenants",
+    security(()),
+    params(
+        ("provider" = String, Path, description = "Id of the configured OIDC provider"),
+        ("redirect" = Option<String>, Query, description = "Same-origin path to return to after a successful login; anything else (or absent) falls back to `/logs`"),
+    ),
+    responses(
+        (status = 302, description = "Redirect to the IdP's authorization endpoint; sets the signed pending-login cookie"),
+        (status = 404, description = "OIDC is not configured, or no provider has this id"),
+        (status = 503, description = "OIDC provider is currently unavailable"),
+    )
+)]
+pub async fn provider_start(
+    State(state): State<RouterAppState>,
+    Path(provider_id): Path<String>,
+    Query(params): Query<StartParams>,
+) -> Response {
+    match resolve_runtime(&state, &provider_id) {
+        Ok(runtime) => start_for(&state, &runtime, params).await,
+        Err(response) => response,
+    }
+}
+
+async fn start_for(state: &RouterAppState, runtime: &OidcRuntime, params: StartParams) -> Response {
     let redirect_target = oidc::safe_redirect_target(params.redirect.as_deref());
     let Some(provider) = runtime.provider().await else {
         return error_response(
@@ -111,13 +171,14 @@ pub async fn start(
 
     let redirect_uri = match runtime.config.redirect_url.clone() {
         Some(url) => url,
-        None => callback_url_from_public_api_url(&state.config().public),
+        None => callback_url_from_public_api_url(&state.config().public, &runtime.id),
     };
 
     let authorization = match provider.begin_authorization(&redirect_uri) {
         Ok(authorization) => authorization,
         Err(error) => {
             tracing::error!(
+                provider = %runtime.id,
                 issuer = %runtime.issuer_url,
                 error = %error,
                 "Failed to build the OIDC authorization request"
@@ -131,6 +192,7 @@ pub async fn start(
 
     let cookie_value = match oidc::sign_pending_login(
         &runtime.config.client_secret,
+        &runtime.id,
         authorization.state.secret(),
         authorization.nonce.secret(),
         authorization.pkce_verifier.secret(),
@@ -139,7 +201,7 @@ pub async fn start(
     ) {
         Ok(value) => value,
         Err(error) => {
-            tracing::error!(error = %error, "Failed to sign the OIDC pending-login cookie");
+            tracing::error!(provider = %runtime.id, error = %error, "Failed to sign the OIDC pending-login cookie");
             return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Unable to start SSO login",
@@ -159,7 +221,7 @@ pub async fn start(
     {
         Ok(response) => response,
         Err(error) => {
-            tracing::error!(error = %error, "Failed to build the OIDC start response");
+            tracing::error!(provider = %runtime.id, error = %error, "Failed to build the OIDC start response");
             error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Unable to start SSO login",
@@ -215,10 +277,52 @@ pub async fn callback(
     Query(params): Query<CallbackParams>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(runtime) = state.oidc() else {
-        return error_response(StatusCode::NOT_FOUND, "OIDC is not configured");
-    };
+    match resolve_runtime(&state, DEFAULT_OIDC_PROVIDER_ID) {
+        Ok(runtime) => callback_for(&state, &runtime, params, &headers).await,
+        Err(response) => response,
+    }
+}
 
+/// GET /ui/session/oidc/{provider}/callback
+///
+/// [`callback`] for the provider with the given id; 404 for an unknown id.
+/// A pending-login cookie minted for another provider fails the generic
+/// `sso_failed` redirect before any code exchange.
+#[utoipa::path(
+    get,
+    path = "/ui/session/oidc/{provider}/callback",
+    operation_id = "session_oidc_provider_callback",
+    tag = "tenants",
+    security(()),
+    params(
+        ("provider" = String, Path, description = "Id of the configured OIDC provider"),
+        ("code" = Option<String>, Query, description = "Authorization code returned by the IdP"),
+        ("state" = Option<String>, Query, description = "Opaque state value echoed back by the IdP"),
+        ("error" = Option<String>, Query, description = "Present when the IdP failed the request before ever issuing a code"),
+    ),
+    responses(
+        (status = 302, description = "Redirect to the carried `redirect` target on success (session cookie set), `/login?error=sso_failed[&redirect=...]` on a generic validation failure, or `/login?error=no_membership&redirect=...` when the user ends up with no tenant membership"),
+        (status = 404, description = "OIDC is not configured, or no provider has this id"),
+    )
+)]
+pub async fn provider_callback(
+    State(state): State<RouterAppState>,
+    Path(provider_id): Path<String>,
+    Query(params): Query<CallbackParams>,
+    headers: HeaderMap,
+) -> Response {
+    match resolve_runtime(&state, &provider_id) {
+        Ok(runtime) => callback_for(&state, &runtime, params, &headers).await,
+        Err(response) => response,
+    }
+}
+
+async fn callback_for(
+    state: &RouterAppState,
+    runtime: &OidcRuntime,
+    params: CallbackParams,
+    headers: &HeaderMap,
+) -> Response {
     let clear_pending_cookie = format!(
         "{PENDING_COOKIE_NAME}=; HttpOnly; Secure; SameSite=Lax; Path={PENDING_COOKIE_PATH}; \
          Max-Age=0"
@@ -228,35 +332,88 @@ pub async fn callback(
     // trustworthy redirect target to carry — these rejections land on the
     // bare `/login?error=sso_failed`.
     let Some(provider) = runtime.provider().await else {
-        return reject(&clear_pending_cookie, "provider_unavailable", None);
+        return reject(
+            &clear_pending_cookie,
+            &runtime.id,
+            "provider_unavailable",
+            None,
+        );
     };
     let Some(http_client) = runtime.http_client() else {
-        return reject(&clear_pending_cookie, "http_client_unavailable", None);
+        return reject(
+            &clear_pending_cookie,
+            &runtime.id,
+            "http_client_unavailable",
+            None,
+        );
     };
-    let Some(pending_cookie_value) = pending_cookie_from_headers(&headers) else {
-        return reject(&clear_pending_cookie, "missing_pending_cookie", None);
+    let Some(pending_cookie_value) = pending_cookie_from_headers(headers) else {
+        return reject(
+            &clear_pending_cookie,
+            &runtime.id,
+            "missing_pending_cookie",
+            None,
+        );
     };
     let Some(pending) =
         oidc::verify_pending_login(&runtime.config.client_secret, &pending_cookie_value)
     else {
-        return reject(&clear_pending_cookie, "invalid_pending_cookie", None);
+        return reject(
+            &clear_pending_cookie,
+            &runtime.id,
+            "invalid_pending_cookie",
+            None,
+        );
     };
+    if pending.provider != runtime.id {
+        tracing::warn!(
+            provider = %runtime.id,
+            pending_provider = %pending.provider,
+            "OIDC pending-login cookie was minted for another provider"
+        );
+        return reject(
+            &clear_pending_cookie,
+            &runtime.id,
+            "provider_mismatch",
+            Some(pending.redirect_target.as_str()),
+        );
+    }
 
     // From here on, `pending.redirect_target` is a value `safe_redirect_target`
     // already validated at `/start` time, so every later rejection can carry
     // it without re-validating.
     let target = pending.redirect_target.as_str();
     if params.error.is_some() {
-        return reject(&clear_pending_cookie, "provider_denied", Some(target));
+        return reject(
+            &clear_pending_cookie,
+            &runtime.id,
+            "provider_denied",
+            Some(target),
+        );
     }
     let Some(returned_state) = params.state.as_deref() else {
-        return reject(&clear_pending_cookie, "missing_state", Some(target));
+        return reject(
+            &clear_pending_cookie,
+            &runtime.id,
+            "missing_state",
+            Some(target),
+        );
     };
     if returned_state != pending.state {
-        return reject(&clear_pending_cookie, "state_mismatch", Some(target));
+        return reject(
+            &clear_pending_cookie,
+            &runtime.id,
+            "state_mismatch",
+            Some(target),
+        );
     }
     let Some(code) = params.code else {
-        return reject(&clear_pending_cookie, "missing_code", Some(target));
+        return reject(
+            &clear_pending_cookie,
+            &runtime.id,
+            "missing_code",
+            Some(target),
+        );
     };
 
     let identity = match provider
@@ -273,29 +430,48 @@ pub async fn callback(
         Ok(identity) => identity,
         Err(error) => {
             tracing::warn!(
+                provider = %runtime.id,
                 issuer = %runtime.issuer_url,
                 error = %error,
                 "OIDC token exchange or ID-token verification failed"
             );
-            return reject(&clear_pending_cookie, "exchange_failed", Some(target));
+            return reject(
+                &clear_pending_cookie,
+                &runtime.id,
+                "exchange_failed",
+                Some(target),
+            );
         }
     };
 
-    let user = match resolve_identity(&state, &runtime.issuer_url, &identity, &runtime.config).await
+    let user = match resolve_identity(state, &runtime.issuer_url, &identity, &runtime.config).await
     {
         Ok(Some(user)) => user,
-        Ok(None) => return reject(&clear_pending_cookie, "identity_refused", Some(target)),
-        Err(error) => {
-            tracing::error!(error = %error, "OIDC identity resolution failed");
+        Ok(None) => {
             return reject(
                 &clear_pending_cookie,
+                &runtime.id,
+                "identity_refused",
+                Some(target),
+            );
+        }
+        Err(error) => {
+            tracing::error!(provider = %runtime.id, error = %error, "OIDC identity resolution failed");
+            return reject(
+                &clear_pending_cookie,
+                &runtime.id,
                 "identity_resolution_error",
                 Some(target),
             );
         }
     };
     if user.disabled_at.is_some() {
-        return reject(&clear_pending_cookie, "disabled_user", Some(target));
+        return reject(
+            &clear_pending_cookie,
+            &runtime.id,
+            "disabled_user",
+            Some(target),
+        );
     }
 
     // Group-claim -> membership mapping (tasks 3.2/3.3, design decision 6):
@@ -309,6 +485,7 @@ pub async fn callback(
             if identity.groups.is_none() {
                 tracing::warn!(
                     user_id = %user.id,
+                    provider = %runtime.id,
                     issuer = %runtime.issuer_url,
                     group_claim = %claim,
                     "OIDC group claim absent from ID token and userinfo; leaving mapped memberships unchanged"
@@ -344,6 +521,7 @@ pub async fn callback(
                         if !exists {
                             tracing::warn!(
                                 user_id = %user.id,
+                                provider = %runtime.id,
                                 tenant_id = %tenant_id,
                                 "OIDC group mapping names a tenant that does not exist; skipping"
                             );
@@ -352,8 +530,13 @@ pub async fn callback(
                     });
                 }
                 Err(error) => {
-                    tracing::error!(user_id = %user.id, error = %error, "OIDC group-mapping tenant lookup failed");
-                    return reject(&clear_pending_cookie, "membership_sync_error", Some(target));
+                    tracing::error!(user_id = %user.id, provider = %runtime.id, error = %error, "OIDC group-mapping tenant lookup failed");
+                    return reject(
+                        &clear_pending_cookie,
+                        &runtime.id,
+                        "membership_sync_error",
+                        Some(target),
+                    );
                 }
             }
         }
@@ -363,8 +546,13 @@ pub async fn callback(
             .sync_oidc_memberships(&user.id, &desired)
             .await
         {
-            tracing::error!(user_id = %user.id, error = %error, "OIDC group-mapping membership sync failed");
-            return reject(&clear_pending_cookie, "membership_sync_error", Some(target));
+            tracing::error!(user_id = %user.id, provider = %runtime.id, error = %error, "OIDC group-mapping membership sync failed");
+            return reject(
+                &clear_pending_cookie,
+                &runtime.id,
+                "membership_sync_error",
+                Some(target),
+            );
         }
     }
 
@@ -384,14 +572,20 @@ pub async fn callback(
     if !user.is_instance_admin {
         match state.catalog().list_memberships_for_user(&user.id).await {
             Ok(memberships) if memberships.is_empty() => {
-                tracing::warn!(user_id = %user.id, "OIDC callback rejected: user has no tenant membership");
-                return reject_with_code(&clear_pending_cookie, ERROR_NO_MEMBERSHIP, Some(target));
+                tracing::warn!(user_id = %user.id, provider = %runtime.id, "OIDC callback rejected: user has no tenant membership");
+                return reject_with_code(
+                    &clear_pending_cookie,
+                    &runtime.id,
+                    ERROR_NO_MEMBERSHIP,
+                    Some(target),
+                );
             }
             Ok(_) => {}
             Err(error) => {
-                tracing::error!(user_id = %user.id, error = %error, "OIDC no-membership check failed");
+                tracing::error!(user_id = %user.id, provider = %runtime.id, error = %error, "OIDC no-membership check failed");
                 return reject(
                     &clear_pending_cookie,
+                    &runtime.id,
                     "membership_check_error",
                     Some(target),
                 );
@@ -412,15 +606,16 @@ pub async fn callback(
         )
         .await
     {
-        tracing::error!(user_id = %user.id, error = %error, "OIDC session persistence failed");
+        tracing::error!(user_id = %user.id, provider = %runtime.id, error = %error, "OIDC session persistence failed");
         return reject(
             &clear_pending_cookie,
+            &runtime.id,
             "session_persistence_error",
             Some(target),
         );
     }
 
-    tracing::info!(user_id = %user.id, issuer = %runtime.issuer_url, "OIDC SSO login succeeded");
+    tracing::info!(user_id = %user.id, provider = %runtime.id, issuer = %runtime.issuer_url, "OIDC SSO login succeeded");
 
     let session_cookie = session_cookie_header(&token);
     match axum::http::Response::builder()
@@ -432,7 +627,7 @@ pub async fn callback(
     {
         Ok(response) => response,
         Err(error) => {
-            tracing::error!(error = %error, "Failed to build the OIDC callback response");
+            tracing::error!(provider = %runtime.id, error = %error, "Failed to build the OIDC callback response");
             error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Unable to complete SSO login",
@@ -446,16 +641,26 @@ pub async fn callback(
 /// `redirect` target when it's already known (i.e. once the pending cookie
 /// has been read — see [`callback`]). `reason` is logged server-side only,
 /// never sent to the client (spec: "without revealing which check failed").
-fn reject(clear_pending_cookie: &str, reason: &str, target: Option<&str>) -> Response {
-    tracing::warn!(reason, "OIDC callback rejected");
-    reject_with_code(clear_pending_cookie, ERROR_SSO_FAILED, target)
+fn reject(
+    clear_pending_cookie: &str,
+    provider: &str,
+    reason: &str,
+    target: Option<&str>,
+) -> Response {
+    tracing::warn!(provider = %provider, reason, "OIDC callback rejected");
+    reject_with_code(clear_pending_cookie, provider, ERROR_SSO_FAILED, target)
 }
 
 /// Shared by [`reject`] (`sso_failed`) and the no-membership refusal
 /// (`no_membership`): clears the pending cookie and redirects to
 /// `/login?error=<code>[&redirect=<target>]`, without ever setting a
 /// session cookie.
-fn reject_with_code(clear_pending_cookie: &str, code: &str, target: Option<&str>) -> Response {
+fn reject_with_code(
+    clear_pending_cookie: &str,
+    provider: &str,
+    code: &str,
+    target: Option<&str>,
+) -> Response {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.append_pair("error", code);
     if let Some(target) = target {
@@ -470,7 +675,7 @@ fn reject_with_code(clear_pending_cookie: &str, code: &str, target: Option<&str>
     {
         Ok(response) => response,
         Err(error) => {
-            tracing::error!(error = %error, "Failed to build the OIDC rejection response");
+            tracing::error!(provider = %provider, error = %error, "Failed to build the OIDC rejection response");
             error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Unable to complete SSO login",
@@ -558,14 +763,23 @@ fn email_domain_allowed(config: &OidcProviderConfig, email: &str) -> bool {
     })
 }
 
-/// The fallback callback URL used when `[auth.oidc].redirect_url` is unset:
+/// The fallback callback URL used when a provider's `redirect_url` is unset:
 /// `[public].api_url` (already validated, trimmed of a trailing slash, and
-/// defaulted to `http://localhost:3000`) with the callback path appended.
+/// defaulted to `http://localhost:3000`) with the provider's callback path
+/// appended. `default` keeps the unprefixed path so IdP registrations that
+/// predate multiple providers stay valid.
 /// Request headers (`Host`, `X-Forwarded-Host`/`-Proto`) are never trusted
 /// for this — an attacker who controls those headers must not be able to
 /// steer the authorization code to a foreign origin.
-fn callback_url_from_public_api_url(public: &PublicEndpointsConfig) -> String {
-    format!("{}/ui/session/oidc/callback", public.api_url())
+fn callback_url_from_public_api_url(public: &PublicEndpointsConfig, provider_id: &str) -> String {
+    if provider_id == DEFAULT_OIDC_PROVIDER_ID {
+        format!("{}/ui/session/oidc/callback", public.api_url())
+    } else {
+        format!(
+            "{}/ui/session/oidc/{provider_id}/callback",
+            public.api_url()
+        )
+    }
 }
 
 /// Extract the raw (still-signed) pending-login cookie value, mirroring
@@ -603,7 +817,7 @@ mod tests {
     use common::config::{
         ApiKeyConfig, AuthConfig, Configuration, DatasetConfig, OidcPrompt, TenantConfig,
     };
-    use common::config::{OidcConfig, OidcProviderConfig};
+    use common::config::{OidcConfig, OidcProvider, OidcProviderConfig};
     use openidconnect::core::{
         CoreIdToken, CoreIdTokenClaims, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey,
     };
@@ -923,7 +1137,14 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     }
 
     async fn wait_for_ready(state: &RouterAppState) {
-        let runtime = state.oidc().expect("oidc configured for this test");
+        wait_for_provider(state, DEFAULT_OIDC_PROVIDER_ID).await;
+    }
+
+    async fn wait_for_provider(state: &RouterAppState, provider_id: &str) {
+        let runtime = state
+            .oidc()
+            .and_then(|registry| registry.get(provider_id))
+            .expect("provider configured for this test");
         for _ in 0..500 {
             if runtime.provider().await.is_some() {
                 return;
@@ -1184,7 +1405,15 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
     }
 
     async fn drive_start(app: &axum::Router, redirect: Option<&str>) -> StartedLogin {
-        let mut uri = "/ui/session/oidc/start".to_string();
+        drive_start_at(app, "/ui/session/oidc", redirect).await
+    }
+
+    async fn drive_start_at(
+        app: &axum::Router,
+        base: &str,
+        redirect: Option<&str>,
+    ) -> StartedLogin {
+        let mut uri = format!("{base}/start");
         if let Some(redirect) = redirect {
             let mut query = url::form_urlencoded::Serializer::new(String::new());
             query.append_pair("redirect", redirect);
@@ -1221,7 +1450,17 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         state: Option<&str>,
         pending_cookie: Option<&str>,
     ) -> axum::response::Response {
-        let mut uri = "/ui/session/oidc/callback".to_string();
+        drive_callback_at(app, "/ui/session/oidc", code, state, pending_cookie).await
+    }
+
+    async fn drive_callback_at(
+        app: &axum::Router,
+        base: &str,
+        code: Option<&str>,
+        state: Option<&str>,
+        pending_cookie: Option<&str>,
+    ) -> axum::response::Response {
+        let mut uri = format!("{base}/callback");
         let mut params = vec![];
         if let Some(code) = code {
             params.push(format!("code={code}"));
@@ -3565,6 +3804,256 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
         ] {
             let (response, _server) = logout(advertise, flag, None, method).await;
             assert_eq!(response.status(), StatusCode::NO_CONTENT, "{case}");
+        }
+    }
+
+    fn provider(id: &str, issuer_url: String, client_secret: &str) -> OidcProvider {
+        OidcProvider {
+            id: id.to_string(),
+            config: OidcProviderConfig {
+                issuer_url,
+                client_id: format!("{id}-client"),
+                client_secret: client_secret.to_string(),
+                ..OidcProviderConfig::default()
+            },
+        }
+    }
+
+    fn list_config(providers: Vec<OidcProvider>) -> OidcConfig {
+        OidcConfig {
+            providers,
+            ..OidcConfig::default()
+        }
+    }
+
+    async fn two_provider_state(
+        corp: &MockServer,
+        partner: &MockServer,
+        corp_secret: &str,
+        partner_secret: &str,
+        public: PublicEndpointsConfig,
+    ) -> RouterAppState {
+        let state = test_state_with_public(
+            Some(list_config(vec![
+                provider("corp", corp.uri(), corp_secret),
+                provider("partner", partner.uri(), partner_secret),
+            ])),
+            public,
+        )
+        .await;
+        wait_for_provider(&state, "corp").await;
+        wait_for_provider(&state, "partner").await;
+        state
+    }
+
+    fn api_url(url: &str) -> PublicEndpointsConfig {
+        PublicEndpointsConfig {
+            api_url: Some(url.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_start_redirects_to_that_provider_with_its_own_callback_path() {
+        let corp = MockServer::start().await;
+        let partner = MockServer::start().await;
+        mount_discovery_and_jwks(&corp, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        mount_discovery_and_jwks(&partner, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        let state = two_provider_state(
+            &corp,
+            &partner,
+            "corp-secret",
+            "partner-secret",
+            api_url("https://signaldb.example.com"),
+        )
+        .await;
+        let app = create_router(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/ui/session/oidc/partner/start")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(location.starts_with(&format!("{}/authorize", partner.uri())));
+        let url = Url::parse(location).unwrap();
+        assert_eq!(query_param(&url, "client_id"), "partner-client");
+        assert_eq!(
+            query_param(&url, "redirect_uri"),
+            "https://signaldb.example.com/ui/session/oidc/partner/callback"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_callback_logs_in_through_its_own_provider() {
+        let corp = MockServer::start().await;
+        let partner = MockServer::start().await;
+        mount_discovery_and_jwks(&corp, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        mount_discovery_and_jwks(&partner, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        let state = two_provider_state(
+            &corp,
+            &partner,
+            "corp-secret",
+            "partner-secret",
+            PublicEndpointsConfig::default(),
+        )
+        .await;
+        let catalog = state.catalog().clone();
+        let user = catalog
+            .create_user("bob@example.com", Some("Bob"), None, false)
+            .await
+            .unwrap();
+        catalog
+            .upsert_tenant_membership(&user.id, "acme", MembershipRole::Viewer)
+            .await
+            .unwrap();
+        let app = create_router(state);
+
+        let login = drive_start_at(&app, "/ui/session/oidc/partner", None).await;
+        let id_token = sign_id_token(
+            KEY_1_PEM,
+            "kid1",
+            &partner.uri(),
+            "partner-client",
+            "partner-subject",
+            &login.nonce,
+            Some("bob@example.com"),
+            Some(true),
+            Some("Bob"),
+            chrono::Duration::minutes(5),
+        );
+        mount_token_response(&partner, &id_token).await;
+
+        let response = drive_callback_at(
+            &app,
+            "/ui/session/oidc/partner",
+            Some("test-code"),
+            Some(&login.state),
+            Some(&login.pending_cookie),
+        )
+        .await;
+        assert_session_issued(&response);
+        let linked = catalog
+            .find_user_by_oidc_identity(&partner.uri(), "partner-subject")
+            .await
+            .unwrap()
+            .expect("identity linked at the partner issuer");
+        assert_eq!(linked.id, user.id);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_provider_does_not_take_the_others_down() {
+        let corp = MockServer::start().await;
+        let partner = MockServer::start().await;
+        mount_discovery_and_jwks(&corp, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        let state = test_state(Some(list_config(vec![
+            provider("corp", corp.uri(), "corp-secret"),
+            provider("partner", partner.uri(), "partner-secret"),
+        ])))
+        .await;
+        wait_for_provider(&state, "corp").await;
+        let app = create_router(state);
+
+        let reachable = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/ui/session/oidc/corp/start")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reachable.status(), StatusCode::FOUND);
+
+        let unreachable = app
+            .oneshot(
+                Request::builder()
+                    .uri("/ui/session/oidc/partner/start")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unreachable.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(unreachable.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(body["error"].as_str().unwrap().contains(&partner.uri()));
+    }
+
+    #[tokio::test]
+    async fn a_pending_cookie_minted_for_one_provider_is_refused_by_another() {
+        let corp = MockServer::start().await;
+        let partner = MockServer::start().await;
+        mount_discovery_and_jwks(&corp, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        mount_discovery_and_jwks(&partner, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&partner)
+            .await;
+        // Same secret on both, so the cookie's HMAC verifies at either and
+        // only the provider binding can refuse it.
+        let state = two_provider_state(
+            &corp,
+            &partner,
+            "shared-secret",
+            "shared-secret",
+            PublicEndpointsConfig::default(),
+        )
+        .await;
+        let app = create_router(state);
+
+        let login = drive_start_at(&app, "/ui/session/oidc/corp", None).await;
+        let response = drive_callback_at(
+            &app,
+            "/ui/session/oidc/partner",
+            Some("test-code"),
+            Some(&login.state),
+            Some(&login.pending_cookie),
+        )
+        .await;
+        assert_generic_rejection_without_session(&response, Some("/logs"));
+    }
+
+    #[tokio::test]
+    async fn unknown_provider_ids_and_a_missing_default_alias_answer_404() {
+        let corp = MockServer::start().await;
+        mount_discovery_and_jwks(&corp, vec![jwk_json(KEY_1_PEM, "kid1")]).await;
+        let state = test_state(Some(list_config(vec![provider(
+            "corp",
+            corp.uri(),
+            "corp-secret",
+        )])))
+        .await;
+        wait_for_provider(&state, "corp").await;
+        let app = create_router(state);
+
+        for uri in [
+            "/ui/session/oidc/nope/start",
+            "/ui/session/oidc/nope/callback",
+            "/ui/session/oidc/start",
+            "/ui/session/oidc/callback",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
         }
     }
 }

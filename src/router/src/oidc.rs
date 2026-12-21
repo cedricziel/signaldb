@@ -40,7 +40,9 @@ use sha2::Sha256;
 use tokio::sync::RwLock;
 use tracing::Instrument;
 
-use common::config::{OidcPrompt, OidcProviderConfig};
+use common::config::{
+    DEFAULT_OIDC_PROVIDER_ID, OidcPrompt, OidcProvider, OidcProviderConfig, oidc_issuers_match,
+};
 use common::self_monitoring::spans::{
     http_client_span, record_http_client_result, record_span_error,
 };
@@ -158,10 +160,19 @@ fn derive_pending_cookie_key(client_secret: &str) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
+fn default_pending_provider() -> String {
+    DEFAULT_OIDC_PROVIDER_ID.to_string()
+}
+
 /// The pending login's contents, carried signed and base64url-encoded in the
 /// [`PENDING_COOKIE_NAME`] cookie value as `{payload}.{hmac_tag}`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct PendingLoginPayload {
+    /// The provider the flow started at; the callback refuses a cookie
+    /// minted for another one. Cookies minted before multiple providers
+    /// existed carry none and belong to the legacy `default` provider.
+    #[serde(default = "default_pending_provider")]
+    provider: String,
     state: String,
     nonce: String,
     pkce_verifier: String,
@@ -179,6 +190,7 @@ struct PendingLoginPayload {
 /// A pending login recovered from a verified cookie, typed for direct use
 /// against `openidconnect`.
 pub struct PendingLogin {
+    pub provider: String,
     pub state: String,
     pub nonce: Nonce,
     pub pkce_verifier: PkceCodeVerifier,
@@ -276,6 +288,7 @@ pub fn safe_redirect_target(raw: Option<&str>) -> String {
 /// rather than panicking the request.
 pub fn sign_pending_login(
     client_secret: &str,
+    provider: &str,
     state: &str,
     nonce: &str,
     pkce_verifier: &str,
@@ -283,6 +296,7 @@ pub fn sign_pending_login(
     redirect_target: &str,
 ) -> anyhow::Result<String> {
     let payload = PendingLoginPayload {
+        provider: provider.to_string(),
         state: state.to_string(),
         nonce: nonce.to_string(),
         pkce_verifier: pkce_verifier.to_string(),
@@ -320,6 +334,7 @@ pub fn verify_pending_login(client_secret: &str, cookie_value: &str) -> Option<P
         return None;
     }
     Some(PendingLogin {
+        provider: payload.provider,
         state: payload.state,
         nonce: Nonce::new(payload.nonce),
         pkce_verifier: PkceCodeVerifier::new(payload.pkce_verifier),
@@ -835,11 +850,10 @@ enum ProviderStatus {
     Unavailable,
 }
 
-/// Runtime OIDC state attached to the router (change: oidc-login).
-/// `RouterAppState` holds `Option<Arc<OidcRuntime>>`: `None` when
-/// `[auth.oidc]` is absent, so the endpoints 404 and no background task
-/// runs at all.
+/// Runtime state of one configured OIDC provider (change: oidc-login,
+/// oidc-multiple-providers).
 pub struct OidcRuntime {
+    pub id: String,
     pub issuer_url: String,
     pub display_name: String,
     pub config: OidcProviderConfig,
@@ -861,17 +875,18 @@ impl OidcRuntime {
     /// minutes — design decision 10). Discovery itself runs entirely in the
     /// background, so this never blocks startup: the instance is up whether
     /// or not the issuer answers.
-    pub fn spawn(config: OidcProviderConfig) -> Arc<Self> {
-        Self::spawn_with_backoff(config, Duration::from_secs(1), Duration::from_secs(300))
+    pub fn spawn(provider: OidcProvider) -> Arc<Self> {
+        Self::spawn_with_backoff(provider, Duration::from_secs(1), Duration::from_secs(300))
     }
 
     /// Test seam: a short backoff so "discovery recovers without a restart"
     /// tests don't wait minutes.
     pub fn spawn_with_backoff(
-        config: OidcProviderConfig,
+        provider: OidcProvider,
         initial_delay: Duration,
         max_delay: Duration,
     ) -> Arc<Self> {
+        let OidcProvider { id, config } = provider;
         let issuer_url = config.issuer_url.clone();
         let display_name = config
             .display_name
@@ -883,6 +898,7 @@ impl OidcRuntime {
             Ok(client) => Some(Arc::new(client)),
             Err(error) => {
                 tracing::error!(
+                    provider = %id,
                     issuer = %issuer_url,
                     error = %error,
                     "OIDC HTTP client construction failed; SSO stays unavailable"
@@ -891,7 +907,9 @@ impl OidcRuntime {
             }
         };
 
+        let task_id = id.clone();
         let runtime = Arc::new(Self {
+            id,
             issuer_url: issuer_url.clone(),
             display_name,
             config: config.clone(),
@@ -905,12 +923,13 @@ impl OidcRuntime {
                 loop {
                     match DiscoveredProvider::discover(&config, &http_client).await {
                         Ok(provider) => {
-                            tracing::info!(issuer = %issuer_url, "OIDC discovery succeeded; SSO is available");
+                            tracing::info!(provider = %task_id, issuer = %issuer_url, "OIDC discovery succeeded; SSO is available");
                             *status.write().await = ProviderStatus::Available(Arc::new(provider));
                             return;
                         }
                         Err(error) => {
                             tracing::error!(
+                                provider = %task_id,
                                 issuer = %issuer_url,
                                 error = %error,
                                 "OIDC discovery failed; instance continues without SSO, retrying in background"
@@ -940,18 +959,57 @@ impl OidcRuntime {
     }
 }
 
+/// One [`OidcRuntime`] per configured provider, in configuration order.
+/// `RouterAppState` holds `Option<Arc<OidcRegistry>>`: `None` when
+/// `[auth.oidc]` is absent, so the endpoints 404 and no background task
+/// runs at all.
+pub struct OidcRegistry {
+    runtimes: Vec<Arc<OidcRuntime>>,
+}
+
+impl OidcRegistry {
+    pub fn spawn(providers: Vec<OidcProvider>) -> Arc<Self> {
+        Arc::new(Self {
+            runtimes: providers.into_iter().map(OidcRuntime::spawn).collect(),
+        })
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Arc<OidcRuntime>> {
+        self.runtimes.iter().find(|runtime| runtime.id == id)
+    }
+
+    /// Issuers compare ignoring one trailing `/`, the way configuration
+    /// validation treats them as the same issuer.
+    pub fn by_issuer(&self, issuer: &str) -> Option<&Arc<OidcRuntime>> {
+        self.runtimes
+            .iter()
+            .find(|runtime| oidc_issuers_match(&runtime.issuer_url, issuer))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<OidcRuntime>> {
+        self.runtimes.iter()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn test_config(issuer_url: String) -> OidcProviderConfig {
-        OidcProviderConfig {
-            issuer_url,
-            client_id: "test-client".to_string(),
-            client_secret: "test-secret".to_string(),
-            ..OidcProviderConfig::default()
+    fn test_config(issuer_url: String) -> OidcProvider {
+        test_provider("default", issuer_url)
+    }
+
+    fn test_provider(id: &str, issuer_url: String) -> OidcProvider {
+        OidcProvider {
+            id: id.to_string(),
+            config: OidcProviderConfig {
+                issuer_url,
+                client_id: "test-client".to_string(),
+                client_secret: "test-secret".to_string(),
+                ..OidcProviderConfig::default()
+            },
         }
     }
 
@@ -1002,7 +1060,7 @@ DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
             "kid": EC_KID, "x": EC_KEY_X, "y": EC_KEY_Y,
         });
         mount_discovery(server, algs, serde_json::json!([ec_jwk])).await;
-        DiscoveredProvider::discover(&test_config(server.uri()), &http_client())
+        DiscoveredProvider::discover(&test_config(server.uri()).config, &http_client())
             .await
             .expect("discovery succeeds")
     }
@@ -1195,6 +1253,7 @@ DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
     fn pending_login_round_trips_through_sign_and_verify() {
         let cookie = sign_pending_login(
             "s3cret",
+            "corp",
             "state-1",
             "nonce-1",
             "verifier-1",
@@ -1203,6 +1262,7 @@ DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
         )
         .unwrap();
         let pending = verify_pending_login("s3cret", &cookie).expect("valid cookie verifies");
+        assert_eq!(pending.provider, "corp");
         assert_eq!(pending.state, "state-1");
         assert_eq!(pending.nonce.secret(), "nonce-1");
         assert_eq!(pending.pkce_verifier.secret(), "verifier-1");
@@ -1215,15 +1275,31 @@ DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
 
     #[test]
     fn pending_login_rejects_wrong_key() {
-        let cookie =
-            sign_pending_login("s3cret", "s", "n", "v", "https://example.com/cb", "/logs").unwrap();
+        let cookie = sign_pending_login(
+            "s3cret",
+            "default",
+            "s",
+            "n",
+            "v",
+            "https://example.com/cb",
+            "/logs",
+        )
+        .unwrap();
         assert!(verify_pending_login("different-secret", &cookie).is_none());
     }
 
     #[test]
     fn pending_login_rejects_tampered_payload() {
-        let cookie =
-            sign_pending_login("s3cret", "s", "n", "v", "https://example.com/cb", "/logs").unwrap();
+        let cookie = sign_pending_login(
+            "s3cret",
+            "default",
+            "s",
+            "n",
+            "v",
+            "https://example.com/cb",
+            "/logs",
+        )
+        .unwrap();
         let (payload, tag) = cookie.split_once('.').unwrap();
         let mut bytes = URL_SAFE_NO_PAD.decode(payload).unwrap();
         // Flip a byte in the encoded JSON payload without recomputing the tag.
@@ -1243,6 +1319,7 @@ DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
     /// specific ages (expired, skewed, or in the future).
     fn cookie_issued_at(client_secret: &str, issued_at: i64) -> String {
         let payload = PendingLoginPayload {
+            provider: "default".to_string(),
             state: "s".to_string(),
             nonce: "n".to_string(),
             pkce_verifier: "v".to_string(),
@@ -1257,6 +1334,27 @@ DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
         mac.update(encoded_payload.as_bytes());
         let tag = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
         format!("{encoded_payload}.{tag}")
+    }
+
+    #[test]
+    fn pending_login_without_provider_field_resolves_to_the_default_provider() {
+        let json = serde_json::json!({
+            "state": "s",
+            "nonce": "n",
+            "pkce_verifier": "v",
+            "redirect_uri": "https://example.com/cb",
+            "redirect_target": "/logs",
+            "issued_at": chrono::Utc::now().timestamp(),
+        });
+        let encoded_payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json).unwrap());
+        let key = derive_pending_cookie_key("s3cret");
+        let mut mac = HmacSha256::new_from_slice(&key).unwrap();
+        mac.update(encoded_payload.as_bytes());
+        let tag = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+
+        let pending = verify_pending_login("s3cret", &format!("{encoded_payload}.{tag}"))
+            .expect("a cookie minted before the provider field existed still verifies");
+        assert_eq!(pending.provider, DEFAULT_OIDC_PROVIDER_ID);
     }
 
     #[test]
@@ -1474,5 +1572,31 @@ DyvsalKXccKc9XbqL0GdKSpg53TsWCR+A7mo6sMZhabnDwwgckEf8E8L\n\
                 "protocol-relative target {target:?} leaked from {raw:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn registry_looks_providers_up_by_id_and_by_issuer_in_config_order() {
+        let registry = OidcRegistry::spawn(vec![
+            test_provider("corp", "https://idp.corp.example".to_string()),
+            test_provider("partner", "https://idp.partner.example/".to_string()),
+        ]);
+
+        let ids: Vec<&str> = registry.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["corp", "partner"]);
+        assert_eq!(registry.get("partner").unwrap().id, "partner");
+        assert!(registry.get("nope").is_none());
+
+        assert_eq!(
+            registry.by_issuer("https://idp.corp.example/").unwrap().id,
+            "corp"
+        );
+        assert_eq!(
+            registry
+                .by_issuer("https://idp.partner.example")
+                .unwrap()
+                .id,
+            "partner"
+        );
+        assert!(registry.by_issuer("https://idp.other.example").is_none());
     }
 }

@@ -52,6 +52,14 @@ const EXCLUDED: &[(&str, &str)] = &[
         "browser OIDC SSO redirect flow (change: oidc-login) — UI/HTTP-only, no CLI command or MCP tool makes sense",
     ),
     (
+        "session_oidc_provider_start",
+        "browser OIDC SSO redirect flow for one of several providers (change: oidc-multiple-providers) — UI/HTTP-only, no CLI command or MCP tool makes sense",
+    ),
+    (
+        "session_oidc_provider_callback",
+        "browser OIDC SSO redirect flow for one of several providers (change: oidc-multiple-providers) — UI/HTTP-only, no CLI command or MCP tool makes sense",
+    ),
+    (
         "github_callback",
         "browser redirect completing the GitHub App install flow, bound to the admin's session cookie (change: github-app-source-context) — no CLI command or MCP tool makes sense",
     ),
