@@ -13824,7 +13824,7 @@
     },
     {
       "name": "schema",
-      "description": "Read-only logical and physical schema introspection"
+      "description": "Logical and physical schema introspection, semantic-convention registries, and attribute, entity and metric resolution"
     },
     {
       "name": "traces",
@@ -13857,10 +13857,6 @@
     {
       "name": "session",
       "description": "Browser session login for the embedded UI"
-    },
-    {
-      "name": "schema",
-      "description": "Schema registry: semantic-convention registries, attribute/entity/metric resolution"
     },
     {
       "name": "github",
