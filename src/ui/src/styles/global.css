@@ -973,6 +973,12 @@ th[aria-sort="descending"] .th-sort::after {
   white-space: nowrap;
 }
 
+.chip-suggest-discovery {
+  font-size: 11px;
+  color: var(--dim);
+  white-space: normal;
+}
+
 .chip-suggest-brief {
   font-size: 11px;
   color: var(--dim);

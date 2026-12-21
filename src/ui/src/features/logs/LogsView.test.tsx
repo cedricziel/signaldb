@@ -33,7 +33,9 @@ const isFieldsQuery = (b: unknown) =>
   (b as { pipeline?: { describe?: { target?: string } }[] }).pipeline?.[0]
     ?.describe?.target === "fields";
 
-function routes() {
+function routes(
+  fields: unknown = describeFieldsResponse(["severity_text", "service.name"]),
+) {
   return stubFetchRoutes([
     {
       match: "/api/v1/query",
@@ -57,7 +59,7 @@ function routes() {
     {
       match: "/api/v1/query",
       bodyMatch: isFieldsQuery,
-      body: describeFieldsResponse(["severity_text", "service.name"]),
+      body: fields,
     },
   ]);
 }
@@ -71,6 +73,54 @@ function renderView(state: Partial<ExploreState> = {}) {
 }
 
 describe("LogsView", () => {
+  it("shows discovery limits and excludes retrieval-only fields from filters", async () => {
+    const { metadata } = emptyDescribeFields;
+    routes({
+      ...emptyDescribeFields,
+      metadata: {
+        ...metadata,
+        truncated: true,
+        cost: { ...metadata.cost, partial: true, as_of: "2026-08-01" },
+        fields: [
+          {
+            name: "http.route",
+            type: "string",
+            origin: "observed",
+            filterable: true,
+            coverage: 0.25,
+            cardinality: { estimate: 42, at_least: true },
+          },
+          {
+            name: "http.raw",
+            type: "bytes",
+            origin: "declared",
+            filterable: false,
+          },
+        ],
+      },
+    });
+    renderView();
+    await screen.findByText("http.route");
+    expect(screen.queryByText("http.raw")).toBeNull();
+    expect(
+      screen.getByText(
+        /Metadata · tenant-wide · as of 2026-08-01 · partial · truncated/,
+      ),
+    ).toBeVisible();
+    await userEvent.click(screen.getByText("http.route"));
+    expect(
+      screen.getByText("string · observed · 25% coverage · ≥42 distinct"),
+    ).toBeVisible();
+    await userEvent.click(screen.getByText("+ filter"));
+    await userEvent.type(screen.getByLabelText("Filter label"), "http.");
+    const list = screen.getByRole("listbox");
+    expect(list).toHaveTextContent("≥42 distinct");
+    expect(list).not.toHaveTextContent("http.raw");
+    await userEvent.type(screen.getByLabelText("Filter label"), "raw");
+    expect(screen.getByText("Retrieval-only field")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
+  });
+
   it("tails new log lines in live mode instead of re-running the window", async () => {
     const bodies: unknown[] = [];
     stubFetchRoutes([

@@ -1,3 +1,5 @@
+import type { MetadataResult } from "../api/gen";
+import { discoveryHint, fieldHint } from "../lib/fieldDiscovery";
 import { useId, useMemo, useState } from "react";
 import { useAttributeSearch } from "../hooks/useSemantics";
 import { mergeLabelSuggestions } from "../lib/labelSuggestions";
@@ -15,6 +17,8 @@ export function AttributeKeyInput({
   onChange,
   onPick,
   observed,
+  discovery,
+  filterOnly,
   ariaLabel,
   placeholder,
   autoFocus,
@@ -23,6 +27,8 @@ export function AttributeKeyInput({
   onChange: (value: string) => void;
   onPick: (key: string) => void;
   observed: string[];
+  discovery?: MetadataResult | null;
+  filterOnly?: boolean;
   ariaLabel: string;
   placeholder?: string;
   autoFocus?: boolean;
@@ -33,9 +39,20 @@ export function AttributeKeyInput({
   // every edit so it never points at a suggestion from a previous list.
   const [active, setActive] = useState(-1);
   const hits = useAttributeSearch(value);
+  const fields = useMemo(
+    () => new Map(discovery?.fields?.map((f) => [f.name, f])),
+    [discovery],
+  );
   const suggestions = useMemo(
-    () => mergeLabelSuggestions(value, hits, observed),
-    [value, hits, observed],
+    () =>
+      mergeLabelSuggestions(
+        value,
+        filterOnly
+          ? hits.filter((h) => fields.get(h.key)?.filterable !== false)
+          : hits,
+        observed,
+      ),
+    [value, hits, observed, fields, filterOnly],
   );
   const open =
     value.trim() !== "" && picked !== value && suggestions.length > 0;
@@ -107,37 +124,50 @@ export function AttributeKeyInput({
           aria-label="Attribute key suggestions"
           className="chip-suggest"
         >
-          {suggestions.map((s, index) => (
-            <li
-              key={s.key}
-              id={optionId(index)}
-              role="option"
-              aria-selected={index === activeIndex}
-              data-key={s.key}
-              className="chip-suggest-item"
-              // Mouse down would blur the input before click lands.
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => pick(s.key)}
-            >
-              <span className="chip-suggest-head">
-                <span className="chip-suggest-key">
-                  {s.deprecated ? <s>{s.key}</s> : s.key}
-                </span>
-                {s.source === "custom" && (
-                  <span className="chip-suggest-ns chip">{s.namespace}</span>
-                )}
-                {s.deprecated && (
-                  <span className="chip-suggest-dep">
-                    {deprecationLabel({ renamed_to: s.deprecatedTo })}
-                  </span>
-                )}
-                {s.seen && <span className="chip-suggest-seen">● seen</span>}
-              </span>
-              {!s.deprecated && s.brief && (
-                <span className="chip-suggest-brief">{s.brief}</span>
-              )}
+          {discovery && (
+            <li role="presentation" className="fieldvals-note">
+              {discoveryHint(discovery)}
             </li>
-          ))}
+          )}
+          {suggestions.map((s, index) => {
+            const field = fields.get(s.key);
+            return (
+              <li
+                key={s.key}
+                id={optionId(index)}
+                role="option"
+                aria-selected={index === activeIndex}
+                data-key={s.key}
+                className="chip-suggest-item"
+                // Mouse down would blur the input before click lands.
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pick(s.key)}
+              >
+                <span className="chip-suggest-head">
+                  <span className="chip-suggest-key">
+                    {s.deprecated ? <s>{s.key}</s> : s.key}
+                  </span>
+                  {s.source === "custom" && (
+                    <span className="chip-suggest-ns chip">{s.namespace}</span>
+                  )}
+                  {s.deprecated && (
+                    <span className="chip-suggest-dep">
+                      {deprecationLabel({ renamed_to: s.deprecatedTo })}
+                    </span>
+                  )}
+                  {!field && s.seen && (
+                    <span className="chip-suggest-seen">● seen</span>
+                  )}
+                </span>
+                {field && (
+                  <span className="chip-suggest-discovery">{fieldHint(field)}</span>
+                )}
+                {!s.deprecated && s.brief && (
+                  <span className="chip-suggest-brief">{s.brief}</span>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </span>

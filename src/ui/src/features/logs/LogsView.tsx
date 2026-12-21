@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { fields as describeFields } from "../../api/ir/discovery";
+import { fieldMetadata } from "../../api/ir/discovery";
 import {
   buildLogTailDoc,
   runLogRows,
@@ -116,10 +116,13 @@ export function LogsView({ state, update, refreshRevision = 0 }: Props) {
 
   const fields = useQuery({
     queryKey: ["ir-log-fields", rangeKey],
-    queryFn: () => describeFields("logs", range()),
+    queryFn: () => fieldMetadata("logs", range()),
     staleTime: 60_000,
   });
-  const labelNames = fields.data?.map((f) => f.name) ?? [];
+  const labelNames = useMemo(
+    () => fields.data?.fields?.filter((f) => f.filterable).map((f) => f.name) ?? [],
+    [fields.data],
+  );
 
   const addFilter = (f: LabelFilter) =>
     update({ filters: upsertFilter(state.filters, f) });
@@ -138,6 +141,7 @@ export function LogsView({ state, update, refreshRevision = 0 }: Props) {
         <FilterChips
           filters={state.filters}
           labels={labelNames}
+          discovery={fields.data}
           onChange={(filters) => update({ filters })}
         />
         <form
@@ -178,6 +182,7 @@ export function LogsView({ state, update, refreshRevision = 0 }: Props) {
         >
           <FieldSidebar
             labels={labelNames}
+            discovery={fields.data}
             loading={fields.isPending}
             error={fields.error}
             range={resolvedForStep}

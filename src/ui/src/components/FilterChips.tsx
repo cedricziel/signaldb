@@ -1,3 +1,4 @@
+import type { MetadataResult } from "../api/gen";
 import { useState } from "react";
 import { AttributeKeyInput } from "./AttributeKeyInput";
 import {
@@ -16,16 +17,20 @@ interface Props {
   filters: LabelFilter[];
   /** Known label names for the add-filter form; free text is also allowed. */
   labels: string[];
+  discovery?: MetadataResult | null;
   onChange: (filters: LabelFilter[]) => void;
 }
 
-export function FilterChips({ filters, labels, onChange }: Props) {
+export function FilterChips({ filters, labels, discovery, onChange }: Props) {
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState("");
   const [op, setOp] = useState<FilterOp>("=");
   const [value, setValue] = useState("");
 
-  const labelValid = isValidLogLabelName(label);
+  const retrievalOnly = discovery?.fields?.some(
+    (f) => f.name === label && !f.filterable,
+  );
+  const labelValid = isValidLogLabelName(label) && !retrievalOnly;
 
   const submit = () => {
     if (!labelValid) return;
@@ -68,13 +73,17 @@ export function FilterChips({ filters, labels, onChange }: Props) {
             onChange={setLabel}
             onPick={setLabel}
             observed={labels}
+            discovery={discovery}
+            filterOnly
             ariaLabel="Filter label"
             placeholder="label"
             autoFocus
           />
           {label !== "" && !labelValid && (
             <span className="chip-form-hint" role="status">
-              use letters, digits, _ and .
+              {retrievalOnly
+                ? "Retrieval-only field"
+                : "use letters, digits, _ and ."}
             </span>
           )}
           <select
