@@ -35,6 +35,11 @@ free, the MCP OAuth consent flow that rides a browser session). API keys, the
 - The IdP's issuer URL, from which SignalDB resolves every endpoint via
   `.well-known/openid-configuration` — you never configure the authorization,
   token, or JWKS URLs by hand.
+- ID tokens signed with an algorithm the IdP lists in its discovery
+  document's `id_token_signing_alg_values_supported`. SignalDB accepts any
+  listed algorithm among RS256/384/512, PS256/384/512, ES256/384, EdDSA
+  (Ed25519), and HS256/384/512 (verified with the client secret). It never
+  accepts `none`, and falls back to RS256 when the list holds nothing else.
 
 ## Get the redirect URL right first (reverse-proxy caveat)
 
