@@ -156,6 +156,8 @@ export function parseBuilderState(raw: string): BuilderState | null {
     if (!Array.isArray(s.queries) || !s.queries.every(isMetricQuery)) {
       return null;
     }
+    const refs = new Set(s.queries.map((q) => q.ref));
+    if (refs.size === 0 || refs.size !== s.queries.length) return null;
     if (typeof s.formula !== "string") return null;
     return { queries: s.queries, formula: s.formula };
   }
@@ -168,10 +170,10 @@ export function parseBuilderState(raw: string): BuilderState | null {
 /** The reference letters a query can take, in assignment order. */
 export const QUERY_REFS = "abcdefghij".split("");
 
-/** Next unused ref letter for a set of queries (falls back to "a"). */
-export function nextRef(queries: MetricQuery[]): string {
+/** Next unused ref letter for a set of queries. */
+export function nextRef(queries: MetricQuery[]): string | undefined {
   const used = new Set(queries.map((q) => q.ref));
-  return QUERY_REFS.find((r) => !used.has(r)) ?? "a";
+  return QUERY_REFS.find((r) => !used.has(r));
 }
 
 /** Whether a filter's label is well-formed enough to compile — mirrors the

@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_STATE, type ExploreState } from "../../lib/urlState";
 import { renderWithClient, stubFetchRoutes } from "../../test/render";
+import { QUERY_REFS } from "./metricQuery";
 import { MetricsView } from "./MetricsView";
 import * as queryIrApi from "../../api/queryIr";
 
@@ -163,6 +164,38 @@ describe("MetricsView", () => {
     expect(await screen.findByTestId("metrics-chart")).toHaveTextContent(
       "chart:2",
     );
+  });
+
+  it("uses the first row alone when the formula is blank", async () => {
+    runIrQuery.mockResolvedValue(IR_SERIES);
+    renderView();
+    await userEvent.type(screen.getByLabelText("Metric"), "up");
+    await userEvent.click(screen.getByRole("button", { name: "+ query" }));
+    expect(screen.getByText(/only query a/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Run" }));
+    await screen.findByTestId("metrics-chart");
+    expect(runIrQuery).toHaveBeenCalledWith(
+      expect.objectContaining({ from: "metrics", result: "series" }),
+    );
+  });
+
+  it("allows another query only after a letter becomes available", async () => {
+    runIrQuery.mockResolvedValue(IR_SERIES);
+    renderView({
+      metricQuery: JSON.stringify({
+        queries: QUERY_REFS.map((ref) => ({ ref, metric: "up", filters: [] })),
+        formula: "a + b",
+      }),
+    });
+    const add = screen.getByRole("button", { name: "+ query" });
+    expect(add).toBeDisabled();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Remove query b" }),
+    );
+    expect(add).toBeEnabled();
+    await userEvent.click(add);
+    expect(screen.getByRole("button", { name: "Remove query b" })).toBeVisible();
+    expect(add).toBeDisabled();
   });
 
   it("runs a two-query formula as a multi-query IR document", async () => {

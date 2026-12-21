@@ -79,7 +79,10 @@ export function MetricsView({ state, update }: Props) {
 
   const setQuery = (i: number, next: MetricQuery) =>
     setQueries((qs) => qs.map((old, j) => (j === i ? next : old)));
-  const addQuery = () => setQueries((qs) => [...qs, emptyQuery(nextRef(qs))]);
+  const availableRef = nextRef(queries);
+  const addQuery = () => {
+    if (availableRef) setQueries([...queries, emptyQuery(availableRef)]);
+  };
   const removeQuery = (i: number) =>
     setQueries((qs) => (qs.length > 1 ? qs.filter((_, j) => j !== i) : qs));
 
@@ -92,7 +95,7 @@ export function MetricsView({ state, update }: Props) {
       const range = resolveRange(state.range, Date.now());
       const step = durationToSeconds(stepForRange(range, 120)) ?? 60;
       const doc =
-        ran.formula.trim() !== "" || ran.queries.length > 1
+        ran.formula.trim() !== ""
           ? buildFormulaIrDoc(ran.queries, ran.formula, range, step)
           : buildMetricIrDoc(ran.queries[0]!, range, step);
       if (doc === null) return [];
@@ -102,13 +105,10 @@ export function MetricsView({ state, update }: Props) {
     refetchInterval: liveRefetchInterval(state.live),
   });
 
-  // Runnable when every query that would be sent has a metric selected: the
-  // solo case needs just the first query; a formula (or several queries)
-  // needs all of them, since the formula can reference any ref letter.
-  const runnable =
-    formula.trim() !== "" || queries.length > 1
-      ? queries.every((q) => q.metric.trim() !== "")
-      : (queries[0]?.metric.trim() ?? "") !== "";
+  const hasFormula = formula.trim() !== "";
+  const runnable = hasFormula
+    ? queries.every((q) => q.metric.trim() !== "")
+    : (queries[0]?.metric.trim() ?? "") !== "";
 
   const selectors = useMemo(
     () => (chart.data ?? []).map((s) => seriesName(s.labels)),
@@ -149,7 +149,12 @@ export function MetricsView({ state, update }: Props) {
         ))}
 
         <div className="builder-formula">
-          <button type="button" className="qrow-add" onClick={addQuery}>
+          <button
+            type="button"
+            className="qrow-add"
+            onClick={addQuery}
+            disabled={!availableRef}
+          >
             + query
           </button>
           <span className="formula-ref" aria-hidden>
@@ -173,6 +178,12 @@ export function MetricsView({ state, update }: Props) {
           >
             Run
           </button>
+          {!availableRef && <small>Remove a query to add another.</small>}
+          {queries.length > 1 && !hasFormula && (
+            <small>
+              Without a formula, Run charts only query {queries[0]!.ref}.
+            </small>
+          )}
           {ran && metricQuery !== appliedQuery && (
             <small role="status">
               Unapplied changes. Select Run to update results.
