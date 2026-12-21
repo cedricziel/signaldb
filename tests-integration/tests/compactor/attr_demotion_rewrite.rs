@@ -265,6 +265,7 @@ async fn setup_with_tenant(
         promote_streak: 1,
         max_promotions_per_cycle: 4,
         demote_after_idle: std::time::Duration::from_secs(7 * 24 * 3600),
+        tenant_overrides: Default::default(),
     };
     if pinned {
         if tenant_id == tenant_slug {

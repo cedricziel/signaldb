@@ -211,13 +211,25 @@ async fn setup(
     config.compactor.attr_promotion = common::config::AttrPromotionConfig {
         enabled: true,
         dry_run,
-        max_labels_per_table: 8,
+        max_labels_per_table: 0,
         min_presence: 0.01,
         min_query_hits: 1,
-        promote_streak: 1,
-        max_promotions_per_cycle: 4,
+        promote_streak: 3,
+        max_promotions_per_cycle: 1,
         demote_after_idle: std::time::Duration::from_secs(7 * 24 * 3600),
+        ..Default::default()
     };
+    // Only the dataset budget permits both columns in the first rewrite.
+    let tenant = config
+        .compactor
+        .attr_promotion
+        .tenant_overrides
+        .entry(TENANT.into())
+        .or_default();
+    tenant.budget.max_promotions_per_cycle = Some(2);
+    let dataset = tenant.dataset_overrides.entry(DATASET.into()).or_default();
+    dataset.max_labels_per_table = Some(8);
+    dataset.promote_streak = Some(1);
     let catalog_manager = Arc::new(CatalogManager::new(config).await?);
 
     let namespace = catalog_manager.build_namespace(TENANT, DATASET)?;
