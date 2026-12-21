@@ -5258,6 +5258,16 @@
             }
           },
           {
+            "name": "max_nodes",
+            "in": "query",
+            "description": "Target timeline points for single renders (default 100, maximum 10000).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
             "name": "leftFrom",
             "in": "query",
             "description": "Diff-only: baseline range start.",
@@ -5349,6 +5359,16 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "max_nodes",
+            "in": "query",
+            "description": "Target timeline points for single renders (default 100, maximum 10000).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -8255,6 +8275,17 @@
           "name": {
             "type": "string",
             "description": "Display name of the rendered profile/query."
+          },
+          "profileType": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProfileType",
+                "description": "Shared profile type for a single render, including its sampling period when known."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "sampleRate": {
             "type": "integer",

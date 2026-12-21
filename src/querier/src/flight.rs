@@ -1905,7 +1905,18 @@ impl QuerierFlightService {
                     .profile_types_with_tenant(params, &tenant_slug, &dataset_slug)
                     .await
                     .map_err(querier_error_to_status(SIGNAL_PROFILES))?;
-                vec![strings_to_batch("profile_type", types)?]
+                use datafusion::arrow::array::{ArrayRef, StringArray};
+                let names = StringArray::from_iter_values(types.keys());
+                let periods = StringArray::from_iter_values(types.values().map(|p| &p.0));
+                let units = StringArray::from_iter_values(types.values().map(|p| &p.1));
+                vec![
+                    RecordBatch::try_from_iter([
+                        ("profile_type", Arc::new(names) as ArrayRef),
+                        ("period_type", Arc::new(periods) as ArrayRef),
+                        ("period_unit", Arc::new(units) as ArrayRef),
+                    ])
+                    .map_err(|e| Status::internal(format!("Failed to build profile types: {e}")))?,
+                ]
             }
             TicketRequest::ProfileLabelNames {
                 tenant_slug,

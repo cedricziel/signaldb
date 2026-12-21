@@ -185,6 +185,20 @@ The response is a flamebearer document that Grafana's flamegraph panel
 with no matching profiles returns an empty flamegraph with HTTP 200, not
 an error.
 
+For a nonempty single render, `timeline.samples` contains the same ticks as
+the flamegraph, grouped by profile start time. `timeline.startTime` is the
+first bucket's Unix time and `durationDelta` is the bucket width in seconds.
+Both query bounds are inclusive. Omitted bounds use the earliest or latest
+matching profile. Empty buckets contain zero. Set `max_nodes` to target a
+number of points (default 100, clamped to 1–10,000). Buckets are at least
+one second wide.
+
+`metadata.spyName` identifies the profiler when available, falling back to
+`telemetry.sdk.language`. A render with one sample type includes
+`metadata.profileType`. Its `periodType` and `periodUnit` describe the
+stored sampling period, as do the corresponding fields on
+`GET /pyroscope/profile-types`. Missing metadata is omitted.
+
 Failures (including `GET /api/profiles/trace/{trace_id}`) return a JSON
 body in the same error shape as the other query APIs, with the reason in
 `error` — e.g. `{"status":"error","errorType":"bad_data","error":"missing

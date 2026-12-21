@@ -1559,6 +1559,12 @@ pub mod types {
         pub format: ::std::string::String,
         ///Display name of the rendered profile/query.
         pub name: ::std::string::String,
+        ///Shared profile type for a single render, including its sampling period when known.
+        #[serde(
+            rename = "profileType",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        pub profile_type: ::std::option::Option<ProfileType>,
         ///Sample rate in Hz; 100 is the Pyroscope default for CPU profiles.
         #[serde(rename = "sampleRate")]
         pub sample_rate: i32,
@@ -12487,6 +12493,10 @@ pub mod types {
         pub struct FlamebearerMetadata {
             format: ::std::result::Result<::std::string::String, ::std::string::String>,
             name: ::std::result::Result<::std::string::String, ::std::string::String>,
+            profile_type: ::std::result::Result<
+                ::std::option::Option<super::ProfileType>,
+                ::std::string::String,
+            >,
             sample_rate: ::std::result::Result<i32, ::std::string::String>,
             spy_name: ::std::result::Result<
                 ::std::option::Option<::std::string::String>,
@@ -12499,6 +12509,7 @@ pub mod types {
                 Self {
                     format: Err("no value supplied for format".to_string()),
                     name: Err("no value supplied for name".to_string()),
+                    profile_type: Ok(Default::default()),
                     sample_rate: Err("no value supplied for sample_rate".to_string()),
                     spy_name: Ok(Default::default()),
                     units: Err("no value supplied for units".to_string()),
@@ -12524,6 +12535,16 @@ pub mod types {
                 self.name = value
                     .try_into()
                     .map_err(|e| format!("error converting supplied value for name: {e}"));
+                self
+            }
+            pub fn profile_type<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<super::ProfileType>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.profile_type = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for profile_type: {e}"));
                 self
             }
             pub fn sample_rate<T>(mut self, value: T) -> Self
@@ -12565,6 +12586,7 @@ pub mod types {
                 Ok(Self {
                     format: value.format?,
                     name: value.name?,
+                    profile_type: value.profile_type?,
                     sample_rate: value.sample_rate?,
                     spy_name: value.spy_name?,
                     units: value.units?,
@@ -12576,6 +12598,7 @@ pub mod types {
                 Self {
                     format: Ok(value.format),
                     name: Ok(value.name),
+                    profile_type: Ok(value.profile_type),
                     sample_rate: Ok(value.sample_rate),
                     spy_name: Ok(value.spy_name),
                     units: Ok(value.units),
@@ -26169,6 +26192,7 @@ impl Client {
     - `from`: Range start: unix seconds, unix milliseconds, or `now[-<N><s|m|h|d>]`.
     - `left_from`: Diff-only: baseline range start.
     - `left_until`: Diff-only: baseline range end.
+    - `max_nodes`: Target timeline points for single renders (default 100, maximum 10000).
     - `query`: Pyroscope query: `{app}` or `{type}{label="value",...}`.
     - `right_from`: Diff-only: comparison range start.
     - `right_until`: Diff-only: comparison range end.
@@ -26178,6 +26202,7 @@ impl Client {
         .from(from)
         .left_from(left_from)
         .left_until(left_until)
+        .max_nodes(max_nodes)
         .query(query)
         .right_from(right_from)
         .right_until(right_until)
@@ -26196,6 +26221,7 @@ impl Client {
     - `from`: Range start: unix seconds, unix milliseconds, or `now[-<N><s|m|h|d>]`.
     - `left_from`: Diff-only: baseline range start.
     - `left_until`: Diff-only: baseline range end.
+    - `max_nodes`: Target timeline points for single renders (default 100, maximum 10000).
     - `query`: Pyroscope query: `{app}` or `{type}{label="value",...}`.
     - `right_from`: Diff-only: comparison range start.
     - `right_until`: Diff-only: comparison range end.
@@ -26205,6 +26231,7 @@ impl Client {
         .from(from)
         .left_from(left_from)
         .left_until(left_until)
+        .max_nodes(max_nodes)
         .query(query)
         .right_from(right_from)
         .right_until(right_until)
@@ -32822,6 +32849,7 @@ pub mod builder {
         from: Result<Option<::std::string::String>, String>,
         left_from: Result<Option<::std::string::String>, String>,
         left_until: Result<Option<::std::string::String>, String>,
+        max_nodes: Result<Option<u64>, String>,
         query: Result<Option<::std::string::String>, String>,
         right_from: Result<Option<::std::string::String>, String>,
         right_until: Result<Option<::std::string::String>, String>,
@@ -32834,6 +32862,7 @@ pub mod builder {
                 from: Ok(None),
                 left_from: Ok(None),
                 left_until: Ok(None),
+                max_nodes: Ok(None),
                 query: Ok(None),
                 right_from: Ok(None),
                 right_until: Ok(None),
@@ -32865,6 +32894,16 @@ pub mod builder {
             self.left_until = value.try_into().map(Some).map_err(|_| {
                 "conversion to `:: std :: string :: String` for left_until failed".to_string()
             });
+            self
+        }
+        pub fn max_nodes<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<u64>,
+        {
+            self.max_nodes = value
+                .try_into()
+                .map(Some)
+                .map_err(|_| "conversion to `u64` for max_nodes failed".to_string());
             self
         }
         pub fn query<V>(mut self, value: V) -> Self
@@ -32910,6 +32949,7 @@ pub mod builder {
                 from,
                 left_from,
                 left_until,
+                max_nodes,
                 query,
                 right_from,
                 right_until,
@@ -32918,6 +32958,7 @@ pub mod builder {
             let from = from.map_err(Error::InvalidRequest)?;
             let left_from = left_from.map_err(Error::InvalidRequest)?;
             let left_until = left_until.map_err(Error::InvalidRequest)?;
+            let max_nodes = max_nodes.map_err(Error::InvalidRequest)?;
             let query = query.map_err(Error::InvalidRequest)?;
             let right_from = right_from.map_err(Error::InvalidRequest)?;
             let right_until = right_until.map_err(Error::InvalidRequest)?;
@@ -32939,6 +32980,7 @@ pub mod builder {
                 .query(&QueryParam::new("from", &from))
                 .query(&QueryParam::new("leftFrom", &left_from))
                 .query(&QueryParam::new("leftUntil", &left_until))
+                .query(&QueryParam::new("max_nodes", &max_nodes))
                 .query(&QueryParam::new("query", &query))
                 .query(&QueryParam::new("rightFrom", &right_from))
                 .query(&QueryParam::new("rightUntil", &right_until))
@@ -32968,6 +33010,7 @@ pub mod builder {
         from: Result<Option<::std::string::String>, String>,
         left_from: Result<Option<::std::string::String>, String>,
         left_until: Result<Option<::std::string::String>, String>,
+        max_nodes: Result<Option<u64>, String>,
         query: Result<Option<::std::string::String>, String>,
         right_from: Result<Option<::std::string::String>, String>,
         right_until: Result<Option<::std::string::String>, String>,
@@ -32980,6 +33023,7 @@ pub mod builder {
                 from: Ok(None),
                 left_from: Ok(None),
                 left_until: Ok(None),
+                max_nodes: Ok(None),
                 query: Ok(None),
                 right_from: Ok(None),
                 right_until: Ok(None),
@@ -33011,6 +33055,16 @@ pub mod builder {
             self.left_until = value.try_into().map(Some).map_err(|_| {
                 "conversion to `:: std :: string :: String` for left_until failed".to_string()
             });
+            self
+        }
+        pub fn max_nodes<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<u64>,
+        {
+            self.max_nodes = value
+                .try_into()
+                .map(Some)
+                .map_err(|_| "conversion to `u64` for max_nodes failed".to_string());
             self
         }
         pub fn query<V>(mut self, value: V) -> Self
@@ -33056,6 +33110,7 @@ pub mod builder {
                 from,
                 left_from,
                 left_until,
+                max_nodes,
                 query,
                 right_from,
                 right_until,
@@ -33064,6 +33119,7 @@ pub mod builder {
             let from = from.map_err(Error::InvalidRequest)?;
             let left_from = left_from.map_err(Error::InvalidRequest)?;
             let left_until = left_until.map_err(Error::InvalidRequest)?;
+            let max_nodes = max_nodes.map_err(Error::InvalidRequest)?;
             let query = query.map_err(Error::InvalidRequest)?;
             let right_from = right_from.map_err(Error::InvalidRequest)?;
             let right_until = right_until.map_err(Error::InvalidRequest)?;
@@ -33085,6 +33141,7 @@ pub mod builder {
                 .query(&QueryParam::new("from", &from))
                 .query(&QueryParam::new("leftFrom", &left_from))
                 .query(&QueryParam::new("leftUntil", &left_until))
+                .query(&QueryParam::new("max_nodes", &max_nodes))
                 .query(&QueryParam::new("query", &query))
                 .query(&QueryParam::new("rightFrom", &right_from))
                 .query(&QueryParam::new("rightUntil", &right_until))

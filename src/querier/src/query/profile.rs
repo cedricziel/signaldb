@@ -6,9 +6,9 @@
 //!
 //! Lookup and search return storage-format RecordBatches so the Flight
 //! layer can stream them without re-encoding; discovery queries return
-//! plain string lists.
+//! labels or profile types with sampling periods.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::sync::Arc;
 
@@ -20,10 +20,7 @@ use datafusion::{
 };
 
 use common::model::profile::{Profile, ProfileLink, Sample, Stacktrace, ValueType};
-use common::profile::{
-    DiffFlamegraph, Flamegraph, aggregate_profiles_to_diff_flamegraph,
-    aggregate_profiles_to_flamegraph,
-};
+use common::profile::{DiffFlamegraph, ProfileRender, aggregate_profiles_to_diff_flamegraph};
 
 use super::{
     error::QuerierError,
@@ -220,19 +217,19 @@ impl ProfileService {
         df.collect().await.map_err(QuerierError::QueryFailed)
     }
 
-    /// Distinct profile types in the window, as `{sample_type}:{sample_unit}`.
+    /// Distinct profile types in the window, keyed by `sample_type:sample_unit` with their period pair.
     pub async fn profile_types_with_tenant(
         &self,
         params: ProfileDiscoveryParams,
         tenant_slug: &str,
         dataset_slug: &str,
-    ) -> Result<Vec<String>, QuerierError> {
+    ) -> Result<BTreeMap<String, (String, String)>, QuerierError> {
         let Some(df) = self.profiles_table(tenant_slug, dataset_slug).await? else {
-            return Ok(Vec::new());
+            return Ok(BTreeMap::new());
         };
         let df = Self::apply_time_window(df, params.start, params.end)?;
         let batches = df
-            .select_columns(&["sample_type", "sample_unit"])
+            .select_columns(&["sample_type", "sample_unit", "period_type", "period_unit"])
             .map_err(QuerierError::QueryFailed)?
             .distinct()
             .map_err(QuerierError::QueryFailed)?
@@ -240,10 +237,12 @@ impl ProfileService {
             .await
             .map_err(QuerierError::QueryFailed)?;
 
-        let mut types = BTreeSet::new();
+        let mut types = BTreeMap::<_, BTreeSet<_>>::new();
         for batch in &batches {
             let sample_types = string_column(batch, "sample_type")?;
             let sample_units = string_column(batch, "sample_unit")?;
+            let period_types = string_column(batch, "period_type")?;
+            let period_units = string_column(batch, "period_unit")?;
             for i in 0..batch.num_rows() {
                 if sample_types.is_null(i) {
                     continue;
@@ -252,15 +251,32 @@ impl ProfileService {
                 if sample_type.is_empty() {
                     continue;
                 }
-                let unit = if sample_units.is_null(i) {
-                    ""
-                } else {
-                    sample_units.value(i)
+                let value = |column: &StringArray| {
+                    if column.is_null(i) {
+                        String::new()
+                    } else {
+                        column.value(i).to_owned()
+                    }
                 };
-                types.insert(format!("{sample_type}:{unit}"));
+                let unit = value(sample_units);
+                let periods = types.entry(format!("{sample_type}:{unit}")).or_default();
+                if !period_types.is_null(i) && !period_types.value(i).is_empty() {
+                    periods.insert((value(period_types), value(period_units)));
+                }
             }
         }
-        Ok(types.into_iter().collect())
+        // Keep one entry per canonical ID. A mixed period has no single value to report.
+        Ok(types
+            .into_iter()
+            .map(|(id, mut periods)| {
+                let period = if periods.len() == 1 {
+                    periods.pop_first().unwrap_or_default()
+                } else {
+                    Default::default()
+                };
+                (id, period)
+            })
+            .collect())
     }
 
     /// Label names available in the window: `service_name` plus every key
@@ -476,11 +492,11 @@ impl ProfileService {
         params: ProfileSearchParams,
         tenant_slug: &str,
         dataset_slug: &str,
-    ) -> Result<Flamegraph, QuerierError> {
+    ) -> Result<ProfileRender, QuerierError> {
         let profiles = self
             .fetch_models(&params, tenant_slug, dataset_slug)
             .await?;
-        Ok(aggregate_profiles_to_flamegraph(&profiles))
+        Ok(ProfileRender::from_profiles(&profiles))
     }
 
     /// Compare two profile selections as a differential flamegraph.
@@ -719,8 +735,8 @@ mod tests {
             Arc::new(Int64Array::from(vec![10_000_000_000, 10_000_000_000])),
             Arc::new(StringArray::from(vec!["cpu", "alloc_space"])),
             Arc::new(StringArray::from(vec!["nanoseconds", "bytes"])),
-            Arc::new(StringArray::from(vec![None::<&str>, None])),
-            Arc::new(StringArray::from(vec![None::<&str>, None])),
+            Arc::new(StringArray::from(vec![Some("wall"), None])),
+            Arc::new(StringArray::from(vec![Some("seconds"), None])),
             Arc::new(Int64Array::from(vec![None::<i64>, None])),
             Arc::new(StringArray::from(vec!["checkout", "billing"])),
             Arc::new(StringArray::from(vec![
@@ -737,7 +753,13 @@ mod tests {
             Arc::new(Int32Array::from(vec![8, 8])),
         ];
 
-        let resource_rows = [Some(serde_json::Map::new()), Some(serde_json::Map::new())];
+        let resource_rows = [
+            Some(serde_json::Map::from_iter([(
+                "telemetry.sdk.language".into(),
+                serde_json::json!("rust"),
+            )])),
+            Some(serde_json::Map::new()),
+        ];
         let scope_rows = [Some(serde_json::Map::new()), Some(serde_json::Map::new())];
         let profile_rows = [
             Some(serde_json::Map::from_iter([(
@@ -819,13 +841,9 @@ mod tests {
             .profile_types_with_tenant(ProfileDiscoveryParams::default(), "acme", "prod")
             .await
             .expect("types");
-        assert_eq!(
-            types,
-            vec![
-                "alloc_space:bytes".to_string(),
-                "cpu:nanoseconds".to_string()
-            ]
-        );
+        assert_eq!(types.len(), 2);
+        assert_eq!(types["cpu:nanoseconds"], ("wall".into(), "seconds".into()));
+        assert_eq!(types["alloc_space:bytes"], Default::default());
 
         // label names merge service_name with attribute keys
         let names = service
@@ -948,8 +966,10 @@ mod tests {
             )
             .await
             .expect("flamegraph");
-        assert_eq!(flamegraph.total, 100);
-        assert!(flamegraph.names.iter().any(|n| n == "work"));
+        assert_eq!(flamegraph.spy_name.as_deref(), Some("rust"));
+        assert_eq!(flamegraph.totals, vec![(1_700_000_000, 100)]);
+        assert_eq!(flamegraph.graph.total, 100);
+        assert!(flamegraph.graph.names.iter().any(|n| n == "work"));
 
         let diff = service
             .diff_with_tenant(
@@ -1060,6 +1080,7 @@ mod tests {
                 .flamegraph_with_tenant(ProfileSearchParams::default(), "acme", "prod")
                 .await
                 .expect("flamegraph")
+                .graph
                 .total,
             0,
         );
