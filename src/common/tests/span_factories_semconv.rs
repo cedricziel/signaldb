@@ -7,6 +7,7 @@
 //! Uses a scoped subscriber per test (no process-global state), so all
 //! factory tests can share this binary.
 
+use common::self_monitoring::attribute;
 use common::self_monitoring::spans::{
     self, FLIGHT_DO_GET, FLIGHT_DO_PUT, RpcBoundary, db_client_span, discovery_span,
     http_client_span, job_span, mcp_tool_span, record_http_client_result,
@@ -58,7 +59,7 @@ fn rpc_server_span_follows_rpc_semconv() {
         Some("arrow.flight.protocol.FlightService/DoGet")
     );
     assert_eq!(
-        attr(span, "signaldb.flight.ticket_verb").as_deref(),
+        attr(span, attribute::SIGNALDB_FLIGHT_TICKET_VERB).as_deref(),
         Some("query_ir")
     );
 }
@@ -147,7 +148,7 @@ fn rpc_client_span_any_non_ok_is_an_error() {
     );
     assert_eq!(span.span_kind, SpanKind::Client);
     assert_eq!(
-        attr(span, "signaldb.flight.ticket_verb").as_deref(),
+        attr(span, attribute::SIGNALDB_FLIGHT_TICKET_VERB).as_deref(),
         Some("find_trace")
     );
     assert_eq!(attr(span, "rpc.system.name").as_deref(), Some("grpc"));
@@ -215,40 +216,49 @@ fn job_span_is_internal_with_tenancy_attributes() {
 
     assert_eq!(span.name, "retention_enforcement");
     assert_eq!(span.span_kind, SpanKind::Internal);
-    assert_eq!(attr(span, "signaldb.tenant.id").as_deref(), Some("acme"));
     assert_eq!(
-        attr(span, "signaldb.dataset.id").as_deref(),
+        attr(span, attribute::SIGNALDB_TENANT_ID).as_deref(),
+        Some("acme")
+    );
+    assert_eq!(
+        attr(span, attribute::SIGNALDB_DATASET_ID).as_deref(),
         Some("production")
     );
-    assert_eq!(attr(span, "signaldb.table").as_deref(), Some("traces"));
+    assert_eq!(
+        attr(span, attribute::SIGNALDB_TABLE).as_deref(),
+        Some("traces")
+    );
 }
 
 #[test]
 fn discovery_span_is_internal_with_tenancy_and_cost_mode() {
     let spans = capture_spans(|| {
         let span = discovery_span("fields", "acme", "default", Some("logs"));
-        span.record("signaldb.discovery.cost_mode", "metadata");
+        span.record(attribute::SIGNALDB_DISCOVERY_COST_MODE, "metadata");
         let _guard = span.enter();
     });
     let span = &spans[0];
 
     assert_eq!(span.name, "discovery fields");
     assert_eq!(span.span_kind, SpanKind::Internal);
-    assert_eq!(attr(span, "signaldb.tenant.id").as_deref(), Some("acme"));
     assert_eq!(
-        attr(span, "signaldb.dataset.id").as_deref(),
+        attr(span, attribute::SIGNALDB_TENANT_ID).as_deref(),
+        Some("acme")
+    );
+    assert_eq!(
+        attr(span, attribute::SIGNALDB_DATASET_ID).as_deref(),
         Some("default")
     );
     assert_eq!(
-        attr(span, "signaldb.discovery.kind").as_deref(),
+        attr(span, attribute::SIGNALDB_DISCOVERY_KIND).as_deref(),
         Some("fields")
     );
     assert_eq!(
-        attr(span, "signaldb.discovery.source").as_deref(),
+        attr(span, attribute::SIGNALDB_DISCOVERY_SOURCE).as_deref(),
         Some("logs")
     );
     assert_eq!(
-        attr(span, "signaldb.discovery.cost_mode").as_deref(),
+        attr(span, attribute::SIGNALDB_DISCOVERY_COST_MODE).as_deref(),
         Some("metadata")
     );
 }
@@ -262,7 +272,7 @@ fn discovery_span_source_is_absent_for_the_sources_listing() {
     let span = &spans[0];
 
     assert_eq!(span.name, "discovery sources");
-    assert_eq!(attr(span, "signaldb.discovery.source"), None);
+    assert_eq!(attr(span, attribute::SIGNALDB_DISCOVERY_SOURCE), None);
 }
 
 #[test]
@@ -278,8 +288,14 @@ fn mcp_tool_span_is_internal_with_mcp_and_tenancy_attributes() {
     assert_eq!(attr(span, "mcp.method.name").as_deref(), Some("tools/call"));
     assert_eq!(attr(span, "gen_ai.tool.name").as_deref(), Some("get_trace"));
     assert_eq!(attr(span, "mcp.session.id").as_deref(), Some("sess-1"));
-    assert_eq!(attr(span, "signaldb.tenant.id").as_deref(), Some("acme"));
-    assert_eq!(attr(span, "signaldb.dataset.id").as_deref(), Some("prod"));
+    assert_eq!(
+        attr(span, attribute::SIGNALDB_TENANT_ID).as_deref(),
+        Some("acme")
+    );
+    assert_eq!(
+        attr(span, attribute::SIGNALDB_DATASET_ID).as_deref(),
+        Some("prod")
+    );
     // Not failed: status unset, `error.type` never recorded.
     assert_eq!(span.status, Status::Unset);
     assert_eq!(attr(span, "error.type"), None);
@@ -291,7 +307,7 @@ fn mcp_tool_span_without_dataset_leaves_the_attribute_unrecorded() {
         let span = mcp_tool_span("server_info", "acme", None, "stdio");
         let _guard = span.enter();
     });
-    assert_eq!(attr(&spans[0], "signaldb.dataset.id"), None);
+    assert_eq!(attr(&spans[0], attribute::SIGNALDB_DATASET_ID), None);
 }
 
 #[test]

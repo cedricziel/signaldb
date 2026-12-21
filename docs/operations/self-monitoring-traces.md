@@ -262,7 +262,22 @@ registry (`weaver registry check`), pins code↔registry drift
 advisory **Weaver Live Check** workflow boots the monolithic binary
 against a `weaver registry live-check` listener and reports findings plus
 `registry_coverage` per PR (hardening to a blocking check is tracked in
-#912; further follow-ups: #913, #915, #916).
+#912; further follow-ups: #915, #916).
+
+After editing the registry, run `scripts/weaver-registry.sh generate` and
+commit the regenerated `src/common/src/self_monitoring/attribute.rs`. The
+script uses Docker with Weaver v0.26.1 and local rustfmt. Set `WEAVER_BIN`
+to a local Weaver v0.26.1 executable to run without Docker. CI regenerates
+the constants and rejects drift. Span factory tests check the declared
+fields and exported values against those constants.
+
+Run `scripts/weaver-registry.sh diff` with release tags and full history
+available. The registry follows the common crate, so the baseline is the
+nearest reachable `common-v*` release. CI checks Weaver's registry diff
+and compares resolved types because Weaver can omit type changes. New
+keys are allowed. Removing or retyping a released `signaldb.*` key fails
+the check. To migrate consumers, add a new key and retain the old one.
+An incompatible migration requires an explicit reviewed change to the gate.
 
 Spans carry only registry-declared attributes. The tracing→OTel bridge's
 convenience attributes (`busy_ns`, `idle_ns`, `target`, `code.*`) are

@@ -6,7 +6,7 @@
 //! convention's span-name, kind, and status rules, so a call site cannot get
 //! them wrong. Conformance is pinned by
 //! `tests/span_factories_semconv.rs`; the literals are pinned against the
-//! `opentelemetry-semantic-conventions` crate constants by unit tests below.
+//! upstream and generated SignalDB constants by unit tests below.
 //!
 //! Boundary spans (RPC server/client, DB client, background jobs) MUST be
 //! opened through these factories; free-form `#[instrument(skip_all, ...)]`
@@ -398,6 +398,64 @@ mod tests {
             attribute::HTTP_RESPONSE_STATUS_CODE
         );
         assert_eq!("url.full", attribute::URL_FULL);
+    }
+
+    #[test]
+    fn factory_fields_match_signaldb_registry() {
+        use crate::self_monitoring::attribute::*;
+
+        fn pin(span: tracing::Span, keys: &[&str]) {
+            let fields = span.metadata().unwrap().fields();
+            for key in keys {
+                assert!(fields.field(*key).is_some(), "missing {key} on {span:?}");
+            }
+        }
+
+        tracing::subscriber::with_default(tracing_subscriber::registry(), || {
+            pin(
+                super::rpc_server_span(super::FLIGHT_DO_GET, None),
+                &[SIGNALDB_FLIGHT_TICKET_VERB],
+            );
+            pin(
+                super::rpc_client_span(super::FLIGHT_DO_GET, None, None),
+                &[SIGNALDB_FLIGHT_TICKET_VERB],
+            );
+            pin(
+                super::mcp_tool_span("test", "tenant", None, "session"),
+                &[SIGNALDB_TENANT_ID, SIGNALDB_DATASET_ID],
+            );
+            pin(
+                super::job_span("test", "tenant", "dataset", None),
+                &[
+                    SIGNALDB_JOB_KIND,
+                    SIGNALDB_TENANT_ID,
+                    SIGNALDB_DATASET_ID,
+                    SIGNALDB_TABLE,
+                    SIGNALDB_JOB_PARTITIONS_DROPPED,
+                    SIGNALDB_JOB_SNAPSHOTS_EXPIRED,
+                    SIGNALDB_JOB_FILES_DELETED,
+                ],
+            );
+            pin(
+                super::processors_apply_span("tenant", "dataset", "logs"),
+                &[
+                    SIGNALDB_TENANT_ID,
+                    SIGNALDB_DATASET_ID,
+                    SIGNALDB_SIGNAL,
+                    SIGNALDB_PROCESSORS_COUNT,
+                ],
+            );
+            pin(
+                super::discovery_span("test", "tenant", "dataset", None),
+                &[
+                    SIGNALDB_TENANT_ID,
+                    SIGNALDB_DATASET_ID,
+                    SIGNALDB_DISCOVERY_KIND,
+                    SIGNALDB_DISCOVERY_SOURCE,
+                    SIGNALDB_DISCOVERY_COST_MODE,
+                ],
+            );
+        });
     }
 
     /// The MCP/GenAI constants are marked deprecated in the pinned crate
