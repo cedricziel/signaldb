@@ -17,6 +17,8 @@ sources:
   - xtask/src/tempopb.rs
   - src/ui/openapi-ts.config.ts
   - api/signaldb-api.json
+  - tests-integration/tests/query_parity.rs
+  - tests-integration/tests/query_parity/deferrals.rs
 ---
 
 # Code-First OpenAPI & Client Generation
@@ -212,9 +214,26 @@ from the same (pre-downconversion) spec value the Rust client is generated
 from. `signaldb-sdk`'s own test asserts it matches `api/signaldb-api.json`
 directly, independent of the generation step. This is the manifest
 `tests-integration/tests/query_parity.rs` iterates for the whole-SDK
-surface-parity check (`client-surface-parity` spec): every operation must
-have a CLI command and an MCP tool, or a reviewed entry in that test's
-`EXCLUDED` list explaining why not.
+surface-parity check (`client-surface-parity` spec). Each operation needs
+one `MANIFEST` row naming its CLI command and MCP tool, or a reviewed
+`EXCLUDED` entry explaining the exception.
+
+For a temporary gap, keep the operation in `MANIFEST` with its intended
+command and tool. Add `(operation, surface, issue_number)` to `DEFERRED`
+in `tests-integration/tests/query_parity/deferrals.rs`. Use `Surface::Cli`,
+`Surface::Mcp` or `Surface::Ui` and a positive SignalDB issue number.
+Only the named surface is deferred. CLI and MCP checks flag a deferral
+as soon as its command or tool exists. UI adoption is tracked through the
+issue since the test does not inspect UI components.
+
+**Check & Lint** lists the deferrals and fails on closed issues, pull
+requests and failed lookups. Remove the entry when the work ships.
+Routine Cargo tests check the manifest offline. To run the live check
+locally with an authenticated GitHub CLI, use
+
+```sh
+cargo test -p tests-integration --test integration deferred_issues_are_open -- --ignored --nocapture
+```
 
 xtask also owns two non-OpenAPI vendoring tasks. `cargo xtask vendor-semconv`
 copies the OpenTelemetry semantic-conventions `model/` tree at the version
