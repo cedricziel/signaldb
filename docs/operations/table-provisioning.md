@@ -142,7 +142,8 @@ behavior — rather than to data loss.
 ## Provisioning at dataset creation
 
 `POST /api/v1/tenants/{tenant_id}/datasets` — reachable by a
-tenant-admin session/`tenant:manage`-scoped key, or by the break-glass
+tenant administrator, a `tenant:manage` key, a principal with
+`dataset:manage:<name>` for the requested name, or the break-glass
 admin key with no tenant — and the MCP `create_dataset`/`tenant_create_dataset`
 tools, which proxy it — provision
 the new dataset's enabled tables right after the dataset row commits, using
@@ -191,8 +192,8 @@ required — in practice any valid tenant API key, since a tenant-scoped key is
 already trusted to shape its own tenant's infrastructure (see
 `TenantContext::can_manage_tenant`); this is a lower bar than the
 [management API](../users/authentication.md#tenant-management-api)'s
-dataset/API-key/membership endpoints, which require a tenant-admin session or
-a key carrying `tenant:manage`.
+API-key and membership endpoints, which require tenant administration.
+A named dataset grant authorizes only the matching dataset operations.
 
 `GET /api/v1/tenants/{id}/tables` (`tenant table list` / `tenant_list_tables`)
 lists what is really in the Iceberg catalog — the same place provisioning

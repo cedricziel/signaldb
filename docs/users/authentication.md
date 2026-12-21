@@ -301,8 +301,8 @@ single-dataset restriction has no such precondition and behaves exactly as
 before this feature existed.
 
 Keys defined in `signaldb.toml` (and keys that predate scopes) carry no scope
-list and remain unrestricted for ingest, query, and schema access — with one
-deliberate exception: `tenant:manage` is **explicit only**. A legacy unscoped
+list and remain unrestricted for ingest, query, and schema access.
+Both `tenant:manage` and `dataset:manage:<name>` require explicit grants. A legacy unscoped
 key never gains tenant management, because those keys were minted before
 management existed for keys and silently widening them would be a security
 surprise. `tenant:manage` is also never grantable through OAuth consent (like

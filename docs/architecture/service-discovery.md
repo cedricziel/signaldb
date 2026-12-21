@@ -86,7 +86,8 @@ The same catalog database also holds the multi-tenancy tables (`tenants`,
 — whose `password_hash` is now nullable, with `oidc_issuer`/`oidc_subject` for
 SSO-linked identities; `tenant_memberships` — keyed by `(user_id, tenant_id,
 granted_by)` so a `local` grant and an `oidc_mapping` grant coexist as separate
-rows (change: oidc-login, additive migration); `user_sessions` — see the
+rows, with explicit `dataset_grants` stored as a JSON list on local rows,
+`user_sessions` — see the
 users-tenant-membership ADR), the `compactor_leases` table, and the advisory
 `attribute_stats` table (per-attribute-key presence and cardinality written
 by the compactor's analyzer, plus query hits flushed periodically by the
