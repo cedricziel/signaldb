@@ -8,8 +8,10 @@ import {
 
 /** A redirect-type response — jsdom can't construct a real `opaqueredirect`
  * `Response` (that requires an actual cross-origin fetch), so the probe
- * mock returns a plain object shaped like one instead. */
-const REDIRECT_RESPONSE = { type: "opaqueredirect" } as Response;
+ * mock overrides the type on a status-zero response. */
+const REDIRECT_RESPONSE = Object.defineProperty(Response.error(), "type", {
+  value: "opaqueredirect",
+});
 
 function flush(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -55,8 +57,9 @@ describe("proxy login recovery", () => {
   it("reloads once when a same-origin request fails and the proxy is redirecting to login", async () => {
     await failWithConnectError();
     expect(probeFetch).toHaveBeenCalledWith(
-      "/api/v1/whoami",
       expect.objectContaining({
+        url: new URL("/api/v1/whoami", window.location.origin).href,
+        method: "GET",
         redirect: "manual",
         cache: "no-store",
         credentials: "same-origin",
@@ -64,6 +67,20 @@ describe("proxy login recovery", () => {
     );
     expect(reload).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem("signaldb.proxyLoginReload")).toBe("1");
+  });
+
+  it("uses a single SDK request when the probe transport fails", async () => {
+    setProxyLoginRecoveryDeps({ reload, isOnline: () => true });
+    const transport = vi.fn().mockRejectedValue(new TypeError("offline"));
+    vi.stubGlobal("fetch", transport);
+    const request = withProxyLoginRecovery(retryingFetch);
+    await expect(
+      request("/api/v1/query", undefined, NO_RETRY_POLICY),
+    ).rejects.toBeInstanceOf(TypeError);
+    await flush();
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(transport.mock.calls[1]?.[0]).toBeInstanceOf(Request);
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it("does not reload again once the marker is already set", async () => {

@@ -9,22 +9,19 @@
  * Generic by design: any proxy that answers an expired login with a
  * redirect works here.
  */
+import { whoami } from "../api/gen";
+import { createClient } from "../api/gen/client";
 import { isSameOrigin } from "./redirectTarget";
 
 const MARKER_KEY = "signaldb.proxyLoginReload";
 
-/** The probe target: `/api/v1/whoami`. */
-const WHOAMI_PATH = "/api/v1/whoami";
-
 interface RecoveryDeps {
-  fetch: typeof fetch;
+  fetch?: typeof fetch;
   reload: () => void;
   isOnline: () => boolean;
 }
 
 const defaultDeps: RecoveryDeps = {
-  // eslint-disable-next-line no-restricted-syntax -- the default transport this wrapper decorates
-  fetch: (...args) => globalThis.fetch(...args),
   reload: () => window.location.reload(),
   isOnline: () => navigator.onLine,
 };
@@ -74,12 +71,15 @@ export function clearProxyLoginMarker(): void {
 
 async function probe(): Promise<void> {
   try {
-    const response = await deps.fetch(WHOAMI_PATH, {
+    // Keep recovery off the shared client's retry and recovery transport.
+    const { response } = await whoami({
+      client: createClient({ baseUrl: window.location.origin }),
+      fetch: deps.fetch,
       redirect: "manual",
       cache: "no-store",
       credentials: "same-origin",
     });
-    if (response.type === "opaqueredirect") {
+    if (response?.type === "opaqueredirect") {
       setMarker();
       deps.reload();
     }
@@ -90,9 +90,8 @@ async function probe(): Promise<void> {
 
 /**
  * Called when a same-origin request fails with a `TypeError` (connect
- * failure). Probes once, with the global `fetch` (never the decorated
- * transport, to avoid recursing), for whether the proxy is redirecting to
- * its own login — and if so, reloads the page once.
+ * failure). Probes once through an isolated SDK client and
+ * reloads the page if the proxy redirects to login.
  */
 function notifyFetchFailure(url: string): void {
   if (!deps.isOnline()) return;
