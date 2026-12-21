@@ -200,9 +200,16 @@ pub async fn query(
     Ok(axum::Json(QueryResponse::success(result)))
 }
 
-fn metadata_payload(params: &MetadataParams) -> serde_json::Value {
-    let (start, end) = metadata_window(params);
-    serde_json::json!({ "selectors": params.selectors, "start": start, "end": end })
+fn metadata_payload(params: &MetadataParams) -> Result<serde_json::Value, ApiError> {
+    let end = timestamp_param("end", params.end.as_deref())?.unwrap_or_else(super::now_ns);
+    let start = timestamp_param("start", params.start.as_deref())?
+        .unwrap_or_else(|| end.saturating_sub(HOUR_NS));
+    if end < start {
+        return Err(ApiError::bad_request(
+            "end timestamp must not precede start",
+        ));
+    }
+    Ok(serde_json::json!({ "selectors": params.selectors, "start": start, "end": end }))
 }
 
 /// GET /prometheus/api/v1/labels — metric label names.
@@ -227,7 +234,7 @@ pub async fn labels(
     tenant_ctx: TenantContextExtractor,
     Query(params): Query<MetadataParams>,
 ) -> Result<axum::Json<LabelsResponse>, ApiError> {
-    let payload = metadata_payload(&params);
+    let payload = metadata_payload(&params)?;
     let ticket = format!(
         "query_metric_labels:{}:{}:{payload}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
@@ -266,7 +273,7 @@ pub async fn label_values(
     if name.is_empty() {
         return Err(ApiError::bad_request("label name must not be empty"));
     }
-    let payload = metadata_payload(&params);
+    let payload = metadata_payload(&params)?;
     let ticket = format!(
         "query_metric_label_values:{}:{}:{name}:{payload}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
@@ -286,7 +293,7 @@ pub async fn series(
     if params.selectors.is_empty() {
         return Err(ApiError::bad_request("missing 'match[]' selector"));
     }
-    let payload = metadata_payload(&params);
+    let payload = metadata_payload(&params)?;
     let ticket = format!(
         "query_metric_series:{}:{}:{payload}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
@@ -469,14 +476,6 @@ fn series_from_batches(batches: &[RecordBatch]) -> Vec<HashMap<String, String>> 
     out
 }
 
-/// Resolve a metadata endpoint's `[start, end]` window in nanoseconds,
-/// defaulting to the last hour.
-fn metadata_window(params: &MetadataParams) -> (i64, i64) {
-    let end = parse_timestamp_ns(params.end.as_deref()).unwrap_or_else(super::now_ns);
-    let start = parse_timestamp_ns(params.start.as_deref()).unwrap_or(end - HOUR_NS);
-    (start, end)
-}
-
 /// The `query` parameter, trimmed; a missing or blank one is a 400.
 fn required_query(value: &Option<String>) -> Result<String, ApiError> {
     value
@@ -566,6 +565,29 @@ mod tests {
             params.selectors,
             [r#"reqs{job="api"}"#, r#"reqs{job="web"}"#]
         );
+    }
+
+    #[test]
+    fn metadata_defaults_to_the_hour_before_the_requested_end() {
+        let params = MetadataParams {
+            end: Some("1970-01-01T01:00:00Z".into()),
+            ..Default::default()
+        };
+        let payload = metadata_payload(&params).unwrap();
+        assert_eq!(payload["start"], 0);
+        assert_eq!(payload["end"], HOUR_NS);
+    }
+
+    #[test]
+    fn metadata_accepts_equal_bounds() {
+        let params = MetadataParams {
+            start: Some("1.5".into()),
+            end: Some("1.5".into()),
+            ..Default::default()
+        };
+        let payload = metadata_payload(&params).unwrap();
+        assert_eq!(payload["start"], 1_500_000_000);
+        assert_eq!(payload["end"], 1_500_000_000);
     }
 
     #[test]
@@ -941,6 +963,18 @@ mod tests {
         assert_eq!(values.len(), 1, "{body}");
         assert_eq!(values[0][0].as_f64(), Some(1.0), "{body}");
         assert_eq!(values[0][1], "2", "{body}");
+    }
+
+    #[tokio::test]
+    async fn invalid_metadata_windows_are_bad_data_before_any_querier() {
+        for endpoint in ["labels", "label/job/values", "series"] {
+            for window in ["start=garbage", "end=garbage", "start=2&end=1"] {
+                let uri = format!("/prometheus/api/v1/{endpoint}?match[]=up&{window}");
+                let (status, body) = get_status(&uri).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+                assert_eq!(body["errorType"], "bad_data", "{uri}: {body}");
+            }
+        }
     }
 
     /// The metadata endpoints read their values off the querier's batches.
