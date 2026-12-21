@@ -226,6 +226,24 @@ decision. Headers are omitted when self-monitoring is disabled and on
 `_system` tenant requests. Caller-facing reference:
 [Trace Context on HTTP Responses](../users/response-trace-context.md).
 
+## Flight exceptions
+
+When the querier records a Flight error with `record_span_exception`, it marks
+the span as failed and writes one `ERROR` log with the error text as its body.
+Set `OTEL_SEMCONV_EXCEPTION_SIGNAL_OPT_IN` on the querier (or monolith) before
+starting it to choose where the structured exception appears.
+
+| Value | Span event | Log record |
+| --- | --- | --- |
+| Unset or unrecognized | `exception` with `exception.message` | Plain error log |
+| `logs/dup` | `exception` with `exception.message` | `exception` with `exception.message` |
+| `logs` | None | `exception` with `exception.message` |
+
+For a [phased migration](https://opentelemetry.io/docs/specs/semconv/exceptions/exceptions-logs/),
+start with `logs/dup` and verify that the log's trace and span IDs match the
+failed span. Switch dashboards and alerts to the log record before setting
+`logs`. Counting both signals during the transition counts each failure twice.
+
 ## Renames (breaking for dashboards)
 
 | Old                                                       | New                                                   |
@@ -262,7 +280,7 @@ registry (`weaver registry check`), pins code↔registry drift
 advisory **Weaver Live Check** workflow boots the monolithic binary
 against a `weaver registry live-check` listener and reports findings plus
 `registry_coverage` per PR (hardening to a blocking check is tracked in
-#912; further follow-ups: #915, #916).
+#912, with a further follow-up in #915).
 
 After editing the registry, run `scripts/weaver-registry.sh generate` and
 commit the regenerated `src/common/src/self_monitoring/attribute.rs`. The
