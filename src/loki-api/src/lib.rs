@@ -24,6 +24,9 @@ pub struct QueryResponse {
     /// `"success"` or `"error"`.
     pub status: String,
     pub data: QueryData,
+    /// Non-fatal issues such as ambiguous attribute aliases.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl QueryResponse {
@@ -31,6 +34,7 @@ impl QueryResponse {
     pub fn success(result: QueryResult) -> Self {
         Self {
             status: STATUS_SUCCESS.to_string(),
+            warnings: Vec::new(),
             data: QueryData {
                 result,
                 stats: None,

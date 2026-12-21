@@ -94,11 +94,18 @@ A label name may contain dots (`{k8s.pod.name="checkout-7c9f"}`,
 its real OTel key. Apart from the well-known aliases in the table above
 (`service.name` reaches the `service_name` column), a dotted key resolves
 directly against the attribute maps by exact key — no materialization
-needed. The underscore spelling (`k8s_pod_name`) names a different
-attribute key: it reads the materialized `label_k8s_pod_name` column (see
-below) only when that column was configured for `k8s_pod_name` itself, or is
-a legacy column with no recorded origin key. A column materialized for
-`k8s.pod.name` serves only the dotted spelling, so use the real OTel key.
+needed. The Loki query endpoints also accept an underscore spelling.
+For example, `{http_method="GET"}` matches `http.method` when that is the
+only matching key in the dataset's log attribute statistics and type registry.
+Only dots become underscores. This lookup applies to selectors, pipeline
+label filters, `by` grouping and `label_format` inputs.
+
+An exact key wins. If both `http_method` and `http.method` exist, the
+response includes a top-level `warnings` entry naming the shadowed key.
+If `a.b_c` and `a_b.c` both exist and `a_b_c` does not, the query keeps
+the literal lookup and warns about both candidates. Use the original
+dotted name returned by `detected_fields` to select one explicitly or to
+query a new key before the registry has observed it.
 
 ### Materialized labels
 
@@ -189,10 +196,16 @@ The `ip("...")` filter form is **not** supported yet.
 
 Parser and formatter stages parse — `json`, `logfmt` (with flags),
 `regexp`, `pattern`, `unpack`, `decolorize`, `line_format`,
-`label_format`, `drop`, `keep`, `distinct` — but do **not** themselves
+`drop`, `keep`, `distinct` — but do **not** themselves
 filter rows: they are accepted and pass through. A **label filter** after
 a stage (`| level="error"`, `| status="500"`) does filter, resolving
 labels via the mapping above.
+
+For log streams, `| label_format method=http_method` copies the resolved
+value to a stream label. Simple templates such as
+`| label_format summary="method={{.http_method}}"` interpolate label values.
+Other Go template expressions are left unevaluated. Formatting happens
+after filtering, so the new labels are for display.
 
 Label filters support `=`, `!=`, `=~`, `!~` against columns (including
 materialized labels) and against map-typed attributes, combined with

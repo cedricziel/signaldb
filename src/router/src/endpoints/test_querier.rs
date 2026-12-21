@@ -116,9 +116,16 @@ impl arrow_flight::flight_service_server::FlightService for FakeQuerier {
 /// GET `uri` as tenant `acme`. With a `querier`, one serving that reply is
 /// registered; without, none is.
 pub(super) async fn send(uri: &str, querier: Option<Reply>) -> (StatusCode, serde_json::Value) {
+    send_with_catalog(uri, querier, Catalog::new_in_memory().await.unwrap()).await
+}
+
+pub(super) async fn send_with_catalog(
+    uri: &str,
+    querier: Option<Reply>,
+    catalog: Catalog,
+) -> (StatusCode, serde_json::Value) {
     use common::service_bootstrap::{ServiceBootstrap, ServiceType};
     use tower::ServiceExt;
-    let catalog = Catalog::new_in_memory().await.unwrap();
     let mut config = common::config::Configuration::default();
     config.auth.tenants = vec![common::config::TenantConfig {
         id: "acme".into(),
