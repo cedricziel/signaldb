@@ -101,6 +101,7 @@ dsn = "sqlite://.data/signaldb.db"
 # Make SSO the only door. Only honoured when a provider is configured above
 # (setting it without one is a startup error, so you can't lock everyone out by
 # typo). Does NOT disable API keys, admin_api_key, or the CLI bootstrap path.
+# Cannot be combined with [demo].enabled: the demo account signs in with a password.
 # disable_password_login = false
 #
 # Sign-out of an SSO session also ends the IdP session (OIDC RP-Initiated

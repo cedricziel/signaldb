@@ -16,7 +16,8 @@ Provider endpoints SHALL be resolved through OIDC discovery
 (`.well-known/openid-configuration`) — never configured endpoint-by-endpoint.
 An invalid `[auth.oidc]` section (malformed `issuer_url`, missing
 `client_id`/`client_secret`, `disable_password_login` without a provider,
-unparseable mapping rules) SHALL fail startup with a message naming the
+`disable_password_login` together with `[demo].enabled`, unparseable mapping
+rules) SHALL fail startup with a message naming the
 problem. A discovery document that cannot be fetched or fails validation at
 startup SHALL NOT stop the instance: the instance SHALL start with SSO
 unavailable, log an error naming the issuer, retry discovery in the
@@ -36,6 +37,13 @@ exposed and nothing else changes.
 - **WHEN** the instance starts with `[auth.oidc]` present but invalid — for
   example `disable_password_login = true` with no `issuer_url`
 - **THEN** startup fails with an error naming the offending setting
+
+#### Scenario: Demo mode conflicts with disabled password login
+
+- **WHEN** the instance starts with `[demo].enabled = true` and
+  `[auth.oidc].disable_password_login = true`
+- **THEN** startup fails with an error naming both settings, because the demo
+  account signs in with a password that the second setting refuses
 
 #### Scenario: Unreachable issuer degrades instead of stopping
 

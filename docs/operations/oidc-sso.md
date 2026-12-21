@@ -283,6 +283,10 @@ setting it without a valid `[auth.oidc]` provider is a startup error, so you
 cannot lock every human out by typo. It does not affect API keys, the
 `admin_api_key`, or the CLI bootstrap path.
 
+You can't combine it with [demo mode](demo-mode.md): the demo account signs in
+with a password, so `[demo].enabled = true` together with
+`disable_password_login = true` is a startup error naming both settings.
+
 ## Sign out at the provider too (optional)
 
 By default, **Sign out** ends only the SignalDB session; the user stays signed
@@ -334,7 +338,8 @@ SignalDB distinguishes an operator mistake from an IdP being down:
 
 - **Bad configuration fails startup, naming the setting.** A malformed
   `issuer_url`, a missing `client_id`/`client_secret`,
-  `disable_password_login` without a provider, or `group_mappings` without
+  `disable_password_login` without a provider, `disable_password_login`
+  together with `[demo].enabled`, or `group_mappings` without
   `group_claim` all stop the instance with a message naming the offending
   setting. The fix is local, so failing fast is correct.
 - **An unreachable or invalid issuer does *not* stop the instance.** If

@@ -28,7 +28,9 @@ password = "demo"           # default shown
 ```
 
 `enabled` without `tenant_id` fails config validation at startup — the
-router won't come up half-configured.
+router won't come up half-configured. So does `enabled` together with
+[`[auth.oidc].disable_password_login`](oidc-sso.md#turn-off-password-login-optional),
+which refuses the demo account's password login.
 
 When enabled, the router provisions (and reconciles on every subsequent
 restart) a local user signed in as `username`/`password`:
