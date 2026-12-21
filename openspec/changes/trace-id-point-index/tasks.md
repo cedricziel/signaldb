@@ -21,44 +21,44 @@
 
 ## 2. Schema and config (common)
 
-- [ ] 2.1 Failing test (`cargo test -p common trace_index`): the
-      `trace_index` schema is `trace_id string`, `hour timestamp_ns`,
-      partitioned `truncate(1, trace_id)`, sorted `(trace_id, hour)`, with a
+- [x] 2.1 Failing test (`cargo test -p common trace_index`): the
+      `trace_index` schema uses `trace_id`, `ts_hour` and an identity-partitioned
+      first-digit `prefix` (the pinned writer lacks string truncate), sorted by ID and hour, with a
       bloom filter on `trace_id`. Then add it to `schemas.toml`.
-- [ ] 2.2 Failing test: `[trace_index]` parses `enabled` (default `false`),
+- [x] 2.2 Failing test: `[trace_index]` parses `enabled` (default `false`),
       `hot_window` (humantime, default `2h`) and `refresh_interval` (default
       `1m`), with `SIGNALDB_TRACE_INDEX_*` overrides. Then implement it, and document it in `signaldb.dist.toml`.
 
 ## 3. Writer (writer)
 
-- [ ] 3.1 Failing test (`cargo test -p writer trace_index`): for a batch of
+- [x] 3.1 Failing test (`cargo test -p writer trace_index`): for a batch of
       spans, the writer derives the distinct `(trace_id, hour)` pairs and
       commits them to `trace_index` before it commits `traces`.
-- [ ] 3.2 Failing test: an injected `traces` commit failure after a
+- [x] 3.2 Failing test: an injected `traces` commit failure after a
       successful index commit leaves the index superset. A WAL replay commits
       the data, and the index has duplicate rows, not missing ones.
-- [ ] 3.3 Failing test: an injected index commit failure fails the cycle
+- [x] 3.3 Failing test: an injected index commit failure fails the cycle
       before any `traces` commit, and replay recovers.
-- [ ] 3.4 Failing test (`cargo test -p writer reconcile`): when the index
+- [x] 3.4 Failing test (`cargo test -p writer reconcile`): when the index
       is enabled, the reconciler creates and activates `trace_index` wherever
       it ensures `traces`, and sets `active_since = T` and
       `complete_from = ceil_hour(T + refresh_interval)`. An activation at
       14:40 with `R = 1m` gives a watermark of 15:00, not 14:00.
-- [ ] 3.5 Failing test: a writer runs D2 only while the table is active. It
+- [x] 3.5 Failing test: a writer runs D2 only while the table is active. It
       sees activation and deactivation within `refresh_interval`.
       Reactivation resets `complete_from` and `seeded`.
 
 ## 4. Compactor (compactor)
 
-- [ ] 4.1 Failing test (`cargo test -p compactor trace_index`): a shard
+- [x] 4.1 Failing test (`cargo test -p tests-integration --test integration compactor::trace_index`): a shard
       rewrite dedups rows, drops hours older than the retention cutoff, sorts
       by `(trace_id, hour)`, and leaves untouched any writer file younger than
       the settle age that was appended concurrently.
-- [ ] 4.2 Failing test: the backfill job indexes closed `traces` hours older
+- [x] 4.2 Failing test: the backfill job indexes closed `traces` hours older
       than `complete_from`, newest first. It lowers the watermark in the same
       commit as each hour's rows, and stops at the retention cutoff. A crash
       mid-run leaves the watermark at the last complete hour.
-- [ ] 4.3 Failing test: the seed step indexes data files added before
+- [x] 4.3 Failing test: the seed step indexes data files added before
       `T + R` whose `timestamp` upper bound reaches `complete_from`, including
       a future-dated span, then sets `seeded`. The querier ignores the index
       until `seeded` is set.
@@ -95,10 +95,10 @@
 
 ## 7. Docs and skills
 
-- [ ] 7.1 `docs/operations/table-provisioning.md`: document `trace_index` and
+- [x] 7.1 `docs/operations/table-provisioning.md`: document `trace_index` and
       its lifecycle.
-- [ ] 7.2 `docs/architecture/` storage layout: document the companion table,
+- [x] 7.2 `docs/architecture/` storage layout: document the companion table,
       index-first ordering, and the watermark.
-- [ ] 7.3 `docs/users/querying-ir.md` (if 6.1 lands) and the
+- [x] 7.3 `docs/users/querying-ir.md` (if 6.1 lands) and the
       `storage-layout` skill.
 - [ ] 7.4 Ticks and notes on #880, plus a pointer from #936 for the sort lever.

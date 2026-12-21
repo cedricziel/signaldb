@@ -39,6 +39,10 @@ and deployment sizing/capacity planning.
 
 ## Gotchas not fully covered by the docs
 
+- For trace index coverage, verify the pinned traces snapshot against
+  a subsequently loaded companion with `trace_index::covers`. The time
+  watermark alone cannot detect an old writer or a recreated table.
+
 - Keep the trace index append and catalog verification ahead of the span
   commit. Its `prefix` is a materialized partition key while the Iceberg
   writer lacks string truncate. Preserve timestamp-first ordering on traces.

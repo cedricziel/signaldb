@@ -57,9 +57,10 @@ caching, bloom pruning and snapshot pinning apply to it unchanged.
 ```
 trace_index
   trace_id   string        required   -- hex, as in traces.trace_id
-  hour       timestamp_ns  required   -- span start truncated to the hour (UTC)
-partition:   truncate(1, trace_id)    -- 16 shards by first hex digit
-sort order:  trace_id, hour
+  ts_hour    timestamp_ns  required   -- span start truncated to the hour (UTC)
+  prefix     string        required   -- first hex digit
+partition:   identity(prefix)        -- 16 shards for canonical IDs
+sort order:  trace_id, ts_hour
 bloom:       trace_id
 ```
 
@@ -68,12 +69,10 @@ which matches the `Hour(timestamp)` partitioning of `traces`. The `hour`
 value is the same hour the span's row lands in, so `hour IN (...)` maps
 directly to `timestamp` partition pruning.
 
-`truncate(1, trace_id)` is a native Iceberg transform, so no computed column
-is needed. Shard count can grow later through partition-spec evolution, for
-example to `truncate(2)` for 256 shards, without rewriting old files. The
-default is 16 rather than the 256 the bench used, because the writer writes
-one file per shard per commit (D3). At 16 shards a low-volume dataset ends up
-with 16 files after compaction rather than 256.
+The pinned writer only supports integer truncation. Materialize the first
+hex digit and use Iceberg timestamp precision (microseconds) for `ts_hour`.
+Each occupied shard adds a file per commit. Expansion to 256 shards
+requires operator-run partition evolution with compatible readers and writers.
 
 Rejected: span counts or min/max timestamps per row. They make dedup a merge
 instead of a distinct, and the lookup never needs them.
@@ -173,47 +172,24 @@ range are unchanged).
 
 ### D6: Activation, coverage watermark and backfill
 
-Whether a dataset's index is live is a property of the `trace_index` table,
-not of each process's config. A per-process flag would let writers disagree
-during a rolling restart or after an off/on toggle, and a span committed by a
-writer that skipped D2 would sit in an hour the querier trusts.
+The reconciler creates the table with `active_since = T`,
+`complete_from = ceil_hour(T + refresh_interval)` and `seeded = false`.
+Deactivation clears the activation time. Reactivation starts a fresh
+coverage interval and clears the previous seed and snapshot anchor.
 
-- **Activation.** `signaldb.trace_index.active_since = T` is written in one
-  commit when the index is turned on, by the reconciler for new datasets
-  when `[trace_index].enabled` is set, or by an admin call. Writers re-read
-  the table's metadata at least every `R`
-  (`[trace_index].refresh_interval`, default 1m), and they run D2 whenever
-  the table is active. After `T + R`, every span commit goes through D2.
-- **Watermark.** `signaldb.trace_index.complete_from` starts at
-  `ceil_hour(T + R)`. It is the first whole hour that starts after every
-  writer is guaranteed to be indexing. A creation-hour watermark would be
-  wrong: spans committed between the top of that hour and `T` were never
-  indexed, but the querier would trust the hour.
-- **Seed.** Spans committed before `T + R` can still carry an event hour at
-  or after `complete_from` because of clock skew or future-dated
-  timestamps. The compactor's first backfill step therefore indexes every
-  `traces` data file added before `T + R` whose `timestamp` upper bound
-  (from file statistics) reaches `complete_from`. It then sets
-  `signaldb.trace_index.seeded = true`. The querier uses the index only once
-  `seeded` is true (D5 falls back otherwise).
-- **Deactivation and reactivation.** Deactivating clears `active_since`.
-  The querier stops trusting the index at once, and writers stop D2 within
-  `R`. Reactivating is a fresh activation: it sets a new `T`, resets
-  `complete_from` to `ceil_hour(T + R)` and resets `seeded` to false. Hours
-  written while the index was off are below the new watermark, so they fall
-  back to the direct scan until backfill reaches them. Old rows stay as
-  harmless supersets and are deduplicated at compaction.
-
-**Backfill** is a compactor job. It walks closed `traces` hour partitions
-older than `complete_from`, newest first. For each partition it appends the
-partition's distinct `(trace_id, hour)` pairs, then lowers `complete_from`
-to that hour in the same `trace_index` commit, using the property update and
-the append as one Iceberg transaction on one table. A crash between hours
-leaves the watermark at the last fully indexed hour.
-
-Backfill stops at the retention cutoff. It is opt-in per run (`compact_run`
-style trigger) in the first release, and becomes automatic once the write
-cost (D3) is measured.
+The compactor pins the source snapshot before loading the companion.
+It seeds all current and future event hours in that snapshot plus the
+newest older populated hour, then backfills one older populated hour per
+cycle under a dataset lease. A single Iceberg transaction publishes rows,
+the lower boundary and the covered trace snapshot ID. Index-enabled
+writers check activation on each write and attest the companion UUID on
+their trace snapshots. This replaces reliance on a refresh deadline.
+A missing or untagged descendant forces a fresh seed and a direct scan
+until then, even when a disabled writer commits a future-dated span.
+The lower boundary also advances before retention can discard postings,
+so late spans beyond the cutoff remain reachable by direct scan.
+Maintenance runs automatically when the measured, opt-in feature is
+enabled. No extra trigger is needed.
 
 Late spans need no special case. A span arriving days late is still written
 through D2, its `(trace_id, hour)` row lands in its event hour, and the

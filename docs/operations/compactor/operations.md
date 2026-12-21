@@ -72,6 +72,31 @@ target_partitions` (default `1`): the sorters share the one budget, so
 >
 > **Default behavior:** The compactor and retention enforcement are **enabled by default** with `dry_run = false` and a 30-day retention period for traces, logs, metrics, and profiles. A default deployment deletes data older than 30 days. To keep data indefinitely, set `[compactor.retention].enabled = false`; to keep it longer, raise the per-signal durations. Orphan cleanup is also **enabled by default** with `dry_run = false` and physically reclaims files no retained snapshot references — data Parquet and unreferenced metadata files (old metadata.json versions, expired snapshots' manifests) alike; set `[compactor.orphan_cleanup].enabled = false` to opt out or `dry_run = true` to observe first.
 
+## Trace index maintenance
+
+When `[trace_index].enabled` is true, each compaction cycle takes a
+dataset lease for `trace_index` before planning regular signal jobs. Leave
+the feature disabled unless you accept the measured [ingest
+cost](../../contributing/benchmarking.md#index-ingest-cost).
+
+On the first pass, the compactor indexes the current and future event
+hours plus the newest closed hour with data. Each subsequent pass covers
+one older populated hour down to the effective trace retention cutoff.
+The index snapshot publishes the postings and coverage boundary together.
+An interrupted pass can retry without losing coverage.
+
+Each prefix shard becomes eligible for rewriting when at least
+`compactor.file_count_threshold` files have settled for ten minutes, or
+when file statistics show expired postings. Rewriting removes duplicate
+trace and hour pairs. Retention uses the trace policy including grace,
+rounded down to a UTC hour. Disabling retention or using retention dry run
+keeps all hours. Snapshot expiration preserves the snapshots needed to
+check file age. Orphan cleanup includes the companion table.
+
+Budget memory for the distinct postings in the seed or one shard. The
+compactor reads one Parquet file at a time and holds those pairs in memory.
+A large number of future-dated spans can increase the first pass cost.
+
 ## Enabling Retention Enforcement
 
 ### Step 1: Plan Your Retention Policies
