@@ -1537,8 +1537,8 @@ impl GitHubAppConfig {
             use rsa::pkcs1::DecodeRsaPrivateKey;
             use rsa::pkcs8::DecodePrivateKey;
             let pem = self.private_key_pem()?;
-            rsa::RsaPrivateKey::from_pkcs1_pem(&pem)
-                .or_else(|_| rsa::RsaPrivateKey::from_pkcs8_pem(&pem))
+            rsa::PrivateKey::from_pkcs1_pem(&pem)
+                .or_else(|_| rsa::PrivateKey::from_pkcs8_pem(&pem))
                 .map_err(|e| format!("[github].private_key is not a valid RSA private key: {e}"))?;
         }
         if self.client_id.trim().is_empty() {
