@@ -6211,6 +6211,58 @@
         ]
       }
     },
+    "/ui/session/oidc/{provider}/backchannel-logout": {
+      "post": {
+        "tags": [
+          "tenants"
+        ],
+        "summary": "POST /ui/session/oidc/{provider}/backchannel-logout",
+        "description": "OpenID Connect Back-Channel Logout 1.0: the provider posts a signed\nlogout token and the sessions it names are revoked. Unauthenticated; the\ntoken is the credential, verified against this provider's keys, issuer and\nclient ID before anything is revoked. A valid token naming no session is\na `200` no-op.",
+        "operationId": "session_oidc_backchannel_logout",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Id of the configured OIDC provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Form carrying the `logout_token`",
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/BackchannelLogoutForm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The sessions the token names (possibly none) are revoked"
+          },
+          "400": {
+            "description": "The body or token is invalid; the same `{\"error\":\"invalid_request\",\"error_description\":\"invalid logout token\"}` answer for every failed check, including a replayed token"
+          },
+          "404": {
+            "description": "OIDC is not configured, or no provider has this id"
+          },
+          "500": {
+            "description": "Revoking the sessions failed; the provider may retry the same token"
+          },
+          "503": {
+            "description": "The provider is not discovered yet or its keys cannot be fetched, so the token cannot be verified; the provider may retry"
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/ui/session/oidc/{provider}/callback": {
       "get": {
         "tags": [
@@ -6806,6 +6858,19 @@
               "$ref": "#/components/schemas/TableInfo"
             },
             "description": "All table schema types SignalDB knows how to provision."
+          }
+        }
+      },
+      "BackchannelLogoutForm": {
+        "type": "object",
+        "description": "Form body of `POST /ui/session/oidc/{provider}/backchannel-logout`.",
+        "required": [
+          "logout_token"
+        ],
+        "properties": {
+          "logout_token": {
+            "type": "string",
+            "description": "The signed logout token (a JWT) the provider issued."
           }
         }
       },

@@ -46,8 +46,9 @@ cache.
    without `sid`, every row matching issuer and `sub`.
 5. **Unknown sessions answer `200`.** The provider cannot act on a "not
    found", and a distinct answer would leak which sessions exist.
-6. **Replay cache.** An LRU of `(issuer, jti)` with 10,000 entries per router
-   process, each kept for the `iat` acceptance window. A replay answers
+6. **Replay cache.** An LRU of `jti` values with 10,000 entries per provider
+   in each router process, each kept for the `iat` acceptance window plus
+   the clock-skew leeway. A replay answers
    `400`. Revocation is idempotent, so a replay on another router replica or
    after a restart only repeats a revocation.
 7. **Errors.** `400 {"error": "invalid_request", "error_description": ...}`

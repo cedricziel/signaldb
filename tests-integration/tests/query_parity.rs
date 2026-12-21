@@ -60,6 +60,10 @@ const EXCLUDED: &[(&str, &str)] = &[
         "browser OIDC SSO redirect flow for one of several providers (change: oidc-multiple-providers) — UI/HTTP-only, no CLI command or MCP tool makes sense",
     ),
     (
+        "session_oidc_backchannel_logout",
+        "OIDC back-channel logout called by the identity provider with a signed logout token (change: oidc-backchannel-logout) — no CLI command or MCP tool makes sense",
+    ),
+    (
         "github_callback",
         "browser redirect completing the GitHub App install flow, bound to the admin's session cookie (change: github-app-source-context) — no CLI command or MCP tool makes sense",
     ),

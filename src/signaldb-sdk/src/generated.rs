@@ -374,6 +374,17 @@ pub mod types {
             Default::default()
         }
     }
+    ///Form body of `POST /ui/session/oidc/{provider}/backchannel-logout`.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+    pub struct BackchannelLogoutForm {
+        ///The signed logout token (a JWT) the provider issued.
+        pub logout_token: ::std::string::String,
+    }
+    impl BackchannelLogoutForm {
+        pub fn builder() -> builder::BackchannelLogoutForm {
+            Default::default()
+        }
+    }
     ///`CanonicalType`
     #[derive(
         ::serde::Deserialize,
@@ -7969,6 +7980,46 @@ pub mod types {
             fn from(value: super::AvailableSchemasResponse) -> Self {
                 Self {
                     schemas: Ok(value.schemas),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct BackchannelLogoutForm {
+            logout_token: ::std::result::Result<::std::string::String, ::std::string::String>,
+        }
+        impl ::std::default::Default for BackchannelLogoutForm {
+            fn default() -> Self {
+                Self {
+                    logout_token: Err("no value supplied for logout_token".to_string()),
+                }
+            }
+        }
+        impl BackchannelLogoutForm {
+            pub fn logout_token<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.logout_token = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for logout_token: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<BackchannelLogoutForm> for super::BackchannelLogoutForm {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: BackchannelLogoutForm,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    logout_token: value.logout_token?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::BackchannelLogoutForm> for BackchannelLogoutForm {
+            fn from(value: super::BackchannelLogoutForm) -> Self {
+                Self {
+                    logout_token: Ok(value.logout_token),
                 }
             }
         }
@@ -26568,6 +26619,29 @@ impl Client {
     pub fn session_oidc_start(&self) -> builder::SessionOidcStart<'_> {
         builder::SessionOidcStart::new(self)
     }
+    /**POST /ui/session/oidc/{provider}/backchannel-logout
+
+    OpenID Connect Back-Channel Logout 1.0: the provider posts a signed
+    logout token and the sessions it names are revoked. Unauthenticated; the
+    token is the credential, verified against this provider's keys, issuer and
+    client ID before anything is revoked. A valid token naming no session is
+    a `200` no-op.
+
+    Sends a `POST` request to `/ui/session/oidc/{provider}/backchannel-logout`
+
+    Arguments:
+    - `provider`: Id of the configured OIDC provider
+    - `body`: Form carrying the `logout_token`
+    ```ignore
+    let response = client.session_oidc_backchannel_logout()
+        .provider(provider)
+        .body(body)
+        .send()
+        .await;
+    ```*/
+    pub fn session_oidc_backchannel_logout(&self) -> builder::SessionOidcBackchannelLogout<'_> {
+        builder::SessionOidcBackchannelLogout::new(self)
+    }
     /**GET /ui/session/oidc/{provider}/callback
 
     [`callback`] for the provider with the given id; 404 for an unknown id.
@@ -34400,6 +34474,99 @@ pub mod builder {
             }
         }
     }
+    /**Builder for [`Client::session_oidc_backchannel_logout`]
+
+    [`Client::session_oidc_backchannel_logout`]: super::Client::session_oidc_backchannel_logout*/
+    #[derive(Debug, Clone)]
+    pub struct SessionOidcBackchannelLogout<'a> {
+        client: &'a super::Client,
+        provider: Result<::std::string::String, String>,
+        body: Result<types::builder::BackchannelLogoutForm, String>,
+    }
+    impl<'a> SessionOidcBackchannelLogout<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                provider: Err("provider was not initialized".to_string()),
+                body: Ok(::std::default::Default::default()),
+            }
+        }
+        pub fn provider<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<::std::string::String>,
+        {
+            self.provider = value.try_into().map_err(|_| {
+                "conversion to `:: std :: string :: String` for provider failed".to_string()
+            });
+            self
+        }
+        pub fn body<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<types::BackchannelLogoutForm>,
+            <V as std::convert::TryInto<types::BackchannelLogoutForm>>::Error: std::fmt::Display,
+        {
+            self.body = value.try_into().map(From::from).map_err(|s| {
+                format!(
+                    "conversion to `BackchannelLogoutForm` for body failed: {}",
+                    s
+                )
+            });
+            self
+        }
+        pub fn body_map<F>(mut self, f: F) -> Self
+        where
+            F: std::ops::FnOnce(
+                    types::builder::BackchannelLogoutForm,
+                ) -> types::builder::BackchannelLogoutForm,
+        {
+            self.body = self.body.map(f);
+            self
+        }
+        ///Sends a `POST` request to `/ui/session/oidc/{provider}/backchannel-logout`
+        pub async fn send(self) -> Result<ResponseValue<()>, Error<()>> {
+            let Self {
+                client,
+                provider,
+                body,
+            } = self;
+            let provider = provider.map_err(Error::InvalidRequest)?;
+            let body = body
+                .and_then(|v| types::BackchannelLogoutForm::try_from(v).map_err(|e| e.to_string()))
+                .map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/ui/session/oidc/{}/backchannel-logout",
+                client.baseurl,
+                encode_path(&provider.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .post(url)
+                .form_urlencoded(&body)?
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "session_oidc_backchannel_logout",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => Ok(ResponseValue::empty(response)),
+                400u16 => Err(Error::ErrorResponse(ResponseValue::empty(response))),
+                404u16 => Err(Error::ErrorResponse(ResponseValue::empty(response))),
+                500u16 => Err(Error::ErrorResponse(ResponseValue::empty(response))),
+                503u16 => Err(Error::ErrorResponse(ResponseValue::empty(response))),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
     /**Builder for [`Client::session_oidc_provider_callback`]
 
     [`Client::session_oidc_provider_callback`]: super::Client::session_oidc_provider_callback*/
@@ -34665,6 +34832,7 @@ pub const OPERATIONS: &[&str] = &[
     "search_tag_values_v2",
     "search_tags",
     "search_tags_v2",
+    "session_oidc_backchannel_logout",
     "session_oidc_callback",
     "session_oidc_provider_callback",
     "session_oidc_provider_start",

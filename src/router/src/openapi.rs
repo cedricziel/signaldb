@@ -138,6 +138,7 @@ impl Modify for ClosedIrVariants {
         crate::endpoints::oidc::callback,
         crate::endpoints::oidc::provider_start,
         crate::endpoints::oidc::provider_callback,
+        crate::endpoints::oidc::provider_backchannel_logout,
         crate::endpoints::session::connection_info,
         crate::endpoints::session::login_config,
         crate::endpoints::session::create_session,
@@ -271,6 +272,7 @@ impl Modify for ClosedIrVariants {
         crate::endpoints::session::ConnectionOtelEnv,
         // Login-page probe and session introspection (change: dedicated-login-page)
         crate::endpoints::session::LoginConfigResponse,
+        crate::endpoints::oidc::BackchannelLogoutForm,
         crate::endpoints::session::OidcLoginConfig,
         crate::endpoints::session::CurrentSessionResponse,
         crate::endpoints::session::SessionUser,
@@ -604,6 +606,7 @@ mod tests {
             ("/ui/session/config", "get"),
             ("/ui/session/oidc/start", "get"),
             ("/ui/session/oidc/callback", "get"),
+            ("/ui/session/oidc/{provider}/backchannel-logout", "post"),
         ] {
             let operation = spec
                 .pointer(&format!("/paths/{}/{method}", path.replace('/', "~1")))

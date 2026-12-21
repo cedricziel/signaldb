@@ -17,7 +17,7 @@ SignalDB can act as an OIDC **relying party** against one or more identity
 providers, so humans sign in to the Explore UI with your IdP instead of a
 SignalDB password. This guide covers provider configuration, the reverse-proxy
 redirect-URL caveat, running several providers side by side, the just-in-time allowlist, group-to-role mapping,
-provider logout, degraded-startup behaviour, and rollback.
+provider logout, back-channel logout, degraded-startup behaviour, and rollback.
 
 SSO is a UI + HTTP surface only: it authenticates browser sessions (and, for
 free, the MCP OAuth consent flow that rides a browser session). API keys, the
@@ -363,11 +363,11 @@ userinfo response in the provider's client settings instead.
 By default SignalDB sends a plain authorization request and accepts whatever
 login the IdP performed. Three optional settings tighten that:
 
-| Setting | Sent as | What SignalDB enforces |
-|---|---|---|
-| `prompt` | `prompt` | Nothing. The IdP applies it. Allowed values: `login`, `consent`, `select_account`. |
-| `max_age_secs` | `max_age` | The ID token must carry an `auth_time` no older than `max_age_secs` plus 30 seconds of clock skew. |
-| `acr_values` | `acr_values` | The ID token's `acr` must be one of the listed values. |
+| Setting        | Sent as      | What SignalDB enforces                                                                             |
+| -------------- | ------------ | -------------------------------------------------------------------------------------------------- |
+| `prompt`       | `prompt`     | Nothing. The IdP applies it. Allowed values: `login`, `consent`, `select_account`.                 |
+| `max_age_secs` | `max_age`    | The ID token must carry an `auth_time` no older than `max_age_secs` plus 30 seconds of clock skew. |
+| `acr_values`   | `acr_values` | The ID token's `acr` must be one of the listed values.                                             |
 
 For example, to require MFA and a login within the last 15 minutes:
 
@@ -455,6 +455,57 @@ How it behaves:
 Env vars: `SIGNALDB__AUTH__OIDC__LOGOUT_AT_PROVIDER`,
 `SIGNALDB__AUTH__OIDC__POST_LOGOUT_REDIRECT_URL`.
 
+## Let the provider end SignalDB sessions (back-channel logout)
+
+With OpenID Connect Back-Channel Logout 1.0, the IdP tells SignalDB when a
+user signs out there, and SignalDB ends that user's UI sessions. There is no
+setting to enable: the endpoint does nothing until you register it at the
+provider.
+
+Register this URL in the provider's back-channel logout URI setting
+(`backchannel_logout_uri` in client registration), once per provider:
+
+```
+{[public].api_url}/ui/session/oidc/{id}/backchannel-logout
+```
+
+A single `[auth.oidc]` block is provider `default`, so its URL is
+`{[public].api_url}/ui/session/oidc/default/backchannel-logout`. Unlike the
+callback, this path has no unprefixed form. If the provider offers
+`backchannel_logout_session_required`, either value works.
+
+The router must be reachable from the provider: the IdP posts to it
+server-to-server, not through the user's browser.
+
+How it behaves:
+
+- **Verified before anything is revoked.** The provider posts a signed logout
+  token. SignalDB checks the signature against that provider's keys, with the
+  same algorithms it accepts for ID tokens (never `none` or HS256/384/512). It
+  also requires `iss` to be the provider's issuer, `aud` to contain its
+  `client_id`, `iat` to be at most 10 minutes old, a `jti`, the back-channel
+  logout event in `events`, no `nonce`, and `sid` or `sub`.
+- **`sid` narrows it to one session.** A token with `sid` revokes only the
+  session the provider created with that `sid`. Without `sid`, it revokes
+  every session that user signed in to through that provider.
+- **Answers.** `200` when the token is valid, even if no session matches.
+  `400` when it isn't. The response doesn't say which check failed; the router
+  logs that as a warning. An unknown provider id answers `404`, and a provider
+  whose discovery hasn't succeeded, or whose keys can't be fetched, answers
+  `503`.
+- **Replay protection is per router process.** Each router remembers the
+  10,000 most recent token IDs per provider and rejects a repeat with `400`. A replay that
+  reaches another router replica, or arrives after a restart, only repeats a
+  revocation that already happened.
+
+Limits:
+
+- **Older sessions can't be matched.** SSO sessions created before upgrading
+  to this version record no `sid` or subject. They end at their normal
+  expiry.
+- **UI sessions only.** API keys and OAuth access tokens issued to MCP clients
+  stay valid.
+
 ## Startup and degraded behaviour
 
 Each provider goes through this on its own. SignalDB distinguishes an operator mistake from an IdP being down:
@@ -465,7 +516,7 @@ Each provider goes through this on its own. SignalDB distinguishes an operator m
   together with `[demo].enabled`, or `group_mappings` without
   `group_claim` all stop the instance with a message naming the offending
   setting. The fix is local, so failing fast is correct.
-- **An unreachable or invalid issuer does *not* stop the instance.** If
+- **An unreachable or invalid issuer does _not_ stop the instance.** If
   discovery can't be fetched or fails validation at startup (issuer down, DNS,
   TLS, a bad discovery document), the instance still comes up with that
   provider marked **unavailable**: the login-configuration probe
@@ -514,7 +565,7 @@ entries and redeploy — zero behaviour change
 otherwise. SSO-only users then fall back to an admin setting them a password;
 mapped memberships remain until an admin removes them.
 
-> **Before rolling back to an *older binary*, delete the mapped membership
+> **Before rolling back to an _older binary_, delete the mapped membership
 > rows first.** The current schema keys `tenant_memberships` on
 > `(user_id, tenant_id, granted_by)`, so a local grant and a mapped grant for
 > the same user/tenant coexist as separate rows. An older binary keys on
