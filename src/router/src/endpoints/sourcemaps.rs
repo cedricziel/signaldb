@@ -138,17 +138,29 @@ pub async fn upload_sourcemap(
     let permit = DECODERS.try_acquire().map_err(|_| unavailable())?;
     let stripped = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        Map::parse(&body)?.stripped().filter(|v| v.len() <= LIMIT)
+        prepare(&body, LIMIT)
     })
     .await
-    .map_err(|_| unavailable())?
-    .ok_or_else(|| ApiError::bad_request("invalid or unsupported v3 source map"))?;
+    .map_err(|_| unavailable())??;
     store(&state, &ctx)
         .ok_or_else(unavailable)?
         .put(&key(&ctx, &params.release, &bundle), stripped.into())
         .await
         .map_err(|_| unavailable())?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn prepare(body: &[u8], limit: usize) -> Result<Vec<u8>, ApiError> {
+    let stripped = Map::parse(body)
+        .and_then(|map| map.stripped())
+        .ok_or_else(|| ApiError::bad_request("invalid or unsupported v3 source map"))?;
+    if stripped.len() > limit {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "stripped source map exceeds storage limit",
+        ));
+    }
+    Ok(stripped)
 }
 
 fn asset_name(path: &str) -> Option<&str> {

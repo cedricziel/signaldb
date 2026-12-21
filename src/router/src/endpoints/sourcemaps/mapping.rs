@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 struct Raw {
     version: u8,
-    #[serde(deserialize_with = "strings")]
+    #[serde(deserialize_with = "strings::<_, true>")]
     sources: Vec<String>,
-    #[serde(default, deserialize_with = "strings")]
+    #[serde(default, deserialize_with = "strings::<_, false>")]
     names: Vec<String>,
     mappings: String,
     #[serde(default)]
@@ -19,17 +19,26 @@ struct Raw {
 
 // Enforce the limit while reading. Millions of empty JSON strings can
 // otherwise allocate many times the body limit before validation runs.
-fn strings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+fn strings<'de, D: serde::Deserializer<'de>, const NULLABLE: bool>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
     use serde::de::{Error, SeqAccess, Visitor};
-    struct Strings;
-    impl<'de> Visitor<'de> for Strings {
+    struct Strings<const NULLABLE: bool>;
+    impl<'de, const NULLABLE: bool> Visitor<'de> for Strings<NULLABLE> {
         type Value = Vec<String>;
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("a bounded source or symbol list")
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut values = Vec::new();
-            while let Some(text) = seq.next_element::<String>()? {
+            while let Some(text) = seq.next_element::<Option<String>>()? {
+                // Empty paths already resolve to unmapped frames. Keep one slot
+                // for each null source so later source deltas still line up.
+                let text = match text {
+                    Some(text) => text,
+                    None if NULLABLE => String::new(),
+                    None => return Err(A::Error::custom("null symbol")),
+                };
                 if values.len() >= 200_000 || !safe_text(&text) {
                     return Err(A::Error::custom("invalid source or symbol"));
                 }
@@ -38,7 +47,7 @@ fn strings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Stri
             Ok(values)
         }
     }
-    deserializer.deserialize_seq(Strings)
+    deserializer.deserialize_seq(Strings::<NULLABLE>)
 }
 
 struct Segment {
@@ -107,9 +116,6 @@ impl Map {
                 let mut count = 0;
                 while bytes.len() != 0 {
                     let change = delta(&mut bytes)?;
-                    if count == 0 && change < 0 {
-                        return None;
-                    }
                     let field = running.get_mut(count)?;
                     *field += change;
                     if !(0..i64::from(u32::MAX)).contains(field) {
@@ -136,6 +142,9 @@ impl Map {
                 });
             }
         }
+        // Decode in wire order before ordering positions for binary search.
+        // Stable sorting preserves precedence at identical positions.
+        segments.sort_by_key(|s| s.generated);
         Some(Self { raw, segments })
     }
 

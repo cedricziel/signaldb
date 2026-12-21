@@ -206,3 +206,29 @@ async fn shipped_assets_only_apply_to_the_configured_frontend_release_and_datase
         assert_eq!(bytes.as_deref(), matched.then_some(MAP));
     }
 }
+
+#[test]
+fn nullable_sources_keep_their_indices_after_storage() {
+    let map =
+        Map::parse(br#"{"version":3,"sources":["a.ts",null,"b.ts"],"mappings":"AAAA,CCAA,CCAA"}"#)
+            .unwrap();
+    let stored = Map::parse(&map.stripped().unwrap()).unwrap();
+    assert_eq!(stored.lookup(1, 1), Some(("a.ts:1:1".into(), None)));
+    assert_eq!(stored.lookup(1, 2), None);
+    assert_eq!(stored.lookup(1, 3), Some(("b.ts:1:1".into(), None)));
+    assert!(Map::parse(br#"{"version":3,"sources":[],"names":[null],"mappings":""}"#).is_none());
+}
+
+#[test]
+fn out_of_order_positions_use_deltas_in_encoded_order() {
+    let map = Map::parse(br#"{"version":3,"sources":["a.ts"],"mappings":"CAAA,DAAC"}"#).unwrap();
+    assert_eq!(map.lookup(1, 1), Some(("a.ts:1:2".into(), None)));
+    assert_eq!(map.lookup(1, 2), Some(("a.ts:1:1".into(), None)));
+}
+
+#[test]
+fn stripped_map_over_limit_is_a_size_error() {
+    let body = br#"{"version":3,"sources":["a.ts"],"mappings":"AAAA"}"#;
+    let err = prepare(body, body.len()).unwrap_err();
+    assert_eq!(err.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
