@@ -134,14 +134,20 @@ curl -sG http://localhost:3000/prometheus/api/v1/query \
 curl -sG http://localhost:3000/prometheus/api/v1/labels ...
 # values of one label
 curl -sG http://localhost:3000/prometheus/api/v1/label/__name__/values ...
-# series ({__name__, job}) matching a selector
+# complete label sets matching a selector
 curl -sG http://localhost:3000/prometheus/api/v1/series \
   --data-urlencode 'match[]=http_requests_total' ...
 ```
 
+Discovery covers gauges, sums, histograms and exponential histograms. Each
+endpoint returns up to 1,000 distinct results. Repeated samples count once.
+For example, two samples from the same `service_name` with different `code`
+values appear as separate series. Resource labels use the same names as query
+results, such as `resource.zone`. You can still select a service with `job`.
+
 All three endpoints accept repeated `match[]` parameters. A series matches if it
 satisfies any selector. For example, `match[]=reqs{code="500"}` on
-`/label/job/values` lists only jobs with matching samples in the window.
+`/label/service_name/values` lists only services with matching samples in the window.
 `/series` requires at least one selector. Omitting selectors on either label
 endpoint searches all series in the window.
 
