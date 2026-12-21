@@ -2611,7 +2611,10 @@ export type QueryIrRequest = {
      * Ordered transform stages.
      */
     pipeline?: Array<IrStage>;
-    range: QueryRange;
+    /**
+     * Required except for a trace result with a single trace ID equality.
+     */
+    range?: QueryRange;
     /**
      * Declared result envelope: `rows`, `series`, `table`, `heatmap`,
      * (for the `profiles` source only) `flamegraph`, (for the `traces`

@@ -224,59 +224,61 @@ describe("traceFromIrResponses", () => {
 });
 
 describe("fetchTraceDetail", () => {
-  it("retries with a wide window when the trace is outside the viewer's range", async () => {
+  it("uses a single range-free trace lookup and bounds the profile query", async () => {
     client.setConfig({ baseUrl: "http://localhost" });
     const bodies: unknown[] = [];
-    const fetchMock = vi.fn(async (req: Request) => {
-      const body = await req.clone().json();
-      bodies.push(body);
-      // First spans query (viewer range) is empty; the wide retry finds it.
-      const empty = body.from === "traces" && bodies.length === 1;
-      const payload =
-        body.from === "profiles"
-          ? PROFILES_RES
-          : empty
-            ? { ...SPANS_RES, rows: [] }
-            : SPANS_RES;
-      return new Response(JSON.stringify(payload), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const trace = await fetchTraceDetail("t1cafe", RANGE, 5_000_000);
-    expect(trace?.spans).toHaveLength(2);
-    const spanDocs = bodies.filter(
-      (b) => (b as { from: string }).from === "traces",
-    ) as { range: { from: string; to: string } }[];
-    expect(spanDocs).toHaveLength(2);
-    expect(spanDocs[0]!.range).toEqual({
-      from: "1000000000000",
-      to: "2000000000000",
-    });
-    // Wide retry: 30 days back from "now", to now.
-    expect(BigInt(spanDocs[1]!.range.from)).toBeLessThan(
-      BigInt(spanDocs[0]!.range.from),
+    const spans = SPANS_RES.rows.map((row) =>
+      Object.fromEntries(
+        SPANS_RES.columns.map(({ name }, i) => [name, row[i]]),
+      ),
     );
-    expect(spanDocs[1]!.range.to).toBe("5000000000000");
-  });
-
-  it("returns undefined when even the wide window has no spans", async () => {
-    client.setConfig({ baseUrl: "http://localhost" });
     vi.stubGlobal(
       "fetch",
       vi.fn(async (req: Request) => {
         const body = await req.clone().json();
+        bodies.push(body);
         const payload =
-          body.from === "profiles" ? PROFILES_RES : { ...SPANS_RES, rows: [] };
+          body.from === "profiles"
+            ? PROFILES_RES
+            : {
+                result: "trace",
+                window: SPANS_RES.window,
+                traces: [{ trace_id: "t1cafe", spans }],
+              };
         return new Response(JSON.stringify(payload), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
       }),
     );
-    expect(await fetchTraceDetail("nope", RANGE, 5_000_000)).toBeNull();
+    const trace = await fetchTraceDetail("t1cafe", RANGE);
+    expect(trace?.spans).toHaveLength(2);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).not.toHaveProperty("range");
+    expect(bodies[0]).toMatchObject({
+      result: "trace",
+      pipeline: [{ where: { field: "trace_id", op: "eq", value: "t1cafe" } }],
+    });
+    expect(bodies[1]).toHaveProperty("range");
+  });
+
+  it("returns null for an absent trace", async () => {
+    client.setConfig({ baseUrl: "http://localhost" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (req: Request) => {
+        const body = await req.clone().json();
+        const payload =
+          body.from === "profiles"
+            ? PROFILES_RES
+            : { result: "trace", traces: [] };
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    expect(await fetchTraceDetail("nope", RANGE)).toBeNull();
   });
 });
 

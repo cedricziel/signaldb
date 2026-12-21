@@ -37,7 +37,7 @@ fn lower_log_query(q: &LogQuery, from: &str, to: &str) -> Result<Document, Lower
     Ok(Document {
         ir_version: 1,
         from: "logs".to_string(),
-        range: crate::ir_range(from, to),
+        range: Some(crate::ir_range(from, to)),
         result: ResultEnvelope::Rows,
         fields: None,
         pipeline: predicate.into_iter().map(Stage::Where).collect(),
@@ -277,7 +277,7 @@ fn lower_metric_query(q: &MetricQuery, from: &str, to: &str) -> Result<Document,
         // which version a shape needs is the IR's fact to state, not ours.
         ir_version: 1,
         from: "logs".to_string(),
-        range: crate::ir_range(from, to),
+        range: Some(crate::ir_range(from, to)),
         result: ResultEnvelope::Series,
         fields: None,
         pipeline,

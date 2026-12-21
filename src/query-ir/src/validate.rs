@@ -138,6 +138,15 @@ pub fn validate(
 /// document. [`validate`] runs them too.
 pub fn check_structure(doc: &Document) -> Result<(), IrError> {
     let registry = check_version(doc.ir_version)?;
+    if doc.result == ResultEnvelope::Trace {
+        require_feature(&registry, Feature::TraceEnvelope, "trace result envelope")?;
+    }
+    if doc.range.is_none() && doc.bare_trace_id().is_none() {
+        return Err(IrError::Invalid(
+            "range is required except for a trace result filtered by one literal trace_id equality"
+                .into(),
+        ));
+    }
     check_match_placement(doc, &registry)?;
     super::page::check(doc)
 }
@@ -231,9 +240,6 @@ fn infer<'a>(
     if doc.result == ResultEnvelope::Scalar {
         require_feature(&registry, Feature::ScalarEnvelope, "scalar result envelope")?;
     }
-    if doc.result == ResultEnvelope::Trace {
-        require_feature(&registry, Feature::TraceEnvelope, "trace result envelope")?;
-    }
     let doc_step_ns = check_document_step(doc, &registry)?;
 
     // 2. Source resolution — unknown source is a clear error, not a parse
@@ -261,7 +267,9 @@ fn infer<'a>(
 
     // Range literals must be coercible to timestamps (relative anchors stay
     // symbolic; only well-formedness is checked here).
-    check_range(&doc.range)?;
+    if let Some(range) = &doc.range {
+        check_range(range)?;
+    }
 
     // 3. Seed the initial relation and infer stage-by-stage.
     let mut ctx = InferCtx {
@@ -2206,7 +2214,11 @@ pub fn validate_describe<'a>(
         return Err(IrError::FieldsOnSeries);
     }
     resolve_source(doc, sources)?;
-    check_range(&doc.range)?;
+    check_range(
+        doc.range
+            .as_ref()
+            .ok_or_else(|| IrError::Invalid("range is required".into()))?,
+    )?;
     Ok(describe)
 }
 
@@ -4270,6 +4282,35 @@ mod tests {
                 .insert(key.clone(), value.clone());
         }
         doc
+    }
+
+    #[test]
+    fn bare_trace_lookup_requires_one_literal_id_equality() {
+        let filter = json!({"where":{"field":"trace_id","op":"eq","value":"abc123"}});
+        let bare = json!({"irVersion":12,"from":"traces","result":"trace","pipeline":[filter]});
+        let resolver = traces_resolver();
+        validate_json_with(bare.clone(), &resolver).expect("bare ID");
+        let mut null_range = bare.clone();
+        null_range["range"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<Document>(null_range).is_err());
+        for patch in [
+            json!({"irVersion":11}),
+            json!({"from":"logs"}),
+            json!({"result":"rows"}),
+            json!({"pipeline":[]}),
+            json!({"pipeline":[filter,filter]}),
+            json!({"pipeline":[{"where":{"field":"span_id","op":"eq","value":"abc"}}]}),
+            json!({"pipeline":[{"where":{"field":"trace_id","op":"ne","value":"abc"}}]}),
+            json!({"pipeline":[{"where":{"field":"trace_id","op":"eq","value":42}}]}),
+            json!({"pipeline":[{"where":{"field":"trace_id","op":"eq","value":""}}]}),
+        ] {
+            let mut invalid = bare.clone();
+            invalid
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            assert!(validate_json_with(invalid, &resolver).is_err(), "{patch}");
+        }
     }
 
     #[test]

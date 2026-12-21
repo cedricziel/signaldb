@@ -65,8 +65,8 @@ files, cold cache included, and stays complete for traces spread across days.
 
 Affected crates: `common` (index schema, config), `writer` (index append,
 reconciler), `compactor` (shard compaction, retention, backfill), `querier`
-(lookup planner), `router` / OpenAPI only if the Query IR gains a bare-id
-lookup (see design.md, Open Questions).
+(lookup planner), Query IR, router, OpenAPI and first-party clients
+(range-free trace lookup).
 
 ## Capabilities
 

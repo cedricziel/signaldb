@@ -11760,7 +11760,6 @@
         "required": [
           "irVersion",
           "from",
-          "range",
           "result"
         ],
         "properties": {
@@ -11837,7 +11836,8 @@
             "description": "Ordered transform stages."
           },
           "range": {
-            "$ref": "#/components/schemas/QueryRange"
+            "$ref": "#/components/schemas/QueryRange",
+            "description": "Required except for a trace result with a single trace ID equality."
           },
           "result": {
             "type": "string",

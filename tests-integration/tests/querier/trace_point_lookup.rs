@@ -191,8 +191,12 @@ fn trace_lookup_ticket(from_ns: i64, to_ns: i64) -> Ticket {
 }
 
 async fn run_lookup(service: &QuerierFlightService, from_ns: i64, to_ns: i64) -> usize {
+    count_spans(service, trace_lookup_ticket(from_ns, to_ns)).await
+}
+
+async fn count_spans(service: &QuerierFlightService, ticket: Ticket) -> usize {
     let stream = service
-        .do_get(Request::new(trace_lookup_ticket(from_ns, to_ns)))
+        .do_get(Request::new(ticket))
         .await
         .unwrap_or_else(|status| panic!("IR trace lookup failed: {}", status.message()))
         .into_inner();
@@ -237,6 +241,14 @@ async fn trace_spanning_partitions_returns_every_span() -> Result<()> {
     .await?;
 
     let ms_to_ns = |ms: i64| ms * 1_000_000;
+
+    // With no index or time hint the lookup must include even the far hours.
+    let params = serde_json::json!({
+        "document": signaldb_sdk::trace_view::bare_trace_document(TARGET),
+        "now_ns": ms_to_ns(boundary),
+    });
+    let bare = Ticket::new(format!("query_ir:{TENANT}:{DATASET}:{params}"));
+    assert_eq!(count_spans(&service, bare).await, TARGET_SPAN_COUNT);
 
     // A window covering the whole spread returns every span.
     let rows = run_lookup(

@@ -1,7 +1,7 @@
 # Tasks: Trace-ID Point Index
 
-> Implementation waits on design sign-off, in particular Open Questions 1-3
-> in design.md. Every task begins with its failing test.
+> The three decisions are approved in design.md. Every task begins with
+> its failing test.
 
 ## 1. Measure first (tests-integration)
 
@@ -77,13 +77,13 @@
 - [ ] 5.5 Tenant isolation: the same trace id in two tenants. Each lookup
       sees only its own index and spans.
 
-## 6. Surfaces (router, OpenAPI, SDK, MCP, UI), gated on Open Question 1
+## 6. Surfaces (router, OpenAPI, SDK, MCP, UI)
 
-- [ ] 6.1 If the IR gains a bare-id lookup: a failing IR validation test for
+- [x] 6.1 Bare-id lookup: a failing IR validation test for
       omitting `range` on a `trace_id = <literal>` + `trace` result. Then
       implement it, and update the OpenAPI spec and the generated UI/SDK
       clients.
-- [ ] 6.2 Surface parity: wherever the MCP `get_trace`, the CLI or the
+- [x] 6.2 Surface parity: wherever the MCP `get_trace`, the CLI or the
       Explore UI trace view fetches a trace by id, it uses the bare-id IR form
       instead of a padded time window.
 

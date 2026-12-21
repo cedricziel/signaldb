@@ -229,11 +229,11 @@ struct GetTraceParams {
     /// Trace ID to fetch.
     trace_id: String,
     /// Optional start-of-range hint, unix seconds, to prune the scan.
-    /// Defaults to 30 days before now.
+    /// Defaults to 30 days before now only when an end hint is supplied.
     #[serde(default)]
     start: Option<i64>,
     /// Optional end-of-range hint, unix seconds, to prune the scan.
-    /// Defaults to now.
+    /// Defaults to now with a start hint. Omit both to search all retained spans.
     #[serde(default)]
     end: Option<i64>,
     /// Tenant to query — must match the credential's authenticated tenant
@@ -2669,7 +2669,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Fetch a single trace by its ID, scoped to your tenant, over the native Query IR. Optional `start`/`end` (unix seconds) hints prune the scan; the range defaults to the last 30 days when omitted, since a trace opened by pasting its ID may be much older than a short default window. Each span carries its span kind. When the trace's actual root span hasn't been stored yet (still in flight, or lost), the root falls back to the earliest orphan span rather than reporting \"unknown\". Returns a not-found error when the trace does not exist."
+        description = "Fetch a single trace by its ID, scoped to your tenant, over the native Query IR. Optional `start`/`end` (unix seconds) hints prune the scan; omitting both searches all retained spans. Each span carries its span kind. When the trace's actual root span hasn't been stored yet (still in flight, or lost), the root falls back to the earliest orphan span rather than reporting \"unknown\". Returns a not-found error when the trace does not exist."
     )]
     async fn get_trace(
         &self,

@@ -5032,7 +5032,8 @@ pub mod types {
         ///Ordered transform stages.
         #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
         pub pipeline: ::std::vec::Vec<IrStage>,
-        pub range: QueryRange,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub range: ::std::option::Option<QueryRange>,
         /**Declared result envelope: `rows`, `series`, `table`, `heatmap`,
         (for the `profiles` source only) `flamegraph`, (for the `traces`
         source, irVersion 8+) `graph`, (irVersion 10+) `scalar`, or (for the
@@ -20092,7 +20093,10 @@ pub mod types {
             page:
                 ::std::result::Result<::std::option::Option<super::IrPage>, ::std::string::String>,
             pipeline: ::std::result::Result<::std::vec::Vec<super::IrStage>, ::std::string::String>,
-            range: ::std::result::Result<super::QueryRange, ::std::string::String>,
+            range: ::std::result::Result<
+                ::std::option::Option<super::QueryRange>,
+                ::std::string::String,
+            >,
             result: ::std::result::Result<::std::string::String, ::std::string::String>,
             step: ::std::result::Result<
                 ::std::option::Option<::std::string::String>,
@@ -20117,7 +20121,7 @@ pub mod types {
                     ir_version: Err("no value supplied for ir_version".to_string()),
                     page: Ok(Default::default()),
                     pipeline: Ok(Default::default()),
-                    range: Err("no value supplied for range".to_string()),
+                    range: Ok(Default::default()),
                     result: Err("no value supplied for result".to_string()),
                     step: Ok(Default::default()),
                     tail: Ok(Default::default()),
@@ -20220,7 +20224,7 @@ pub mod types {
             }
             pub fn range<T>(mut self, value: T) -> Self
             where
-                T: ::std::convert::TryInto<super::QueryRange>,
+                T: ::std::convert::TryInto<::std::option::Option<super::QueryRange>>,
                 T::Error: ::std::fmt::Display,
             {
                 self.range = value

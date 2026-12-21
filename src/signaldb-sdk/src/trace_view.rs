@@ -28,6 +28,18 @@ const TRACE_SPAN_FIELDS: &[&str] = &[
     "span_links",
 ];
 
+/// Fetch every retained span for one trace, without a time hint.
+pub fn bare_trace_document(trace_id: &str) -> Value {
+    let fields = std::iter::once("trace_id")
+        .chain(TRACE_SPAN_FIELDS.iter().copied())
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "irVersion": 12, "from": "traces", "result": "trace",
+        "fields": fields,
+        "pipeline": [{"where":{"field":"trace_id","op":"eq","value":trace_id}}]
+    })
+}
+
 /// Build the trace detail query with explicit Query IR timestamp bounds.
 pub fn trace_document(trace_id: &str, range_from: &str, range_to: &str) -> Value {
     serde_json::json!({
@@ -238,14 +250,7 @@ fn decode_links(v: Value) -> Vec<LinkPayload> {
         .collect()
 }
 
-fn decode_span(mut row: Vec<Value>, index: &HashMap<String, usize>) -> SpanPayload {
-    let mut take = |name: &str| {
-        index
-            .get(name)
-            .and_then(|&i| row.get_mut(i))
-            .map(Value::take)
-            .unwrap_or(Value::Null)
-    };
+fn decode_span(mut take: impl FnMut(&str) -> Value) -> SpanPayload {
     let is_root = take("is_root").as_bool().unwrap_or(false);
     let parent_span_id = as_string(take("parent_span_id")).filter(|_| !is_root);
     let mut attributes = container(take("span_attributes"));
@@ -304,17 +309,36 @@ pub fn trace_from_response(
 }
 
 fn decode_trace(trace_id: &str, response: crate::types::QueryIrResponse) -> Option<TraceView> {
-    let index: HashMap<String, usize> = response
-        .columns
-        .into_iter()
-        .enumerate()
-        .map(|(i, c)| (c.name, i))
-        .collect();
-    let mut spans: Vec<SpanPayload> = response
-        .rows
-        .into_iter()
-        .map(|row| decode_span(row, &index))
-        .collect();
+    let mut spans: Vec<SpanPayload> = if response.result == "trace" {
+        response
+            .traces?
+            .into_iter()
+            .find(|group| group.trace_id == trace_id)?
+            .spans
+            .into_iter()
+            .map(|mut span| decode_span(|name| span.remove(name).unwrap_or_default()))
+            .collect()
+    } else {
+        let index: HashMap<String, usize> = response
+            .columns
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| (c.name, i))
+            .collect();
+        response
+            .rows
+            .into_iter()
+            .map(|mut row| {
+                decode_span(|name| {
+                    index
+                        .get(name)
+                        .and_then(|&i| row.get_mut(i))
+                        .map(Value::take)
+                        .unwrap_or_default()
+                })
+            })
+            .collect()
+    };
     // The same span can come back from more than one storage tier.
     spans.sort_by(|a, b| (a.start_ns, &a.span_id).cmp(&(b.start_ns, &b.span_id)));
     spans.dedup_by(|a, b| a.span_id == b.span_id);

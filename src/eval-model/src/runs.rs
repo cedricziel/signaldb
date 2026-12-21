@@ -194,10 +194,10 @@ fn document(
     let mut doc = Document {
         ir_version: 1,
         from: from.to_string(),
-        range: Range {
+        range: Some(Range {
             from: json!(window.from),
             to: json!(window.to),
-        },
+        }),
         result,
         fields,
         pipeline,
