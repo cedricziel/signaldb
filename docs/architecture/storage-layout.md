@@ -821,6 +821,30 @@ see [Typed attribute layout](#typed-attribute-layout-v5-one-shot-cutover) above)
 
 **Partition**: `Hour(timestamp)` as `timestamp_hour`
 
+### Trace ID companion table
+
+The optional `trace_index` belongs to the same tenant and dataset as
+`traces`. Its source UUID identifies the traces table it covers. Each
+posting records a `trace_id` and the UTC start of its event hour in
+`ts_hour` (Iceberg timestamp, microsecond precision). The writer derives
+these from the transformed rows, so late spans use their event time.
+
+The pinned Iceberg writer lacks string truncation. An identity partition
+on a materialized `prefix` stores the first hex digit, yielding 16 shards
+for canonical IDs. Files sort by `(trace_id, ts_hour)` and bloom-filter
+`trace_id`. Increasing the shard count requires operator-run Iceberg
+partition evolution and compatible writers and readers. There is no
+shard-count setting. The timestamp-first order of `traces` stays intact.
+
+The writer stages span files while appending distinct postings, then
+verifies the index append token on the catalog's current snapshot lineage
+before committing spans and their WAL marker. That trace snapshot records
+the index UUID. A failed span commit can leave extra postings, while an
+index failure prevents publication of the spans. A trace snapshot without
+a matching UUID cannot prove coverage, even if its spans have recent
+timestamps. See [table provisioning](../operations/table-provisioning.md)
+for activation and rollback.
+
 ## WAL Layout
 
 ### Directory Structure

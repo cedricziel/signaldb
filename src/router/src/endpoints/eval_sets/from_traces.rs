@@ -252,7 +252,7 @@ fn build_document(
     let mut doc = Document {
         ir_version: 1,
         from: from.to_string(),
-        range: range(start_ns, end_ns),
+        range: Some(range(start_ns, end_ns)),
         result,
         fields,
         pipeline,

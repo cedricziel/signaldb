@@ -56,7 +56,7 @@ describe("buildIngestStatusDoc", () => {
     const before = Date.now();
     const doc = buildIngestStatusDoc("logs");
     const after = Date.now();
-    const toMs = Number(BigInt(doc.range.to) / 1_000_000n);
+    const toMs = Number(BigInt(doc.range!.to) / 1_000_000n);
     expect(toMs).toBeGreaterThanOrEqual(before);
     expect(toMs).toBeLessThanOrEqual(after);
   });

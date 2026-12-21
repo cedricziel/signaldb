@@ -125,25 +125,15 @@ impl SignalClient {
 
     pub async fn get_trace(&self, id: &str) -> Result<TraceDetail, SignalError> {
         let response = self
-            .submit(signaldb_sdk::trace_view::trace_document(id, "0", "now"))
+            .submit(signaldb_sdk::trace_view::bare_trace_document(id))
             .await?;
-        if response.rows.is_empty() {
-            return Err(invalid(format!("Trace {id} not found")));
-        }
-        let spans = response
-            .rows
+        let group = response
+            .traces
             .into_iter()
-            .map(|row| {
-                Value::Object(
-                    response
-                        .columns
-                        .iter()
-                        .map(|c| c.name.clone())
-                        .zip(row)
-                        .collect(),
-                )
-            })
-            .collect();
+            .flatten()
+            .find(|group| group.trace_id == id && !group.spans.is_empty())
+            .ok_or_else(|| invalid(format!("Trace {id} not found")))?;
+        let spans = group.spans.into_iter().map(Value::Object).collect();
         Ok(trace_detail(spans))
     }
 
@@ -330,6 +320,13 @@ fn container(v: &Value) -> Value {
 
 fn trace_detail(mut rows: Vec<Value>) -> TraceDetail {
     rows.sort_by_key(|r| number(&r["start_time_unix_nano"]));
+    // The same span may appear in multiple storage tiers.
+    let mut seen = std::collections::HashSet::new();
+    rows.retain(|row| {
+        row["span_id"]
+            .as_str()
+            .is_none_or(|id| seen.insert(id.to_owned()))
+    });
     let start = rows
         .first()
         .map(|r| number(&r["start_time_unix_nano"]))
@@ -467,6 +464,40 @@ mod tests {
         assert_eq!(results[0].span_count, 2);
         assert_eq!(results[0].duration_ms, 5.);
     }
+    #[tokio::test]
+    async fn opening_trace_fetches_the_matching_group_without_a_range() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v1/query")
+            .match_request(|request| {
+                let body: Value = serde_json::from_slice(request.body().unwrap()).unwrap();
+                body.get("range").is_none()
+                    && body["result"] == "trace"
+                    && body["pipeline"][0]["where"]["value"] == "abc123"
+            })
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "result":"trace", "window":{"start_ns":i64::MIN,"end_ns":i64::MAX},
+                    "traces":[
+                        {"trace_id":"other","spans":[]},
+                        {"trace_id":"abc123","spans":[
+                            {"span_id":"1","span_links":[{"trace_id":"linked"}]},
+                            {"span_id":"1","span_links":[{"trace_id":"linked"}]}
+                        ]}
+                    ]
+                })
+                .to_string(),
+            )
+            .create_async()
+            .await;
+        let client = SignalClient::new(server.url(), None, None, None);
+        let detail = client.get_trace("abc123").await.unwrap();
+        mock.assert_async().await;
+        assert_eq!(detail.spans.len(), 1);
+        assert_eq!(detail.spans[0].links[0]["trace_id"], "linked");
+    }
+
     #[test]
     fn detail_sorts_spans_and_keeps_links() {
         let detail = trace_detail(vec![

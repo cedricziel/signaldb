@@ -1865,8 +1865,6 @@ describe("TracesView detail", () => {
   });
 
   it("shows a dedicated not-found page for a 404, with a way back to search", async () => {
-    // The IR answers with no rows in the viewer's window and in the wide
-    // retry alike: the trace does not exist in reachable storage.
     stubFetchRoutes(traceRoutes({ spanSets: [] }));
     const update = renderView({ trace: "missing" });
     expect(
@@ -1874,12 +1872,8 @@ describe("TracesView detail", () => {
     ).toBeInTheDocument();
     // The raw API error body isn't dumped onto the page.
     expect(screen.queryByText(/errorType/)).toBeNull();
-    // Says where it looked: the selected window and the 30-day wide retry
-    // fetchTraceDetail already performs — not just "the selected window".
     expect(
-      screen.getByText(
-        /wasn.t found in the selected time window or the last 30 days/i,
-      ),
+      screen.getByText(/no retained spans were found/i),
     ).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "← traces" }));

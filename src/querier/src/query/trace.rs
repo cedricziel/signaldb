@@ -521,10 +521,10 @@ impl TraceService {
         let doc = Document {
             ir_version: 1,
             from: "traces".to_string(),
-            range: Range {
+            range: Some(Range {
                 from: serde_json::json!(start_ns),
                 to: serde_json::json!(end_ns),
-            },
+            }),
             result: ResultEnvelope::Rows,
             fields: Some(
                 TRACE_SEARCH_IR_FIELDS

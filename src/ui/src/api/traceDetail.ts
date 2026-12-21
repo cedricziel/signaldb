@@ -17,8 +17,7 @@ import type {
 } from "./traceTypes";
 import { msToNanos, type ResolvedRange } from "../lib/time";
 
-/** Lookback for the retry when the trace is outside the viewer's range: a
- * trace opened by pasting its ID may be much older than the explore window. */
+/** Lookback for bounded evaluation queries. */
 export const WIDE_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** The trace-id filter. The traces source names the join key `trace_id`;
@@ -273,7 +272,12 @@ export function traceFromIrResponses(
   spansRes: QueryIrResponse,
   profilesRes: QueryIrResponse | undefined,
 ): TempoTrace | undefined {
-  const spans = namedRows(spansRes).map(toSpan);
+  const rows =
+    spansRes.result === "trace"
+      ? (spansRes.traces?.find((group) => group.trace_id === traceId)?.spans ??
+        [])
+      : namedRows(spansRes);
+  const spans = rows.map(toSpan);
   if (spans.length === 0) return undefined;
   const root = rootSpan(spans)!;
   let startNs = BigInt(spans[0]!.startNs || "0");
@@ -297,26 +301,30 @@ export function traceFromIrResponses(
   };
 }
 
-/**
- * Fetch one trace over the Query IR. Looks in the viewer's range first (the
- * cheap, partition-pruned scan); a trace opened by ID that isn't there is
- * retried over the last 30 days. `null` when neither finds it.
- */
+/** Single-ID lookups span retention. Only the related profiles need a window. */
 export async function fetchTraceDetail(
   traceId: string,
   range: ResolvedRange,
-  nowMs = Date.now(),
 ): Promise<TempoTrace | null> {
-  let window = range;
-  let spansRes = await runIrQuery(buildTraceSpansDoc(traceId, window));
-  if ((spansRes.rows ?? []).length === 0) {
-    window = { fromMs: nowMs - WIDE_LOOKBACK_MS, toMs: nowMs };
-    spansRes = await runIrQuery(buildTraceSpansDoc(traceId, window));
-    if ((spansRes.rows ?? []).length === 0) return null;
-  }
-  const profilesRes = await runIrQuery(buildTraceProfilesDoc(traceId, window));
-  // `null`, not `undefined`: react-query rejects undefined query data.
-  return traceFromIrResponses(traceId, spansRes, profilesRes) ?? null;
+  const spansRes = await runIrQuery({
+    irVersion: 12,
+    from: "traces",
+    result: "trace",
+    fields: [...SPAN_FIELDS],
+    pipeline: [whereTrace(traceId)],
+  });
+  const trace = traceFromIrResponses(traceId, spansRes, undefined);
+  if (!trace) return null;
+  const start = Number(BigInt(trace.startNs) / 1_000_000n);
+  // Both start and duration are truncated to milliseconds. Round the end
+  // outward so the last fraction of either millisecond stays in the query.
+  const profilesRes = await runIrQuery(
+    buildTraceProfilesDoc(traceId, {
+      fromMs: Math.min(start, range.fromMs),
+      toMs: Math.max(start + trace.durationMs + 2, range.toMs),
+    }),
+  );
+  return { ...trace, profiles: namedRows(profilesRes).map(toProfile) };
 }
 
 /** Decode the linked-from response: one entry per link that points into

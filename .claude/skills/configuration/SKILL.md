@@ -13,7 +13,7 @@ sources:
 (`[database]`, `[auth]` incl. `oidc`/`default_limits`, `[storage]`,
 `[schema]` incl. `materialized_labels`/`attribute_types`/`warm_index`,
 `[discovery]`, `[wal]`, `[querier]` incl. `datafusion`/`warm_index` and the
-Query IR `correlate`/`match`/`graph`/`page_*`/`tail_*` limits, `[writer]`,
+Query IR `correlate`/`match`/`graph`/`page_*`/`tail_*` limits, `[writer]`, `[trace_index]`,
 `[processors]`, `[acceptor]`, `[compactor]` incl. `retention`/
 `orphan_cleanup`/`attr_promotion`, `[self_monitoring]` incl. `frontend`,
 `[profiling]`, `[tenants]`, `[mcp]` incl. `oauth`, `[public]`, `[github]`,
@@ -63,3 +63,8 @@ Acceptor gRPC 4317, HTTP 4318. Writer Flight 50061 (standalone) / 50051
 (monolithic). Router HTTP 3000, Flight 50053. Querier Flight 50054.
 Compactor Flight 50055 (`COMPACTOR_FLIGHT_ADDR`), HTTP 9091
 (`metrics_addr`).
+
+
+The opt-in `[trace_index]` also accepts `SIGNALDB_TRACE_INDEX_ENABLED`,
+`SIGNALDB_TRACE_INDEX_HOT_WINDOW` and `SIGNALDB_TRACE_INDEX_REFRESH_INTERVAL`.
+The double-underscore form takes precedence.

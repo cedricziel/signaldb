@@ -236,6 +236,11 @@ The `query_ir` ticket is lowered by `src/querier/src/query/ir_planner.rs` into a
   discovery, the planner maps `metric.description` and `metric.unit` to the
   instrument columns before grouping. Metric detail queries project the point,
   scope and resource attribute bags as separate result columns.
+- **Single trace lookup.** A [bare trace ID](../users/querying-ir.md#single-trace-lookup)
+  travels in the document without a range. Both the router and querier check
+  this shape before execution. The planner skips the time predicate, retaining
+  the trace ID filter. The full signed nanosecond window in the response is
+  metadata and does not limit the scan.
 - **Metric Series reduce through `metric_ops`, shared with PromQL.** `histogram_quantile`, `histogram_fraction`, `histogram_avg`, `histogram_stddev` and `histogram_stdvar` plan through `metric_ops::histogram_series` and the range functions (`rate`, `increase`, `irate`, `*_over_time`) through `metric_ops::range_series` (`src/querier/src/query/metric_ops/`), the same planners the Prometheus endpoints use, so both surfaces return identical values. Each series, keyed by `coalesce(series_id, fingerprint)`, is reduced at evaluation instants `t = from + k·step` as a DataFusion aggregate before any `by` grouping folds series together.
 - **Result columns are aliased through `safe_ident` and referenced as literal identifiers.** `common::query_ir::safe_ident` (`src/query-ir/src/alias.rs`) is shared with the router, which reads the columns back out of the batches by the same alias. Never reference them with `col()`: it lowercases an unquoted identifier, which used to 500 a mixed-case group key (#1070).
 - **Exception attributes on traces resolve via a dedicated UDF, not a span attribute.** Per the exceptions-on-spans convention, `exception.type`/`.message`/`.stacktrace`/`.escaped` on the `traces` source resolve through a new `Resolved::EventAttribute` variant: the `ir_event_attr` DataFusion UDF parses the span's stored `events` JSON array (`common::model::span::parse_span_events`), finds the first event named `exception`, and extracts the key from its own attributes. A span with no such event resolves the field absent, even when `status.code = Error`. Logs need no equivalent — per exceptions-on-logs semconv, the same four names are ordinary LogRecord attributes there.

@@ -226,7 +226,10 @@ one `MANIFEST` row naming its CLI command and MCP tool, or a reviewed
 `EXCLUDED` entry explaining the exception.
 
 The CLI’s `--trace-id` and MCP’s `get_trace` both use `query_ir` through
-`signaldb_sdk::trace_view`. The external Tempo operation `query_single_trace`
+`signaldb_sdk::trace_view`. The generated request makes `range` optional
+because it cannot express the [single trace exception](../users/querying-ir.md#single-trace-lookup)
+through a required property. Keep supplying a range for all other queries.
+The external Tempo operation `query_single_trace`
 is excluded from the manifest. A separate parity test checks that both
 trace lookup commands remain available.
 

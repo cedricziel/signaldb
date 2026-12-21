@@ -1110,7 +1110,7 @@ impl IrService {
             Some(baseline) => {
                 resolve_range("baseline", baseline, now_ns)?;
                 let baseline_doc = Document {
-                    range: baseline.clone(),
+                    range: Some(baseline.clone()),
                     baseline: None,
                     ..doc.clone()
                 };
@@ -1442,7 +1442,11 @@ async fn plan_operand(
         start_ns: scan.start_ns.min(earliest.saturating_sub(lookback)),
         ..scan
     };
-    let mut df = lowering.apply_time_window(base, &scan)?;
+    let mut df = if doc.bare_trace_id().is_some() {
+        base
+    } else {
+        lowering.apply_time_window(base, &scan)?
+    };
     let mut metric_frame = false;
     let mut series_step = None;
     let mut match_incomplete = None;
@@ -1625,10 +1629,10 @@ async fn lower_frame_stage(
     let child = Document {
         ir_version: doc.ir_version,
         from: sub.from.clone(),
-        range: common::query_ir::Range {
+        range: Some(common::query_ir::Range {
             from: env.window.start_ns.into(),
             to: env.window.end_ns.into(),
-        },
+        }),
         result: if metric_series::yields_scalar(&sub.from, &sub.pipeline) {
             ResultEnvelope::Scalar
         } else {
@@ -1887,7 +1891,14 @@ fn histogram_step_window(h: &HistStage<'_>) -> Result<(i64, i64), QuerierError> 
 
 /// Resolve the document's range to an absolute window.
 fn resolve_window(doc: &Document, now_ns: i64) -> Result<ResolvedWindow, QuerierError> {
-    resolve_range("range", &doc.range, now_ns)
+    match &doc.range {
+        Some(range) => resolve_range("range", range, now_ns),
+        None if doc.bare_trace_id().is_some() => Ok(ResolvedWindow {
+            start_ns: i64::MIN,
+            end_ns: i64::MAX,
+        }),
+        None => Err(QuerierError::InvalidInput("range is required".into())),
+    }
 }
 
 /// Resolve one window, rejecting a `from` after its `to`.

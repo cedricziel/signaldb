@@ -72,7 +72,7 @@ body. The response is the declared result envelope (see
 
 - **`from`** selects a _registered signal source_. It is not a fixed enum, so
   later releases can add sources without changing the document shape.
-- **`range`** bounds the query in time. `from`/`to` are timestamp literals:
+- **`range`** bounds the query in time. Only a [single trace lookup](#single-trace-lookup) may omit it. `from`/`to` are timestamp literals:
   RFC3339, a relative anchor (`now`, `now-1h`, `now+30m`), or integer
   nanoseconds. Relative anchors are resolved **once**, against the server clock,
   at submission — every stage sees the same absolute window, and the resolved
@@ -702,6 +702,29 @@ whole-bag field (`log.attributes`, and its siblings) arrives as a JSON
 object with each key in its original sent type, so you index a key rather
 than parse a rendering. A `null` cell means the row carried no such
 container; `{}` means it carried one holding no attributes.
+
+### Single trace lookup
+
+When you have a trace ID but no timestamp, omit `range` to search all
+retained spans, including spans that arrived late or crossed an hour boundary.
+
+```json
+{
+  "irVersion": 12,
+  "from": "traces",
+  "result": "trace",
+  "pipeline": [
+    { "where": { "field": "trace_id", "op": "eq", "value": "5b8efff798038103d269b633813fc60c" } }
+  ]
+}
+```
+
+This form requires exactly one equality against a nonempty string literal.
+The alias `trace.id` also works. Use a range for additional stages, paging,
+tailing or another result type. A supplied range still restricts the spans
+returned. Without a range the response window represents the entire signed
+64-bit nanosecond domain. The CLI, Explore trace detail and MCP `get_trace`
+without time hints use this lookup.
 
 ### Trace envelope (`traces` only, IR v12+)
 
@@ -2632,9 +2655,8 @@ and `resource.attributes` to inspect the separate attribute maps.
   (`--ir` is one of the mutually-exclusive language flags on `query`, alongside
   `--sql`/`--promql`/`--logql`/`--traceql`/`--trace-id`.)
 
-  `signaldb-cli query --trace-id <id>` builds a `rows` query over `traces`
-  with an exact trace ID filter from the Unix epoch through server time.
-  This covers older retained traces. It prints a single trace with
+  `signaldb-cli query --trace-id <id>` uses a range-free trace lookup
+  across all retained spans. It prints a single trace with
   `spanSets`, including `links`, `kind`, and `statusMessage` when present.
   An empty result exits with a trace-not-found error.
 
