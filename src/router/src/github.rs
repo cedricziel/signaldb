@@ -680,7 +680,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
     use rsa::pkcs1::DecodeRsaPrivateKey;
     use rsa::pkcs8::{EncodePublicKey, LineEnding};
     use serde_json::json;
@@ -695,7 +695,7 @@ mod tests {
     /// The public key matching [`TEST_PEM`], PEM-encoded, for verifying
     /// signed JWTs in tests.
     fn test_public_key_pem() -> String {
-        let private = RsaPrivateKey::from_pkcs1_pem(TEST_PEM).expect("valid test PEM");
+        let private = PrivateKey::from_pkcs1_pem(TEST_PEM).expect("valid test PEM");
         private
             .to_public_key()
             .to_public_key_pem(LineEnding::LF)

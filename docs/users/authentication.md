@@ -129,6 +129,13 @@ If anything about the return trip fails to verify, you land back on the login
 page with a generic error and no session — SignalDB never says which check
 failed.
 
+Your operator can also make SignalDB ask the provider to re-check you. With
+that set, the provider may ask for your password again even while you are
+still signed in there, or require a second factor such as MFA. SignalDB then
+refuses the sign-in unless the provider confirms a recent login or the
+required method. If you keep landing back on the login page, ask your
+operator which sign-in method the provider requires.
+
 **First login creates your account (JIT provisioning).** The first time you
 sign in via SSO, SignalDB provisions a user for you from the identity your
 provider asserts (email and display name). That account has **no password** —
