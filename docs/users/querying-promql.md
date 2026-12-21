@@ -110,7 +110,12 @@ and explicit-bucket histograms produce no sample.
 
 `query` evaluates once, at `time` (default: now), returning a vector — each
 series' value at that instant, read from its latest point in the 5-minute
-lookback. An expression that is a scalar (`time()`, `scalar(x)`, `1 + 2`)
+lookback. A point exactly five minutes old has expired. Each request without
+`time` reads the clock independently. To compare a selector with `abs()`
+at the same instant, pass the same `time` to both requests, as RFC3339 or
+Unix seconds with up to nine fractional digits.
+
+An expression that is a scalar (`time()`, `scalar(x)`, `1 + 2`)
 returns `resultType` `scalar`; over `query_range` the same expression is a
 matrix of one label-less series.
 

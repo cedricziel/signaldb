@@ -19,7 +19,7 @@ use common::catalog::Catalog;
 use common::config::Configuration;
 use common::flight::transport::{InMemoryFlightTransport, ServiceCapability};
 use common::service_bootstrap::{ServiceBootstrap, ServiceType};
-use common::wal::WalConfig;
+use common::wal::{Wal, WalConfig, WalOperation, record_batch_to_bytes};
 use datafusion::assert_batches_eq;
 use datafusion::prelude::SessionContext;
 use datafusion_iceberg::DataFusionTable;
@@ -74,6 +74,10 @@ fn test_tenant_context() -> TenantContext {
 }
 
 async fn setup() -> TestServices {
+    setup_with_legacy_wal(&[]).await
+}
+
+async fn setup_with_legacy_wal(counters: &[ExportMetricsServiceRequest]) -> TestServices {
     let temp_dir = TempDir::new().unwrap();
     let storage_path = temp_dir.path().join("storage");
     std::fs::create_dir_all(&storage_path).unwrap();
@@ -137,9 +141,37 @@ async fn setup() -> TestServices {
     let writer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let writer_addr = writer_listener.local_addr().unwrap();
     drop(writer_listener);
-    let writer_wal = Arc::new(common::wal::manager::WalManager::uniform(
-        tests_integration::test_helpers::writer_wal_config(&wal_config),
-    ));
+    let writer_config = tests_integration::test_helpers::writer_wal_config(&wal_config);
+    if !counters.is_empty() {
+        // Before per-tenant WALs, the writer stored every tenant's entries
+        // in the root directory and carried routing in Flight metadata.
+        let legacy = Wal::new(WalConfig::with_defaults(writer_config.wal_dir.clone()))
+            .await
+            .unwrap();
+        let metadata = serde_json::json!({
+            "tenant_id": "test-tenant",
+            "dataset_id": "test-dataset",
+            "target_table": "metrics_sum",
+        });
+        for counter in counters {
+            let batch = common::flight::conversion::otlp_metrics_to_arrow(counter).unwrap();
+            legacy
+                .append(
+                    WalOperation::WriteMetrics,
+                    record_batch_to_bytes(&batch).unwrap(),
+                    Some(metadata.to_string()),
+                )
+                .await
+                .unwrap();
+        }
+        legacy.shutdown().await.unwrap();
+    }
+    let writer_wal = Arc::new(WalManager::uniform(writer_config));
+    if !counters.is_empty() {
+        writer::cli::open_existing_writer_wals(&writer_wal).await;
+        // A read after compaction must resolve the new snapshot.
+        config.querier.table_cache_ttl = Duration::ZERO;
+    }
     // One SQL catalog behind both the writer's type authority and the
     // catalog manager's tenant source, so the querier's IR path resolves the
     // canonical attribute types the writer commits.
@@ -153,6 +185,17 @@ async fn setup() -> TestServices {
         )
         .await
         .expect("catalog mgr");
+    {
+        use iceberg_rust::catalog::namespace::Namespace;
+        let namespace =
+            Namespace::try_new(&["test-tenant".to_string(), "test-dataset".to_string()]).unwrap();
+        catalog_manager
+            .catalog()
+            .create_namespace(&namespace, None)
+            .await
+            .expect("pre-create namespace");
+    }
+
     let writer_service =
         tests_integration::test_support::writer_service_with_type_authority_and_catalog(
             catalog_manager.clone(),
@@ -172,21 +215,10 @@ async fn setup() -> TestServices {
             .unwrap();
     let _writer_id = writer_bootstrap.service_id();
 
-    {
-        use iceberg_rust::catalog::namespace::Namespace;
-        let namespace =
-            Namespace::try_new(&["test-tenant".to_string(), "test-dataset".to_string()]).unwrap();
-        catalog_manager
-            .catalog()
-            .create_namespace(&namespace, None)
-            .await
-            .expect("pre-create namespace");
-    }
-
     let querier_service = QuerierFlightService::new_with_catalog_manager(
         flight_transport.clone(),
         catalog_manager.clone(),
-        common::config::QuerierConfig::default(),
+        config.querier.clone(),
     )
     .await
     .expect("querier service");
@@ -337,6 +369,15 @@ fn gauge_metrics_named_at(
 /// A single counter (`Sum`) metric data point, mirroring how
 /// `otelcol_exporter_send_failed_spans` is shaped in production.
 fn sum_metrics(service: &str, name: &str, value: f64) -> ExportMetricsServiceRequest {
+    sum_metrics_at(service, name, value, BASE_NS)
+}
+
+fn sum_metrics_at(
+    service: &str,
+    name: &str,
+    value: f64,
+    ts_ns: u64,
+) -> ExportMetricsServiceRequest {
     use opentelemetry_proto::tonic::metrics::v1::{AggregationTemporality, Sum};
     ExportMetricsServiceRequest {
         resource_metrics: vec![ResourceMetrics {
@@ -358,8 +399,8 @@ fn sum_metrics(service: &str, name: &str, value: f64) -> ExportMetricsServiceReq
                     data: Some(Data::Sum(Sum {
                         data_points: vec![NumberDataPoint {
                             attributes: vec![],
-                            start_time_unix_nano: BASE_NS,
-                            time_unix_nano: BASE_NS,
+                            start_time_unix_nano: ts_ns,
+                            time_unix_nano: ts_ns,
                             value: Some(number_data_point::Value::AsDouble(value)),
                             exemplars: vec![],
                             flags: 0,
@@ -1026,6 +1067,117 @@ async fn promql_instant_query_empty_window_returns_empty_vector() {
             .is_none_or(|a| a.is_empty()),
         "empty window yields no series: {body}"
     );
+}
+
+#[tokio::test]
+async fn instant_queries_after_legacy_wal_replay_use_sample_time() {
+    let name = "otelcol_exporter_send_failed_spans";
+    let now = chrono::Utc::now().timestamp() as u64;
+    let old = now - 14 * 3600;
+    let services = setup_with_legacy_wal(&[
+        sum_metrics_at("collector", name, 13847.0, old * 1_000_000_000),
+        sum_metrics_at("active", name, 42.0, now * 1_000_000_000),
+    ])
+    .await;
+    common::testing::flush_storage_writers(&services.flight_transport, "test-tenant", None)
+        .await
+        .expect("drain the adopted WAL");
+    let app = build_router(&services).await;
+
+    // Exercise the implicit clock first, as in #1509. A series in the
+    // window makes an empty table or failed replay distinguishable.
+    for expr in [name.to_string(), format!("abs({name})")] {
+        let uri = format!("/prometheus/api/v1/query?query={}", encode_query(&expr));
+        let (status, body) = get(&app, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let result = body["data"]["result"].as_array().expect("instant vector");
+        assert_eq!(result.len(), 1, "{expr}: {body}");
+        assert_eq!(
+            result[0]["metric"]["service_name"], "active",
+            "{expr}: {body}"
+        );
+        assert_eq!(result[0]["value"][1], "42", "{expr}: {body}");
+    }
+    assert_eq!(
+        instant_query_values(&app, name, now + 60).await,
+        (StatusCode::OK, vec![42.0])
+    );
+    assert_eq!(
+        instant_query_values(&app, name, old + 60).await,
+        (StatusCode::OK, vec![13847.0])
+    );
+}
+
+#[tokio::test]
+async fn replayed_counter_expires_at_the_same_instant_across_compaction() {
+    use compactor::executor::{CompactionExecutor, CompactionStatus, ExecutorConfig};
+    use compactor::metrics::CompactionMetrics;
+    use compactor::planner::{CompactionCandidate, PartitionStats};
+
+    let services = setup_with_legacy_wal(&[sum_metrics_at(
+        "collector",
+        "failures",
+        13847.0,
+        BASE_NS + 2_000,
+    )])
+    .await;
+    let flush =
+        || common::testing::flush_storage_writers(&services.flight_transport, "test-tenant", None);
+    flush().await.unwrap();
+    // A second file in the same hour carries a different counter inside
+    // the query window. The rewrite must keep each value with its own time.
+    services
+        .metrics_handler
+        .handle_grpc_otlp_metrics(
+            &test_tenant_context(),
+            sum_metrics_at("collector", "sent", 99.0, BASE_NS + 300_000_000_000),
+        )
+        .await
+        .unwrap();
+    flush().await.unwrap();
+    let app = build_router(&services).await;
+    let executor = CompactionExecutor::new(
+        services.catalog_manager.clone(),
+        ExecutorConfig::default(),
+        CompactionMetrics::new(),
+    );
+    let rewrite = executor.execute_candidate(CompactionCandidate {
+        tenant_id: "test-tenant".into(),
+        dataset_id: "test-dataset".into(),
+        table_name: "metrics".into(),
+        partition_id: (BASE_NS / 3_600_000_000_000).to_string(),
+        stats: PartitionStats {
+            file_count: 2,
+            total_size_bytes: 4096,
+            avg_file_size_bytes: 2048,
+        },
+    });
+
+    // Both evaluations are in the same second. Only the earlier one
+    // includes the sample in the open-left five-minute lookback.
+    let check = || async {
+        for expr in ["failures", "abs(failures)"] {
+            let uri = format!("/prometheus/api/v1/query?query={expr}&time=1700000300");
+            let (status, before) = get(&app, &format!("{uri}.000001")).await;
+            assert_eq!(status, StatusCode::OK, "{before}");
+            assert_eq!(before["data"]["result"][0]["value"][1], "13847", "{before}");
+            let (status, expired) = get(&app, &format!("{uri}.000002")).await;
+            assert_eq!(status, StatusCode::OK, "{expired}");
+            assert_eq!(
+                expired["data"]["result"],
+                serde_json::json!([]),
+                "{expired}"
+            );
+        }
+    };
+    let (result, ()) = tokio::join!(rewrite, check());
+    let result = result.unwrap();
+    assert_eq!(result.status, CompactionStatus::Success, "{result:?}");
+    assert_eq!(
+        (result.input_files_count, result.output_files_count),
+        (2, 1)
+    );
+    check().await;
 }
 
 #[tokio::test]
