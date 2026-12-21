@@ -1253,6 +1253,8 @@ Existing tables can gain optional string `label_<key>` columns after creation vi
 
 Requires iceberg-rust rev >= 96f28c18; earlier revisions resolved `current_schema` through the current snapshot's pinned schema id, so the flip never took effect (JanKaul/iceberg-rust#378).
 
+An active [promotion pass](../operations/compactor/operations.md#attribute-promotion) drops an unpinned legacy label after `demote_streak` consecutive rewrites without recorded hits. The rewrite omits the redundant column and keeps the attribute map, so queries can still filter on the key.
+
 ### Typed promoted attribute columns
 
 Attribute promotion adds a redundant typed copy of one (attribute level, key) home: a nullable column `attr_<level>_<key>` for level `resource`, `scope`, or `record`, typed as the key's canonical type (`String` → string, `Int64` → long, `Float64` → double, `Bool` → boolean). The per-type map stays the key's only canonical home and keeps every value, so dropping the column (demotion) is a metadata-only commit that loses nothing. The writer copies values from the level's typed map at ingest. The compactor uses the same operation to backfill existing files during rewrites.

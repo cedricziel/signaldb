@@ -1075,12 +1075,20 @@ impl Catalog {
                     capped INTEGER NOT NULL DEFAULT 0,
                     query_hits BIGINT NOT NULL DEFAULT 0,
                     promote_streak BIGINT NOT NULL DEFAULT 0,
+                    demote_streak BIGINT NOT NULL DEFAULT 0,
                     analyzed_start_ns BIGINT,
                     analyzed_end_ns BIGINT,
                     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
                     PRIMARY KEY (tenant_id, dataset_id, signal, attr_key)
                 )"#;
                 query(create_attribute_stats).execute(pool).await?;
+                ensure_sqlite_column(
+                    pool,
+                    "attribute_stats",
+                    "demote_streak",
+                    "BIGINT NOT NULL DEFAULT 0",
+                )
+                .await?;
                 // The time span the analyzer read (#2170); tables created
                 // before it was tracked gain it here.
                 ensure_sqlite_column(pool, "attribute_stats", "analyzed_start_ns", "BIGINT")
@@ -1687,6 +1695,7 @@ impl Catalog {
                     capped BOOLEAN NOT NULL DEFAULT FALSE,
                     query_hits BIGINT NOT NULL DEFAULT 0,
                     promote_streak BIGINT NOT NULL DEFAULT 0,
+                    demote_streak BIGINT NOT NULL DEFAULT 0,
                     analyzed_start_ns BIGINT,
                     analyzed_end_ns BIGINT,
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -1697,7 +1706,8 @@ impl Catalog {
                 query(
                     "ALTER TABLE attribute_stats \
                      ADD COLUMN IF NOT EXISTS analyzed_start_ns BIGINT, \
-                     ADD COLUMN IF NOT EXISTS analyzed_end_ns BIGINT",
+                     ADD COLUMN IF NOT EXISTS analyzed_end_ns BIGINT, \
+                     ADD COLUMN IF NOT EXISTS demote_streak BIGINT NOT NULL DEFAULT 0",
                 )
                 .execute(pool)
                 .await?;
@@ -3724,6 +3734,46 @@ impl Catalog {
             }
         }
         Ok(())
+    }
+
+    /// Close one rewrite window for a materialized label and return its
+    /// consecutive quiet windows. Consuming hits in the same statement as
+    /// the increment puts a concurrent flush in this window or the next.
+    pub async fn advance_label_demand(
+        &self,
+        tenant_id: &str,
+        dataset_id: &str,
+        signal: &str,
+        attr_key: &str,
+        pinned: bool,
+    ) -> Result<i64, sqlx::Error> {
+        const SQL: &str = "UPDATE attribute_stats SET
+            demote_streak = CASE WHEN $1 OR query_hits > 0 THEN 0 ELSE demote_streak + 1 END,
+            query_hits = 0
+            WHERE tenant_id = $2 AND dataset_id = $3 AND signal = $4 AND attr_key = $5
+            RETURNING demote_streak";
+        match self {
+            Catalog::Sqlite(pool) => {
+                query_scalar(SQL)
+                    .bind(pinned)
+                    .bind(tenant_id)
+                    .bind(dataset_id)
+                    .bind(signal)
+                    .bind(attr_key)
+                    .fetch_one(pool)
+                    .await
+            }
+            Catalog::Postgres(pool) => {
+                query_scalar(SQL)
+                    .bind(pinned)
+                    .bind(tenant_id)
+                    .bind(dataset_id)
+                    .bind(signal)
+                    .bind(attr_key)
+                    .fetch_one(pool)
+                    .await
+            }
+        }
     }
 
     /// Store the new promotion streak for one attribute key (hysteresis
@@ -9318,6 +9368,59 @@ mod multi_tenancy_tests {
             .find(|record| record.attr_key == "http.route")
             .expect("the key's stats row exists");
         assert_eq!(route.analyzed_span, Some(span));
+    }
+
+    #[tokio::test]
+    async fn label_demand_migration_preserves_pending_hits_and_dataset_isolation() {
+        let catalog = Catalog::new("sqlite::memory:").await.unwrap();
+        let Catalog::Sqlite(pool) = &catalog else {
+            unreachable!()
+        };
+        query("ALTER TABLE attribute_stats DROP COLUMN demote_streak")
+            .execute(pool)
+            .await
+            .unwrap();
+        for dataset in ["a", "b"] {
+            catalog
+                .add_attribute_query_hits("t", dataset, "logs", "env", 1)
+                .await
+                .unwrap();
+        }
+        catalog.init().await.unwrap();
+        for dataset in ["a", "b"] {
+            for expected in [0, 1] {
+                assert_eq!(
+                    catalog
+                        .advance_label_demand("t", dataset, "logs", "env", false)
+                        .await
+                        .unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn label_demand_expires_and_new_hits_break_the_cold_streak() {
+        let catalog = Catalog::new("sqlite::memory:").await.unwrap();
+        let advance = |pinned| catalog.advance_label_demand("t", "d", "logs", "env", pinned);
+        for hits in [100, 1] {
+            catalog
+                .add_attribute_query_hits("t", "d", "logs", "env", hits)
+                .await
+                .unwrap();
+            assert_eq!(advance(false).await.unwrap(), 0);
+            assert_eq!(advance(false).await.unwrap(), 1);
+            catalog
+                .upsert_attribute_scan_stats("t", "d", "logs", "env", 4, 5, 2, false, None)
+                .await
+                .unwrap();
+            assert_eq!(advance(false).await.unwrap(), 2);
+        }
+        assert_eq!(advance(true).await.unwrap(), 0);
+        assert_eq!(advance(false).await.unwrap(), 1);
+        let stats = catalog.get_attribute_stats("t", "d", "logs").await.unwrap();
+        assert_eq!((stats[0].query_hits, stats[0].present_rows), (0, 4));
     }
 
     #[tokio::test]

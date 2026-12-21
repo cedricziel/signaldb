@@ -629,7 +629,19 @@ impl ParquetRewriter {
         // type at the exact level a promoted column was created for, not
         // folded across levels the way legacy label promotion did.
         let canonical_types = crate::attr_promotion::canonical_types_by_level(&types);
-        let decision = crate::attr_promotion::decide(&stats, &materialized, pinned);
+        let mut streaks = Vec::with_capacity(materialized.len());
+        for key in &materialized {
+            match catalog
+                .advance_label_demand(tenant, dataset, signal, key, pinned.contains(key))
+                .await
+            {
+                Ok(streak) => streaks.push((key.clone(), streak)),
+                Err(e) => {
+                    tracing::warn!(error = %e, attr_key = %key, "Skipping label demotion after demand update failed")
+                }
+            }
+        }
+        let decision = crate::attr_promotion::decide(&streaks, pinned, promotion.demote_streak);
         crate::attr_promotion::log_decision(table_name, &decision, promotion.dry_run);
 
         let level_stats = match catalog

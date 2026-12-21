@@ -69,8 +69,12 @@ pub struct AttrPromotionConfig {
 
     /// Consecutive over-threshold analyzer cycles required before a key is
     /// promoted (hysteresis).
-    #[serde(default = "default_attr_promotion_promote_streak")]
+    #[serde(default = "default_attr_promotion_streak")]
     pub promote_streak: i64,
+
+    /// Consecutive query-free rewrites before dropping an unpinned legacy label.
+    #[serde(default = "default_attr_promotion_streak")]
+    pub demote_streak: i64,
 
     /// Maximum promotions per rewrite cycle.
     #[serde(default = "default_attr_promotion_max_per_cycle")]
@@ -106,6 +110,7 @@ pub struct AttrPromotionOverrides {
     pub max_labels_per_table: Option<usize>,
     pub max_promotions_per_cycle: Option<usize>,
     pub promote_streak: Option<i64>,
+    pub demote_streak: Option<i64>,
 }
 
 impl AttrPromotionConfig {
@@ -131,6 +136,7 @@ impl AttrPromotionConfig {
         self.max_promotions_per_cycle = budget
             .max_promotions_per_cycle
             .unwrap_or(self.max_promotions_per_cycle);
+        self.demote_streak = budget.demote_streak.unwrap_or(self.demote_streak);
         self.promote_streak = budget.promote_streak.unwrap_or(self.promote_streak);
     }
 }
@@ -143,7 +149,8 @@ impl Default for AttrPromotionConfig {
             max_labels_per_table: default_attr_promotion_max_labels(),
             min_presence: default_attr_promotion_min_presence(),
             min_query_hits: default_attr_promotion_min_query_hits(),
-            promote_streak: default_attr_promotion_promote_streak(),
+            promote_streak: default_attr_promotion_streak(),
+            demote_streak: default_attr_promotion_streak(),
             max_promotions_per_cycle: default_attr_promotion_max_per_cycle(),
             demote_after_idle: default_attr_promotion_demote_after_idle(),
             tenant_overrides: HashMap::new(),
@@ -163,7 +170,7 @@ fn default_attr_promotion_min_query_hits() -> i64 {
     1
 }
 
-fn default_attr_promotion_promote_streak() -> i64 {
+fn default_attr_promotion_streak() -> i64 {
     3
 }
 
@@ -3494,10 +3501,12 @@ mod tests {
             [compactor.attr_promotion.tenant_overrides.acme]
             max_labels_per_table = 64
             max_promotions_per_cycle = 8
+            demote_streak = 4
 
             [compactor.attr_promotion.tenant_overrides.acme.dataset_overrides."wide.events"]
             max_labels_per_table = 500
             promote_streak = 1
+            demote_streak = 2
 
             [compactor.attr_promotion.tenant_overrides.acme.dataset_overrides.archive]
             max_promotions_per_cycle = 0
@@ -3511,12 +3520,13 @@ mod tests {
                 resolved.max_labels_per_table,
                 resolved.max_promotions_per_cycle,
                 resolved.promote_streak,
+                resolved.demote_streak,
             )
         };
-        assert_eq!(budget("acme", "wide.events"), (500, 8, 1));
-        assert_eq!(budget("acme", "archive"), (64, 0, 5));
-        assert_eq!(budget("acme", "other"), (64, 8, 5));
-        assert_eq!(budget("other", "wide.events"), (24, 2, 5));
+        assert_eq!(budget("acme", "wide.events"), (500, 8, 1, 2));
+        assert_eq!(budget("acme", "archive"), (64, 0, 5, 4));
+        assert_eq!(budget("acme", "other"), (64, 8, 5, 4));
+        assert_eq!(budget("other", "wide.events"), (24, 2, 5, 3));
     }
 
     #[test]
