@@ -825,6 +825,13 @@ whole traces: `size` is a number of traces and a trace never spans two pages.
 Lead with the time column in a custom `order` for large walks: only a leading
 time key prunes files.
 
+**Log scan cost.** Even with `"fields": ["timestamp", "severity_text"]`,
+each page still reads and hashes `body` for the sort. Omitting it reduces
+the response size but can leave [scan costs](../contributing/benchmarking.md#log-page-scan-cost)
+high for wide logs. The hash lets the cursor advance through lines that
+share all earlier keys without treating them as one oversized tie group.
+Use a narrow time range to limit how much data each page revisits.
+
 **What can be paginated.** Only a single `rows` or `trace` document whose
 pipeline uses `where`, `extract`, `correlate`, `match` and `order`, plus at
 most a `limit` as the very last stage. That trailing `limit` caps the whole
