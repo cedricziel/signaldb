@@ -225,6 +225,11 @@ gRPC protocol on the same port as Flight (see the
 [Tempo API reference](../users/tempo-api-reference.md#tempo-grpc-querier-protocol));
 that protocol does not use tickets.
 
+A `find_trace` ticket without time hints and a range-free `query_ir`
+trace lookup share the same optional [index pruning](../operations/query-ordering.md#trace-lookups-without-a-time-range).
+Both resolve the companion through the catalog and namespace of the
+pinned traces provider. Ticket contents cannot select an index table.
+
 There is no `trace_by_id?id=...` ticket form at the Querier; that command exists only in the Router's metadata path. The Tempo HTTP endpoints bypass the Router's Flight commands entirely and send `find_trace:`/`search_traces:`/SQL tickets straight to the Querier.
 
 #### Query IR Execution Notes (`ir_planner.rs`)

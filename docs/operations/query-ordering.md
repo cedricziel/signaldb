@@ -97,6 +97,26 @@ or missing ordering or row-count evidence. Its dynamic filter can still prune
 files using statistics. See the measured plans in
 [Benchmarking](../contributing/benchmarking.md#declared-sort-orders-what-the-benchmark-shows).
 
+## Trace lookups without a time range
+
+The optional [trace ID index](table-provisioning.md#optional-trace-id-index)
+preserves timestamp-first ordering on `traces`. For an exact lookup without
+time hints, the querier loads the companion from the same namespace as the
+pinned trace table. It checks snapshot coverage before reading distinct
+event hours from the matching prefix and trace ID.
+
+The span scan includes every matching cold hour, every hour before the
+coverage boundary and the hot window rounded out to whole UTC hours.
+The exact ID filter still applies to every row. Explicit time hints keep
+their existing bounds. The index is off by default.
+
+An unavailable or unseeded index, a gap in snapshot coverage or a read
+error causes a full scan. More than 64 distinct cold hours also triggers
+a full scan to bound the filter size. The querier logs a warning and
+increments `signaldb.query.trace_index_fallbacks` for these cases.
+Check [compactor coverage](compactor/troubleshooting.md#trace-index-coverage)
+if the counter continues to rise after activation.
+
 ## Turning it off
 
 ```toml

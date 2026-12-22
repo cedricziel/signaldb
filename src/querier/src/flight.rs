@@ -969,6 +969,12 @@ impl QuerierFlightService {
     ) -> anyhow::Result<Self> {
         let session_ctx = Arc::new(session_context_with_limits(&limits));
 
+        session_ctx
+            .state_ref()
+            .write()
+            .config_mut()
+            .set_extension(Arc::new(catalog_manager.config().trace_index.clone()));
+
         // Track registered storage URLs to avoid duplicates
         let mut registered_urls: HashSet<String> = HashSet::new();
 

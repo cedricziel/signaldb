@@ -127,6 +127,19 @@ impl TraceService {
             return Ok(None);
         };
 
+        let df = if start_bound.is_none() && end_bound.is_none() {
+            super::trace_index::prune(
+                &self.session_context,
+                df,
+                tenant_slug,
+                dataset_slug,
+                &params.trace_id,
+            )
+            .await
+        } else {
+            df
+        };
+
         // Use DataFrame API with parameterized filter (prevents SQL injection)
         let mut df = df
             .filter(col("trace_id").eq(lit(&params.trace_id)))
