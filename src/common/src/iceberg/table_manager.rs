@@ -42,6 +42,7 @@ struct NewTableRequest<'a> {
 /// writers (issue #537). Callers that need a current view must call
 /// `ensure_table` again rather than hold on to an old handle.
 pub struct IcebergTableManager {
+    warehouse: String,
     catalog: Arc<dyn IcebergCatalog>,
     /// `write.metadata.previous-versions-max` applied to tables at creation.
     metadata_previous_versions_max: usize,
@@ -65,11 +66,35 @@ impl IcebergTableManager {
     /// to newly-created tables.
     pub fn new(catalog: Arc<dyn IcebergCatalog>, metadata_previous_versions_max: usize) -> Self {
         Self {
+            warehouse: String::new(),
             catalog,
             metadata_previous_versions_max,
             recreation_locks: dashmap::DashMap::new(),
             stats_catalog: None,
         }
+    }
+
+    pub(crate) fn with_storage(mut self, dsn: &str) -> Result<Self> {
+        let url = url::Url::parse(dsn)?;
+        if url.scheme() == "s3" {
+            // Iceberg selects its store from the table URI. Only the bucket
+            // belongs in metadata, never the endpoint or credentials.
+            let bucket = url.path().trim_matches('/');
+            anyhow::ensure!(
+                !bucket.is_empty() && !bucket.contains('/'),
+                "expected a single S3 bucket"
+            );
+            self.warehouse = format!("s3://{bucket}/");
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn table_location(&self, tenant: &str, dataset: &str, table: &str) -> String {
+        format!(
+            "{}{}",
+            self.warehouse,
+            names::build_table_location(tenant, dataset, table)
+        )
     }
 
     /// Clear a recreated table's attribute statistics in `catalog`.
@@ -608,11 +633,7 @@ impl IcebergTableManager {
             .with_name(table_name.to_string())
             .with_schema(schema)
             .with_partition_spec(table_schema.partition_spec()?)
-            .with_location(names::build_table_location(
-                tenant_slug,
-                dataset_slug,
-                table_name,
-            ));
+            .with_location(self.table_location(tenant_slug, dataset_slug, table_name));
         if let Some(sort_order) = sort_order {
             builder.with_sort_order(sort_order);
         }
