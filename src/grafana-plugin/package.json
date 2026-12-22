@@ -9,7 +9,6 @@
     "dev:backend": "cargo watch -x 'build --manifest-path backend/Cargo.toml' -s 'npm run copy:backend'",
     "copy:backend": "./build-backend.sh",
     "test": "jest --watch --onlyChanged",
-    "test:ci": "jest --passWithNoTests --maxWorkers 4",
     "typecheck": "tsc --noEmit",
     "lint": "eslint --cache .",
     "lint:fix": "npm run lint -- --fix && prettier --write --list-different .",

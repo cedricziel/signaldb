@@ -88,25 +88,20 @@ allow_loading_unsigned_plugins = signaldb-signaldb-datasource
 | ---------- | ---------------------------------------------------------------- |
 | Router URL | Flight endpoint of the router, e.g. `http://<router-host>:50053` |
 | Timeout    | Query timeout in seconds                                         |
-| Tenant ID  | Tenant to query                                                  |
-| Dataset ID | Dataset within the tenant (optional)                             |
+| Tenant ID  | Tenant slug for trace and profile queries                                                  |
+| Dataset ID | Dataset slug for trace and profile queries                             |
 | API Key    | Stored in Grafana's secure JSON store                            |
 
 ### Native plugin limitations
 
-Be aware of what the backend actually does before building dashboards on
-it:
+For traces, select **Table** and enter a TraceQL selector such as
+`{ name = "checkout" }`. The plugin sends the selector, panel time range
+and limit to the querier over Flight. Each returned span becomes a row.
+Use the built-in Tempo datasource for a trace waterfall.
 
-- The query editor accepts free-text queries, but the backend does **not**
-  parse TraceQL, PromQL, or LogQL. It dispatches fixed Flight tickets by
-  signal type: `traces`, `logs`, `metrics`, or `trace_by_id?id=<text>`
-  when the traces query text is non-empty.
-- The router currently answers those fixed tickets with **empty result
-  sets** (placeholder handlers), so panels backed by the native plugin
-  return no data against a standard deployment.
-
-For working trace views use the Tempo datasource (option 1); for ad-hoc
-analysis use [SQL over Flight](querying-sql.md).
+The native log and metric queries still use placeholder Flight handlers
+that return empty results. Use the built-in Loki and Prometheus datasources
+for those signals.
 
 ## Troubleshooting
 
@@ -114,5 +109,5 @@ analysis use [SQL over Flight](querying-sql.md).
 | ------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------- |
 | Tempo datasource "Save & test" fails with 400/401 | Auth headers missing or wrong                               | Set `Authorization` and `X-Tenant-ID` headers on the datasource     |
 | Tempo metrics/TraceQL-metrics panels show errors  | Unsupported function or grouping                            | Check [supported metrics](tempo-api-reference.md#traceql-metrics) |
-| Native plugin panels are always empty             | Router answers the plugin's tickets with empty placeholders | Expected today; use the Tempo datasource or SQL instead             |
+| Native log or metric panels are empty             | Router answers the plugin's tickets with empty placeholders | Use the Loki or Prometheus datasource             |
 | Plugin not loading in Grafana                     | Unsigned plugin blocked                                     | Add it to `allow_loading_unsigned_plugins`                          |

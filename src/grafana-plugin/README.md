@@ -82,16 +82,30 @@ npm run build
 
 When adding the SignalDB datasource in Grafana, configure:
 
-- **Router URL**: SignalDB Router address (default: `http://localhost:3001`)
+- **Router URL**: SignalDB Flight address reachable from Grafana (default `http://localhost:50053`)
 - **Timeout**: Query timeout in seconds (default: 30)
-- **API Key**: Optional authentication key
+- **Tenant ID** and **Dataset ID** identify the tenant and dataset slugs for trace and profile queries.
+- **API Key** authenticates the datasource. Grant read access for the signals you query.
+
+## Live browser tests
+
+On Linux with Docker, build the plugin and the monolith, then run the journey from the repository root.
+
+```bash
+pnpm --filter signaldb-datasource build
+pnpm --filter signaldb-datasource exec playwright install chromium
+cargo build -p signaldb-bin
+scripts/journeys/run.sh target/debug/signaldb --grafana
+```
+
+The runner starts an isolated monolith on its default ports and Grafana on loopback port 3300. It seeds two tenants, provisions the plugin and three built-in datasources, and runs Playwright. The native TraceQL test checks for a specific span in the returned frame. The Tempo, Loki and Prometheus checks read the same tenant through Grafana's datasource proxy.
 
 ## Query Examples
 
 ### Traces (TraceQL)
 
 ```
-{ service.name = "my-service" } | duration > 100ms
+{ name = "order-11" }
 ```
 
 ### Metrics (PromQL)

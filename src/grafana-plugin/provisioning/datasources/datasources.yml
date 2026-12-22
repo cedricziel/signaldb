@@ -9,6 +9,6 @@ datasources:
     version: 1
     editable: true
     jsonData:
-      routerUrl: 'http://localhost:3001'
+      routerUrl: 'http://localhost:50053'
     secureJsonData:
       apiKey: 'api-key'

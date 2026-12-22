@@ -62,13 +62,13 @@ export function ConfigEditor(props: Props) {
         label="Router URL"
         labelWidth={20}
         interactive
-        tooltip="URL of the SignalDB router service (e.g., http://localhost:3001)"
+        tooltip="URL of the SignalDB router service (e.g., http://localhost:50053)"
       >
         <Input
           id="config-editor-router-url"
           onChange={onRouterUrlChange}
           value={jsonData.routerUrl || ''}
-          placeholder="http://localhost:3001"
+          placeholder="http://localhost:50053"
           width={50}
         />
       </InlineField>
@@ -88,7 +88,7 @@ export function ConfigEditor(props: Props) {
         label="Tenant ID"
         labelWidth={20}
         interactive
-        tooltip="Tenant identifier for multi-tenancy (optional)"
+        tooltip="Tenant identifier for trace and profile queries"
       >
         <Input
           id="config-editor-tenant-id"

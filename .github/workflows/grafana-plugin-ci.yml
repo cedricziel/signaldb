@@ -6,12 +6,14 @@ on:
       - main
     paths:
       - 'src/grafana-plugin/**'
-      - '.github/workflows/grafana-plugin-ci.yml'
+      - '.github/workflows/grafana-plugin-ci*.yml'
+      - 'scripts/journeys/**'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, edited]
     paths:
       - 'src/grafana-plugin/**'
-      - '.github/workflows/grafana-plugin-ci.yml'
+      - '.github/workflows/grafana-plugin-ci*.yml'
+      - 'scripts/journeys/**'
 
 jobs:
   ci:

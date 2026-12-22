@@ -23,8 +23,9 @@ classes, tag-discovery time-window semantics, span-field extras, error
 mapping, and the standalone Tempo gRPC querier protocol (`tempopb.Querier` on
 the Flight port). Read `docs/users/grafana-datasource.md` for wiring Grafana's
 built-in Tempo/Loki datasources and building/installing the native SignalDB
-plugin (pnpm, `pnpm run build:backend`) — including its current limitation
-(fixed Flight tickets, router answers with empty placeholder results).
+plugin (pnpm, `pnpm run build:backend`). Native trace queries use tenant-scoped
+`search_traces` tickets with TraceQL, a time window and a limit. Native log
+and metric tickets still return empty placeholder results.
 
 Tempo lookups without either time hint share the optional trace index
 path with bare Query IR trace requests. Keep the final trace ID equality
