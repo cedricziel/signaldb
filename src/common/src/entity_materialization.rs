@@ -90,20 +90,15 @@ impl Resources {
         let defs = SchemaResolver::new(catalog.clone())
             .entity_definitions(tenant)
             .await?;
-        let mut rows = BTreeMap::<String, Observation>::new();
+        let mut rows = Vec::new();
         for (digest, (attrs, first, last)) in self.0 {
             for def in defs.values() {
                 if let Some(row) = Observation::extract(def, &attrs, &digest, first, last) {
-                    let current = rows.entry(row.key()).or_insert_with(|| row.clone());
-                    let earliest = current.first_seen.min(first);
-                    if (last, &digest) > (current.last_seen, &current.resource_identity) {
-                        *current = row;
-                    }
-                    current.first_seen = earliest;
+                    rows.push(row);
                 }
             }
         }
-        Ok(rows.into_values().collect())
+        Ok(rows)
     }
 }
 
@@ -115,6 +110,19 @@ const CREATE: &str = "CREATE TABLE IF NOT EXISTS entity_instances (
     PRIMARY KEY (tenant_id,dataset_id,source,entity_type,tuple_id)
 )";
 const EXPIRY_INDEX: &str = "CREATE INDEX IF NOT EXISTS entity_expiry ON entity_instances (tenant_id,dataset_id,source,last_seen)";
+
+const CREATE_LINKS: &str = "CREATE TABLE IF NOT EXISTS entity_resource_links (
+    tenant_id TEXT NOT NULL, dataset_id TEXT NOT NULL, source TEXT NOT NULL,
+    resource_identity TEXT NOT NULL, entity_type TEXT NOT NULL, tuple_id TEXT NOT NULL,
+    last_seen BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id,dataset_id,source,resource_identity,entity_type,tuple_id),
+    FOREIGN KEY (tenant_id,dataset_id,source,entity_type,tuple_id)
+        REFERENCES entity_instances (tenant_id,dataset_id,source,entity_type,tuple_id) ON DELETE CASCADE
+)";
+const LINK_INSERT: &str = "INSERT INTO entity_resource_links
+    (tenant_id,dataset_id,source,resource_identity,entity_type,tuple_id,last_seen) ";
+const LINK_MERGE: &str = " ON CONFLICT (tenant_id,dataset_id,source,resource_identity,entity_type,tuple_id)
+    DO UPDATE SET last_seen=excluded.last_seen WHERE excluded.last_seen > entity_resource_links.last_seen";
 
 // The digest breaks ties between different resources with identical event
 // times. Arrival order (including WAL replay) cannot change the winner.
@@ -144,13 +152,23 @@ macro_rules! with_pool {
 impl Catalog {
     pub(crate) async fn init_entities(&self) -> Result<(), sqlx::Error> {
         with_pool!(self, pool, {
-            sqlx::query(CREATE).execute(pool).await?;
-            sqlx::query(EXPIRY_INDEX).execute(pool).await?;
+            let mut tx = pool.begin().await?;
+            sqlx::query(CREATE).execute(&mut *tx).await?;
+            sqlx::query(EXPIRY_INDEX).execute(&mut *tx).await?;
+            sqlx::query(CREATE_LINKS).execute(&mut *tx).await?;
+            sqlx::query("CREATE INDEX IF NOT EXISTS entity_link_expiry ON entity_resource_links (tenant_id,dataset_id,source,last_seen)").execute(&mut *tx).await?;
+            sqlx::query("CREATE INDEX IF NOT EXISTS entity_link_parent ON entity_resource_links (tenant_id,dataset_id,source,entity_type,tuple_id)").execute(&mut *tx).await?;
+            // Before links existed only the latest digest survived. Seed it
+            // once without scanning telemetry or inventing earlier links.
+            sqlx::QueryBuilder::new(LINK_INSERT).push("SELECT tenant_id,dataset_id,source,resource_identity,entity_type,tuple_id,last_seen
+                FROM entity_instances WHERE NOT EXISTS (SELECT 1 FROM entity_resource_links) ON CONFLICT DO NOTHING").build().execute(&mut *tx).await?;
+            tx.commit().await?;
             Ok(())
         })
     }
 
-    /// Persist the distinct instances from a single Resources::resolve call.
+    /// Retain every digest before reducing a commit to one update per tuple.
+    /// PostgreSQL cannot update a conflict target twice in one statement.
     pub async fn record_entities(
         &self,
         tenant: &str,
@@ -163,18 +181,37 @@ impl Catalog {
         }
         async {
             with_pool!(self, pool, {
+                let mut instances = BTreeMap::<String, Observation>::new();
+                let mut links = BTreeMap::new();
+                for row in rows {
+                    let key = row.key();
+                    let seen = links
+                        .entry((&row.resource_identity, &row.entity_type, key.clone()))
+                        .or_insert(row.last_seen);
+                    *seen = (*seen).max(row.last_seen);
+                    let current = instances.entry(key).or_insert_with(|| row.clone());
+                    let earliest = current.first_seen.min(row.first_seen);
+                    if (row.last_seen, &row.resource_identity)
+                        > (current.last_seen, &current.resource_identity)
+                    {
+                        current.clone_from(row);
+                    }
+                    current.first_seen = earliest;
+                }
+                let instances: Vec<_> = instances.into_iter().collect();
+                let links: Vec<_> = links.into_iter().collect();
                 let mut tx = pool.begin().await?;
                 // Ten binds per row. Stay below even SQLite's older 999
                 // parameter limit while amortizing PostgreSQL round trips.
-                for chunk in rows.chunks(90) {
+                for chunk in instances.chunks(90) {
                     let mut query = sqlx::QueryBuilder::new(INSERT);
-                    query.push_values(chunk, |mut binds, row| {
+                    query.push_values(chunk, |mut binds, (key, row)| {
                         binds
                             .push_bind(tenant)
                             .push_bind(dataset)
                             .push_bind(source)
                             .push_bind(&row.entity_type)
-                            .push_bind(row.key())
+                            .push_bind(key)
                             .push_bind(row.identity.to_string())
                             .push_bind(row.descriptive.to_string())
                             .push_bind(&row.resource_identity)
@@ -182,6 +219,20 @@ impl Catalog {
                             .push_bind(row.last_seen);
                     });
                     query.push(MERGE).build().execute(&mut *tx).await?;
+                }
+                for chunk in links.chunks(90) {
+                    let mut query = sqlx::QueryBuilder::new(LINK_INSERT);
+                    query.push_values(chunk, |mut binds, ((digest, kind, key), seen)| {
+                        binds
+                            .push_bind(tenant)
+                            .push_bind(dataset)
+                            .push_bind(source)
+                            .push_bind(*digest)
+                            .push_bind(*kind)
+                            .push_bind(key)
+                            .push_bind(*seen);
+                    });
+                    query.push(LINK_MERGE).build().execute(&mut *tx).await?;
                 }
                 tx.commit().await
             })
@@ -198,18 +249,35 @@ impl Catalog {
         entity_type: Option<&str>,
         limit: i64,
     ) -> Result<Vec<Observation>, sqlx::Error> {
-        const LIST: &str = "SELECT entity_type,identity_json,descriptive_json,resource_identity,first_seen,last_seen
-            FROM entity_instances WHERE tenant_id=$1 AND dataset_id=$2 AND source=$3
-            AND (CAST($4 AS TEXT) IS NULL OR entity_type=$4)
-            ORDER BY entity_type,tuple_id LIMIT $5";
+        self.lookup_entities(tenant, dataset, source, entity_type, None, limit)
+            .await
+    }
+
+    pub async fn lookup_entities(
+        &self,
+        tenant: &str,
+        dataset: &str,
+        source: &str,
+        entity_type: Option<&str>,
+        resource: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Observation>, sqlx::Error> {
         async {
             with_pool!(self, pool, {
-                sqlx::query(LIST)
-                    .bind(tenant)
-                    .bind(dataset)
-                    .bind(source)
-                    .bind(entity_type)
-                    .bind(limit.max(0))
+                let mut query = sqlx::QueryBuilder::new("SELECT e.entity_type,e.identity_json,e.descriptive_json,e.resource_identity,e.first_seen,e.last_seen FROM entity_instances e ");
+                if resource.is_some() {
+                    query.push("JOIN entity_resource_links l USING (tenant_id,dataset_id,source,entity_type,tuple_id) ");
+                }
+                query.push("WHERE e.tenant_id=").push_bind(tenant)
+                    .push(" AND e.dataset_id=").push_bind(dataset)
+                    .push(" AND e.source=").push_bind(source);
+                if let Some(kind) = entity_type {
+                    query.push(" AND e.entity_type=").push_bind(kind);
+                }
+                if let Some(digest) = resource {
+                    query.push(" AND l.resource_identity=").push_bind(digest);
+                }
+                query.push(" ORDER BY e.entity_type,e.tuple_id LIMIT ").push_bind(limit.max(0)).build()
                     .fetch_all(pool)
                     .await?
                     .into_iter()
@@ -243,14 +311,17 @@ impl Catalog {
     ) -> Result<u64, sqlx::Error> {
         async {
             with_pool!(self, pool, {
-                Ok(sqlx::query(DELETE)
+                let mut tx = pool.begin().await?;
+                let count = sqlx::query(DELETE)
                     .bind(tenant)
                     .bind(dataset)
                     .bind(source)
                     .bind(before)
-                    .execute(pool)
-                    .await?
-                    .rows_affected())
+                    .execute(&mut *tx).await?.rows_affected();
+                sqlx::query("DELETE FROM entity_resource_links WHERE tenant_id=$1 AND dataset_id=$2 AND source=$3 AND last_seen < $4")
+                    .bind(tenant).bind(dataset).bind(source).bind(before).execute(&mut *tx).await?;
+                tx.commit().await?;
+                Ok(count)
             })
         }
         .instrument(self.db_span("DELETE"))
@@ -274,10 +345,103 @@ mod tests {
             batch.observe(&resource_identity(attrs), attrs, time);
         }
         let rows = batch.resolve(&catalog, "tenant").await.unwrap();
+        assert_eq!(rows.len(), 2);
+        catalog
+            .record_entities("tenant", "d", "logs", &rows)
+            .await
+            .unwrap();
+        let rows = catalog
+            .list_entities("tenant", "d", "logs", None, 10)
+            .await
+            .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].entity_type, "service");
         assert_eq!((rows[0].first_seen, rows[0].last_seen), (3, 10));
         assert_eq!(rows[0].descriptive, json!({"service.version":"v2"}));
+    }
+
+    #[tokio::test]
+    async fn retained_digest_resolves_all_tuples_until_its_own_cutoff() {
+        let catalog = Catalog::new_in_memory().await.unwrap();
+        let mut batch = Resources::default();
+        let mut digests = Vec::new();
+        for (time, version) in [(7, "old"), (10, "new")] {
+            let resource = json!({"service.name":"checkout","service.version":version,
+                "process.pid":42,"process.creation.time":"a","process.title":version});
+            let attrs = resource.as_object().unwrap();
+            let digest = resource_identity(attrs);
+            batch.observe(&digest, attrs, time);
+            digests.push(digest);
+        }
+        let rows = batch.resolve(&catalog, "tenant").await.unwrap();
+        for _ in 0..2 {
+            catalog
+                .record_entities("tenant", "d", "logs", &rows)
+                .await
+                .unwrap();
+        }
+        let lookup =
+            |i: usize| catalog.lookup_entities("tenant", "d", "logs", None, Some(&digests[i]), 10);
+        let current = lookup(1).await.unwrap();
+        assert_eq!(current.len(), 2);
+        assert_eq!(
+            current[0].identity,
+            json!({"process.pid":42,"process.creation.time":"a"})
+        );
+        assert_eq!(current[0].descriptive, json!({"process.title":"new"}));
+        assert_eq!(lookup(0).await.unwrap(), current);
+        for (tenant, dataset, source) in [
+            ("other", "d", "logs"),
+            ("tenant", "other", "logs"),
+            ("tenant", "d", "traces"),
+        ] {
+            assert!(
+                catalog
+                    .lookup_entities(tenant, dataset, source, None, Some(&digests[0]), 10)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        catalog
+            .expire_entities("tenant", "d", "logs", 7)
+            .await
+            .unwrap();
+        assert_eq!(lookup(0).await.unwrap(), current);
+        catalog
+            .expire_entities("tenant", "d", "logs", 8)
+            .await
+            .unwrap();
+        assert!(lookup(0).await.unwrap().is_empty());
+        assert_eq!(lookup(1).await.unwrap(), current);
+    }
+
+    #[tokio::test]
+    async fn upgrade_seeds_only_the_digest_still_known_to_the_catalog() {
+        let catalog = Catalog::new_in_memory().await.unwrap();
+        let Catalog::Sqlite(pool) = &catalog else {
+            unreachable!()
+        };
+        sqlx::query("DROP TABLE entity_resource_links")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO entity_instances VALUES ('t','d','logs','service','key','{}','{}','latest',1,10)").execute(pool).await.unwrap();
+        for _ in 0..2 {
+            catalog.init_entities().await.unwrap();
+        }
+        let rows = catalog
+            .lookup_entities("t", "d", "logs", None, Some("latest"), 10)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            catalog
+                .lookup_entities("t", "d", "logs", None, Some("unknown"), 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     async fn process(catalog: &Catalog) -> EntityDef {
@@ -383,7 +547,16 @@ mod tests {
                 .unwrap(),
             rows
         );
+        let Catalog::Sqlite(pool) = &catalog else {
+            unreachable!()
+        };
+        let count = || {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM entity_resource_links")
+                .fetch_one(pool)
+        };
+        assert_eq!(count().await.unwrap(), 1);
         assert!(catalog.delete_tenant("t").await.unwrap());
+        assert_eq!(count().await.unwrap(), 0);
         assert!(
             catalog
                 .list_entities("t", "default", "logs", None, 1)
