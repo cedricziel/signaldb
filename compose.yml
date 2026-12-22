@@ -166,6 +166,8 @@ services:
       SIGNALDB_DISCOVERY_DSN: "postgres://signaldb:password@postgres:5432/signaldb"
       SIGNALDB__SCHEMA__CATALOG_TYPE: "sql"
       SIGNALDB__SCHEMA__CATALOG_URI: "postgres://signaldb:password@postgres:5432/signaldb"
+      # The router dials this address for the /api/v1/ops/compact* endpoints.
+      COMPACTOR_ADVERTISE_ADDR: "signaldb-compactor:50055"
       # Compactor config uses double-underscore separator for fields with underscores
       SIGNALDB__COMPACTOR__ENABLED: "true"
       SIGNALDB__COMPACTOR__TICK_INTERVAL: "5m"
