@@ -20,7 +20,7 @@ use datafusion::execution::context::SessionContext;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::prelude::SessionConfig;
 use futures::stream::{self, BoxStream};
-use futures::{StreamExt, TryStreamExt};
+use futures::{FutureExt, StreamExt, TryStreamExt};
 use object_store::ObjectStore;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -2479,152 +2479,149 @@ impl FlightService for QuerierFlightService {
         };
         common::flight::trace_context::set_parent_from_metadata(&span, &metadata);
         common::self_monitoring::spans::record_network_peer_from_addr(&span, remote_addr);
-        // Boxed: the state machine is large, and nesting it by value inside
-        // the suppression wrapper overflows rustc's layout-query depth.
-        common::self_monitoring::maybe_suppress_self_telemetry(
-            suppress,
-            Box::pin(
-                async move {
-                    // Single error boundary for the whole request. Every `?` and
-                    // `return Err` in the body below flattens into a transport
-                    // `Status` that the router strips down to a bare HTTP code,
-                    // losing the reason. Recording it here — inside the
-                    // instrumented DoGet server span (the current span) — as an
-                    // OTel `exception` event is the one place that cause survives
-                    // for after-the-fact diagnosis, and covers every internal
-                    // failure path (ticket parsing, tenant checks, execution,
-                    // conversion) at once.
-                    let result: Result<Response<Self::DoGetStream>, Status> = async move {
-                        // Log only the ticket verb at info — the full ticket body
-                        // (e.g. a `query_ir` IR document) can carry query literals
-                        // with PII, so it stays at debug.
-                        let ticket_verb = ticket_content.split(':').next().unwrap_or("");
-                        tracing::info!(ticket_verb = %ticket_verb, "Processing Flight ticket");
-                        tracing::debug!(ticket = %ticket_content, "Flight ticket body");
+        // Boxed as `dyn Future + Send`: by value, the state machine overflows
+        // rustc's layout-query depth inside the suppression wrapper, and as a
+        // concrete type, proving it `Send` through the wrapper exceeds the
+        // recursion limit (`recursion_depth_exceeding_limit`).
+        let body = async move {
+            // Single error boundary for the whole request. Every `?` and
+            // `return Err` in the body below flattens into a transport
+            // `Status` that the router strips down to a bare HTTP code,
+            // losing the reason. Recording it here — inside the
+            // instrumented DoGet server span (the current span) — as an
+            // OTel `exception` event is the one place that cause survives
+            // for after-the-fact diagnosis, and covers every internal
+            // failure path (ticket parsing, tenant checks, execution,
+            // conversion) at once.
+            let result: Result<Response<Self::DoGetStream>, Status> = async move {
+                // Log only the ticket verb at info — the full ticket body
+                // (e.g. a `query_ir` IR document) can carry query literals
+                // with PII, so it stays at debug.
+                let ticket_verb = ticket_content.split(':').next().unwrap_or("");
+                tracing::info!(ticket_verb = %ticket_verb, "Processing Flight ticket");
+                tracing::debug!(ticket = %ticket_content, "Flight ticket body");
 
-                        // Parse ticket to determine request type
-                        let ticket_request = self.parse_ticket(&ticket_content)?;
+                // Parse ticket to determine request type
+                let ticket_request = self.parse_ticket(&ticket_content)?;
 
-                        // The tenant named in the ticket, when it names one (raw
-                        // SQL tickets carry the tenant out of band).
-                        let ticket_tenant_slug: Option<String> =
-                            ticket_request.tenant_slug().map(str::to_owned);
+                // The tenant named in the ticket, when it names one (raw
+                // SQL tickets carry the tenant out of band).
+                let ticket_tenant_slug: Option<String> =
+                    ticket_request.tenant_slug().map(str::to_owned);
 
-                        // Tenant-scoped callers may only touch their own tenant's data,
-                        // regardless of what the ticket claims.
-                        if let Some(ctx) = &caller_tenant
-                            && let Some(ticket_tenant) = ticket_tenant_slug.as_deref()
-                            && ticket_tenant != ctx.tenant_slug
-                        {
-                            tracing::warn!(
-                                caller_tenant = %ctx.tenant_slug,
-                                ticket_tenant = %ticket_tenant,
-                                "Rejecting cross-tenant Flight ticket"
-                            );
-                            return Err(Status::permission_denied(
-                                "ticket tenant does not match authenticated tenant",
-                            ));
-                        }
-
-                        // Lazily register the tenant's catalog if it was created
-                        // after startup (e.g. via the admin API), so it is queryable
-                        // with no restart. Bound by the query timeout so a stuck
-                        // registration (slow catalog/object-store) cannot hang the
-                        // request unbounded.
-                        if let Some(slug) = ticket_tenant_slug.as_deref() {
-                            tokio::time::timeout(
-                                self.limits.query_timeout,
-                                self.ensure_tenant_registered(slug),
-                            )
-                            .await
-                            .map_err(|_| {
-                                Status::deadline_exceeded("tenant catalog registration timed out")
-                            })?
-                            .map_err(|e| {
-                                Status::internal(format!("Failed to register tenant catalog: {e}"))
-                            })?;
-                        }
-
-                        let query_type = ticket_request.query_type();
-
-                        // Per-tenant concurrent-query cap. The tenant is the
-                        // authenticated caller when present, else the tenant named in
-                        // the ticket (internal callers proxy on behalf of tenants).
-                        // Internal raw-SQL callers carry no tenant and are exempt.
-                        let permit_tenant = caller_tenant
-                            .as_ref()
-                            .map(|ctx| ctx.tenant_id.clone())
-                            .or_else(|| ticket_tenant_slug.clone());
-                        // Held until the result stream ends.
-                        let query_permit = match &permit_tenant {
-                            Some(tenant) => self.try_acquire_query_permit(tenant)?,
-                            None => None,
-                        };
-                        let query = RunningQuery {
-                            deadline: tokio::time::Instant::now() + self.limits.query_timeout,
-                            timeout: self.limits.query_timeout,
-                            started: std::time::Instant::now(),
-                            query_type,
-                            span: tracing::Span::current(),
-                            _permit: query_permit,
-                        };
-                        let mut log_stats = None;
-                        let query_future = with_pinned_tables(self.execute_ticket(
-                            ticket_request,
-                            caller_tenant.as_ref(),
-                            &metadata,
-                            &mut log_stats,
-                        ));
-                        // Bound every query's wall-clock time, planning and
-                        // streaming alike, so a heavy scan cannot occupy the
-                        // querier indefinitely.
-                        let (batches, correlate_report) =
-                            match tokio::time::timeout_at(query.deadline, query_future).await {
-                                Ok(Ok(result)) => result,
-                                Ok(Err(status)) => return Err(query.fail(status)),
-                                Err(_) => return Err(query.fail(query.timed_out())),
-                            };
-
-                        // Encode each batch as it arrives rather than holding
-                        // the whole result plus an encoded copy (#938).
-                        let flight_data = common::flight::encode_batch_stream(
-                            query.bound(batches).map_err(Into::into),
-                        )
-                        .map_err(Status::from);
-                        // Trailing, data-free message: the correlate report is
-                        // only known once the query has run, too late for the
-                        // schema message (see
-                        // `common::flight::correlate_report_trailer`).
-                        let trailer = common::flight::correlate_report_trailer(&correlate_report);
-                        let out = flight_data
-                            .chain(stream::iter(trailer.into_iter().map(Ok)))
-                            .boxed();
-                        let mut response = Response::new(out);
-                        if let Some(stats) = log_stats {
-                            stats.attach(response.metadata_mut());
-                        }
-                        Ok(response)
-                    }
-                    .await;
-                    if let Err(status) = &result {
-                        common::self_monitoring::record_span_exception(status);
-                    }
-                    let code = result
-                        .as_ref()
-                        .err()
-                        .map(|s| s.code())
-                        .unwrap_or(tonic::Code::Ok);
-                    common::self_monitoring::spans::record_rpc_result(
-                        &tracing::Span::current(),
-                        common::self_monitoring::spans::RpcBoundary::Server,
-                        code,
+                // Tenant-scoped callers may only touch their own tenant's data,
+                // regardless of what the ticket claims.
+                if let Some(ctx) = &caller_tenant
+                    && let Some(ticket_tenant) = ticket_tenant_slug.as_deref()
+                    && ticket_tenant != ctx.tenant_slug
+                {
+                    tracing::warn!(
+                        caller_tenant = %ctx.tenant_slug,
+                        ticket_tenant = %ticket_tenant,
+                        "Rejecting cross-tenant Flight ticket"
                     );
-                    result
+                    return Err(Status::permission_denied(
+                        "ticket tenant does not match authenticated tenant",
+                    ));
                 }
-                .instrument(span),
-            ),
-        )
-        .await
+
+                // Lazily register the tenant's catalog if it was created
+                // after startup (e.g. via the admin API), so it is queryable
+                // with no restart. Bound by the query timeout so a stuck
+                // registration (slow catalog/object-store) cannot hang the
+                // request unbounded.
+                if let Some(slug) = ticket_tenant_slug.as_deref() {
+                    tokio::time::timeout(
+                        self.limits.query_timeout,
+                        self.ensure_tenant_registered(slug),
+                    )
+                    .await
+                    .map_err(|_| {
+                        Status::deadline_exceeded("tenant catalog registration timed out")
+                    })?
+                    .map_err(|e| {
+                        Status::internal(format!("Failed to register tenant catalog: {e}"))
+                    })?;
+                }
+
+                let query_type = ticket_request.query_type();
+
+                // Per-tenant concurrent-query cap. The tenant is the
+                // authenticated caller when present, else the tenant named in
+                // the ticket (internal callers proxy on behalf of tenants).
+                // Internal raw-SQL callers carry no tenant and are exempt.
+                let permit_tenant = caller_tenant
+                    .as_ref()
+                    .map(|ctx| ctx.tenant_id.clone())
+                    .or_else(|| ticket_tenant_slug.clone());
+                // Held until the result stream ends.
+                let query_permit = match &permit_tenant {
+                    Some(tenant) => self.try_acquire_query_permit(tenant)?,
+                    None => None,
+                };
+                let query = RunningQuery {
+                    deadline: tokio::time::Instant::now() + self.limits.query_timeout,
+                    timeout: self.limits.query_timeout,
+                    started: std::time::Instant::now(),
+                    query_type,
+                    span: tracing::Span::current(),
+                    _permit: query_permit,
+                };
+                let mut log_stats = None;
+                let query_future = with_pinned_tables(self.execute_ticket(
+                    ticket_request,
+                    caller_tenant.as_ref(),
+                    &metadata,
+                    &mut log_stats,
+                ));
+                // Bound every query's wall-clock time, planning and
+                // streaming alike, so a heavy scan cannot occupy the
+                // querier indefinitely.
+                let (batches, correlate_report) =
+                    match tokio::time::timeout_at(query.deadline, query_future).await {
+                        Ok(Ok(result)) => result,
+                        Ok(Err(status)) => return Err(query.fail(status)),
+                        Err(_) => return Err(query.fail(query.timed_out())),
+                    };
+
+                // Encode each batch as it arrives rather than holding
+                // the whole result plus an encoded copy (#938).
+                let flight_data =
+                    common::flight::encode_batch_stream(query.bound(batches).map_err(Into::into))
+                        .map_err(Status::from);
+                // Trailing, data-free message: the correlate report is
+                // only known once the query has run, too late for the
+                // schema message (see
+                // `common::flight::correlate_report_trailer`).
+                let trailer = common::flight::correlate_report_trailer(&correlate_report);
+                let out = flight_data
+                    .chain(stream::iter(trailer.into_iter().map(Ok)))
+                    .boxed();
+                let mut response = Response::new(out);
+                if let Some(stats) = log_stats {
+                    stats.attach(response.metadata_mut());
+                }
+                Ok(response)
+            }
+            .await;
+            if let Err(status) = &result {
+                common::self_monitoring::record_span_exception(status);
+            }
+            let code = result
+                .as_ref()
+                .err()
+                .map(|s| s.code())
+                .unwrap_or(tonic::Code::Ok);
+            common::self_monitoring::spans::record_rpc_result(
+                &tracing::Span::current(),
+                common::self_monitoring::spans::RpcBoundary::Server,
+                code,
+            );
+            result
+        }
+        .instrument(span)
+        .boxed();
+        common::self_monitoring::maybe_suppress_self_telemetry(suppress, body).await
     }
 
     async fn poll_flight_info(
