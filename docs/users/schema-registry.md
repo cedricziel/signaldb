@@ -43,6 +43,12 @@ your custom registries (namespace A→Z, newest version first) → signaldb → 
 The first hit is the _primary_ definition; the rest are alternatives and are
 never hidden.
 
+For [entity history](querying-ir.md#entity-history), the writer uses the
+primary definition at ingest. It requires the complete identifying tuple
+on one resource. Changes to descriptive attributes update the same instance.
+Changing the identifying keys affects future observations and leaves older
+tuples intact until retention removes them.
+
 OpenTelemetry moved the GenAI and MCP conventions out of core semconv into
 [their own repository](https://github.com/open-telemetry/semantic-conventions-genai);
 the `otel` registry keeps only deprecated copies. That is why `otel-genai`

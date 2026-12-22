@@ -138,6 +138,9 @@ dataset, table)` destination. Both `do_put` and the WAL processor call it, so
 - `src/writer/src/schema_transform.rs`: transform the wire batch to the
   physical shape (renames, casts, computed columns), and add the table to the
   `schema_consistency` tests' touched-field sets.
+- For entity history, carry `resource_identity`, the typed resource container
+  and event `timestamp`. Check the IR source-to-table mapping in router
+  discovery and exercise marker replay and retention for that table.
 - Typed attributes: `src/writer/src/storage/iceberg.rs` splits each container
   into the typed layout. It resolves each distinct key once per batch with
   `SignalScope::canonical` and places each value with `place()`. A value of the
