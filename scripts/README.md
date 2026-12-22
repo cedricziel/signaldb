@@ -2,7 +2,7 @@
 
 Utility scripts for development and operations.
 
-## Ingest journeys
+## Ingest and operations journeys
 
 Build both binaries with `cargo build --bin signaldb --bin signaldb-cli`.
 Run `scripts/journeys/run.sh target/debug/signaldb` with Python 3.11 or newer,
@@ -18,6 +18,12 @@ Flight SQL, TraceQL, LogQL and PromQL CLI output with the seeded records.
 It starts the MCP sidecar on a temporary loopback port and checks
 `search_traces`, `search_logs` and `query_metrics` in one authenticated
 session. CI runs it against the same release binaries as the live Explore suite.
+
+A second monolith uses a separate temporary directory with self-monitoring
+enabled. The HTTP API, CLI and MCP each trigger compaction of a different
+closed hour. The test checks the dry-run plan, file counts, lease release and
+unchanged log rows. It then uses Query IR to find the ingest request's own
+trace under `_system` in the `_monitoring` dataset.
 
 ## Development Scripts
 
@@ -80,15 +86,12 @@ Builds:
 - `signaldb/writer:latest` - Data persistence
 - `signaldb/querier:latest` - Query engine
 
-## Test Scripts
+## Deployment checks
 
-### `test-deployment.sh` - Deployment Tester
-
-Tests different deployment modes (monolithic vs microservices).
-
-```bash
-./scripts/test-deployment.sh
-```
+Run `python3 scripts/check-deployments.py target/debug/signaldb` to check
+startup in monolithic, microservice and hybrid layouts. The nightly database
+and deployment matrix runs these checks on Linux and macOS. For ingest,
+query and compaction checks, use the [journey suite](#ingest-and-operations-journeys).
 
 ## Quick Reference
 
@@ -97,7 +100,7 @@ Tests different deployment modes (monolithic vs microservices).
 | `run-dev.sh` | Local development | Daily development, debugging |
 | `setup-dev-storage.sh` | Setup Docker volumes | Before first `docker compose up` |
 | `build-images.sh` | Build Docker images | CI/CD, custom image builds |
-| `test-deployment.sh` | Test deployments | Verify deployment modes work |
+| `check-deployments.py` | Check deployment startup | Verify all three layouts start |
 
 ## Common Workflows
 

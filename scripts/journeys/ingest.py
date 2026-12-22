@@ -1,21 +1,18 @@
 """Provision two tenants and exercise external telemetry clients on a fresh monolith."""
 
 import json
-import os
 import secrets
-import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 import grpc
 import snappy
 from clients import check_clients
 from google.protobuf.json_format import ParseDict
+from monolith import monolith, provision, request
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
 )
@@ -29,40 +26,6 @@ from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2_grpc import (
 from remote_write_pb2 import WriteRequest
 
 BODY_LIMIT = 4096
-
-
-def request(path, headers, body=None, port=3000):
-    if isinstance(body, dict):
-        body = json.dumps(body).encode()
-        headers = {**headers, "Content-Type": "application/json"}
-    req = Request(f"http://127.0.0.1:{port}{path}", body, headers)
-    with urlopen(req, timeout=10) as response:
-        return response.read()
-
-
-def provision(admin, tenant):
-    path = "/api/v1/tenants"
-    request(path, admin, {"id": tenant, "name": tenant, "default_dataset": "default"})
-    request(f"{path}/{tenant}/datasets", admin, {"name": "production"})
-    key = json.loads(
-        request(
-            f"{path}/{tenant}/api-keys",
-            admin,
-            {
-                "name": "telemetry",
-                "scopes": [
-                    f"{signal}:{mode}"
-                    for signal in ("traces", "logs", "metrics")
-                    for mode in ("read", "write")
-                ],
-            },
-        )
-    )["key"]
-    return {
-        "authorization": f"Bearer {key}",
-        "x-tenant-id": tenant,
-        "x-dataset-id": "production",
-    }
 
 
 def ingest(channel, headers, number, now):
@@ -183,19 +146,7 @@ def check(headers, number, trace_id, now):
             return f"unexpected {metric} results {series}"
 
 
-def run(process, admin):
-    deadline = time.monotonic() + 60
-    while True:
-        if process.poll() is not None:
-            raise RuntimeError("monolith exited during startup")
-        if time.monotonic() > deadline:
-            raise TimeoutError("monolith did not start")
-        try:
-            request("/health", {})
-            break
-        except OSError:
-            time.sleep(0.2)
-
+def run(admin):
     now = time.time_ns()
     clients = []
     with grpc.insecure_channel("127.0.0.1:4317") as channel:
@@ -215,33 +166,13 @@ def run(process, admin):
 
 
 def main(binary):
-    key = secrets.token_hex(32)
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith(("SIGNALDB_", "ACCEPTOR_", "WRITER_"))
-    }
-    with tempfile.TemporaryDirectory() as work:
-        config = Path(work) / "signaldb.toml"
-        config.write_text(
-            f'[auth]\nadmin_api_key = "{key}"\n[wal]\nflush_interval = "1s"\n[acceptor]\nmax_request_body_bytes = {BODY_LIMIT}\n'
-        )
-        with subprocess.Popen(
-            [binary.resolve(), "--config", config],
-            cwd=work,
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ) as process:
-            try:
-                client, now = run(process, {"Authorization": f"Bearer {key}"})
-                check_clients(binary.resolve(), work, env, client, now)
-            finally:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
+    with monolith(binary, f"[acceptor]\nmax_request_body_bytes = {BODY_LIMIT}") as (
+        work,
+        env,
+        admin,
+    ):
+        client, now = run(admin)
+        check_clients(binary.resolve(), work, env, client, now)
 
 
 if __name__ == "__main__":
