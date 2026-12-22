@@ -173,8 +173,7 @@ fn process_identity() -> Vec<KeyValue> {
             true,
             ProcessRefreshKind::nothing(),
         );
-        let started = system.process(pid)?.start_time();
-        chrono::DateTime::from_timestamp(started as i64, 0)
+        process_creation_time(system.process(pid)?.start_time())
     });
     match created {
         Some(created) => vec![
@@ -183,6 +182,14 @@ fn process_identity() -> Vec<KeyValue> {
         ],
         None => Vec::new(),
     }
+}
+
+/// Rejects times before 2000: without `/proc/stat`, `sysinfo` counts from boot
+/// instead of the Unix epoch, which would read as a date in the 1970s.
+fn process_creation_time(start_time_secs: u64) -> Option<chrono::DateTime<chrono::Utc>> {
+    const YEAR_2000: i64 = 946_684_800;
+    chrono::DateTime::from_timestamp(start_time_secs as i64, 0)
+        .filter(|started| started.timestamp() >= YEAR_2000)
 }
 
 /// Build the telemetry resource per the OTel resource conventions:
@@ -472,6 +479,12 @@ mod tests {
         let created = get("process.creation.time").unwrap().to_string();
         let created = chrono::DateTime::parse_from_rfc3339(&created).unwrap();
         assert!(created.timestamp() > 0 && created <= chrono::Utc::now());
+    }
+
+    #[test]
+    fn a_start_time_relative_to_boot_is_not_a_creation_time() {
+        let ten_years_of_uptime = 10 * 365 * 24 * 60 * 60;
+        assert_eq!(process_creation_time(ten_years_of_uptime), None);
     }
 
     #[test]
