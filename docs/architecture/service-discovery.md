@@ -161,6 +161,7 @@ let bootstrap = ServiceBootstrap::from_bind_addr(config, ServiceType::Querier, b
 ### 3. Graceful Shutdown
 
 - **Catalog**: `bootstrap.shutdown()` deletes the row (`deregister_ingester`) and aborts the heartbeat and reaper tasks
+- **Time limit**: The delete gets one second. If the catalog does not answer in that time, the service logs the failure and continues shutting down, and the row expires like that of a crashed service
 
 ## Discovery API ✅ **Implemented**
 
