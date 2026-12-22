@@ -193,13 +193,9 @@ pub async fn run(common: &CommonArgs, args: Args) -> anyhow::Result<()> {
     shutdown.recv().await;
     tracing::info!("Shutting down querier service");
 
-    // Graceful shutdown: unregister Flight service
-    flight_transport
-        .unregister_service(service_id)
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to unregister Flight service: {}", e))?;
-
-    // Note: ServiceBootstrap shutdown is handled via drop impl when flight_transport is dropped
+    if let Err(e) = flight_transport.stop_registration().await {
+        tracing::error!(error = %e, "Failed to deregister querier service");
+    }
 
     if let Some(telemetry) = _telemetry {
         telemetry.shutdown();

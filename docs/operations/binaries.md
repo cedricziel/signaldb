@@ -81,6 +81,10 @@ their servers, and flush the writer's WAL and any telemetry. A successful
 shutdown exits with status 0. `signaldb mcp --stdio` is the exception: it
 stops when the client closes its input.
 
+Leaving service discovery takes at most one second. If the catalog does not
+answer in that time, shutdown continues and peers ignore the service once its
+registration expires.
+
 The acceptor, router, and MCP server give open requests up to five seconds to
 finish, then log a warning and abandon them. The monolith does the same for its
 OTLP and router requests, then gives the writer and querier two more seconds.

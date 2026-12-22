@@ -241,14 +241,14 @@ fn sigterm_stops_every_standalone_service_cleanly() {
             "writer --bind 127.0.0.1 --flight-port 0",
             "Starting Flight ingest service",
             &[
-                "Unregistered Flight service",
+                "Service deregistered successfully",
                 "Stopping background WAL processing task",
             ],
         ),
         (
             "querier --bind 127.0.0.1 --flight-port 0",
             "Starting Flight query service",
-            &["Unregistered Flight service"],
+            &["Service deregistered successfully"],
         ),
         (
             "compactor",
