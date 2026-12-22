@@ -94,6 +94,9 @@ skill's domain, not this one. The `[auth]` TOML surface lives in
 - Dataset creation, deletion and listing use `authz::dataset_management`.
   Only explicit `dataset:manage:<name>` grants on keys or local memberships
   supplement tenant administration. Keep `dataset_ids` restrictions separate.
+- Run trace index cleanup after deletion authorization and before registry
+  removal. Resolve dataset names, including a tenant's implicit default,
+  and preserve configured slug ownership even when indexing is disabled.
 - `github-installations` handlers take a `TenantContextExtractor`, so they are
   excluded from the admin-key bypass (`is_admin_key_bypass_path` in
   `src/router/src/lib.rs`); routing the admin key to them 500s.

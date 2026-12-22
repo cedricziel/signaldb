@@ -62,7 +62,7 @@
       `T + R` whose `timestamp` upper bound reaches `complete_from`, including
       a future-dated span, then sets `seeded`. The querier ignores the index
       until `seeded` is set.
-- [ ] 4.4 Tenant and dataset deletion drop `trace_index` (extend the
+- [x] 4.4 Tenant and dataset deletion drop `trace_index` (extend the
       existing deletion test).
 
 ## 5. Querier (querier)
@@ -96,4 +96,4 @@
       index-first ordering, and the watermark.
 - [x] 7.3 `docs/users/querying-ir.md` (if 6.1 lands) and the
       `storage-layout` skill.
-- [ ] 7.4 Ticks and notes on #880, plus a pointer from #936 for the sort lever.
+- [x] 7.4 Record results on #880 and reference #936 for the sort lever.

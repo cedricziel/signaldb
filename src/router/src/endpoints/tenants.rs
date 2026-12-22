@@ -491,6 +491,9 @@ pub async fn delete_tenant(
         }
         Err(e) => return internal_error(e),
     }
+    if let Err(err) = super::drop_trace_indexes(&state, &tenant_id, None).await {
+        return internal_error(err);
+    }
     match state.catalog().delete_tenant(&tenant_id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => json_error(
