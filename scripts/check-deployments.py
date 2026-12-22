@@ -9,6 +9,17 @@ from pathlib import Path
 
 
 def check(services):
+    # Check the whole layout before spawning anything. An existing listener
+    # could otherwise satisfy the readiness probe while the child is starting.
+    for _, ports in services:
+        for port in ports:
+            with socket.socket() as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    probe.bind(("0.0.0.0", port))
+                except OSError as exc:
+                    raise RuntimeError(f"Deployment port {port} is unavailable") from exc
+
     binary = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as work:
         Path(work, "signaldb.toml").write_text(f"""
@@ -27,20 +38,21 @@ catalog_uri = "sqlite://{work}/iceberg.db"
 """)
         processes = []
         try:
-            for args, port in services:
+            for args, ports in services:
                 process = subprocess.Popen([binary, *args], cwd=work)
                 processes.append(process)
                 deadline = time.monotonic() + 60
-                while process.poll() is None:
-                    try:
-                        with socket.create_connection(("127.0.0.1", port), timeout=1):
-                            break
-                    except OSError:
-                        if time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.2)
-                else:
-                    raise RuntimeError(f"{args} exited before binding port {port}")
+                for port in ports:
+                    while process.poll() is None:
+                        try:
+                            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                                break
+                        except OSError:
+                            if time.monotonic() >= deadline:
+                                raise
+                            time.sleep(0.2)
+                    else:
+                        raise RuntimeError(f"{args} exited before binding port {port}")
             if any(process.poll() is not None for process in processes):
                 raise RuntimeError(f"A service exited during startup of {services}")
         finally:
@@ -55,7 +67,8 @@ catalog_uri = "sqlite://{work}/iceberg.db"
 
 
 if __name__ == "__main__":
-    check([([], 3000)])
-    check([(["writer"], 50061), (["router"], 3000), (["acceptor"], 4317)])
-    check([([], 3000), (["acceptor", "--grpc-port", "14317", "--http-port", "14318",
-                         "--wal-dir", ".data/extra-acceptor"], 14317)])
+    monolith = ([], [3000, 4317, 4318, 50051, 50053, 50054, 50055, 9091])
+    check([monolith])
+    check([(["writer"], [50061]), (["router"], [3000, 50053]), (["acceptor"], [4317, 4318])])
+    check([monolith, (["acceptor", "--grpc-port", "14317", "--http-port", "14318",
+                       "--wal-dir", ".data/extra-acceptor"], [14317, 14318])])
