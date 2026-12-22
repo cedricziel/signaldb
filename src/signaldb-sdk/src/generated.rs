@@ -2534,6 +2534,9 @@ pub mod types {
         ///Maximum items to return. Bounded by the server's own cap.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub limit: ::std::option::Option<i64>,
+        ///Retained resource digest to resolve to entities (irVersion 18).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub resource_identity: ::std::option::Option<::std::string::String>,
         /**Opt in to reading signal data when no metadata covers the request.
         Without it, an uncovered request is answered with an explanation
         rather than a scan.*/
@@ -14502,6 +14505,10 @@ pub mod types {
                 ::std::string::String,
             >,
             limit: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
+            resource_identity: ::std::result::Result<
+                ::std::option::Option<::std::string::String>,
+                ::std::string::String,
+            >,
             sample: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
             target: ::std::result::Result<super::IrDescribeTarget, ::std::string::String>,
         }
@@ -14511,6 +14518,7 @@ pub mod types {
                     entity_type: Ok(Default::default()),
                     field: Ok(Default::default()),
                     limit: Ok(Default::default()),
+                    resource_identity: Ok(Default::default()),
                     sample: Ok(Default::default()),
                     target: Err("no value supplied for target".to_string()),
                 }
@@ -14547,6 +14555,16 @@ pub mod types {
                     .map_err(|e| format!("error converting supplied value for limit: {e}"));
                 self
             }
+            pub fn resource_identity<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.resource_identity = value.try_into().map_err(|e| {
+                    format!("error converting supplied value for resource_identity: {e}")
+                });
+                self
+            }
             pub fn sample<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<::std::option::Option<bool>>,
@@ -14577,6 +14595,7 @@ pub mod types {
                     entity_type: value.entity_type?,
                     field: value.field?,
                     limit: value.limit?,
+                    resource_identity: value.resource_identity?,
                     sample: value.sample?,
                     target: value.target?,
                 })
@@ -14588,6 +14607,7 @@ pub mod types {
                     entity_type: Ok(value.entity_type),
                     field: Ok(value.field),
                     limit: Ok(value.limit),
+                    resource_identity: Ok(value.resource_identity),
                     sample: Ok(value.sample),
                     target: Ok(value.target),
                 }

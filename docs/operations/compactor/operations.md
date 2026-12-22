@@ -115,7 +115,10 @@ A large number of future-dated spans can increase the first pass cost.
 
 Each table's retention pass also expires SQL entity history for that
 source when an instance's last sighting precedes the effective cutoff.
-An active instance keeps its original first sighting. Dry runs leave
+An active instance keeps its original first sighting. Each resource
+digest link expires independently using its own last sighting and the
+same source cutoff. Deleting a dataset or tenant also removes its links.
+Dry runs leave
 entity history unchanged.
 
 ### Step 1: Plan Your Retention Policies

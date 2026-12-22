@@ -2247,6 +2247,17 @@ mod tests {
             opentelemetry_proto::tonic::common::v1::any_value::Value,
         )>,
     ) -> RecordBatch {
+        versioned_wire_trace(span_id_byte, attributes, None)
+    }
+
+    fn versioned_wire_trace(
+        span_id_byte: u8,
+        attributes: Vec<(
+            &str,
+            opentelemetry_proto::tonic::common::v1::any_value::Value,
+        )>,
+        version: Option<&str>,
+    ) -> RecordBatch {
         use common::flight::conversion::otlp_traces_to_arrow;
         use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
         use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value::Value};
@@ -2276,7 +2287,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let request = ExportTraceServiceRequest {
+        let mut request = ExportTraceServiceRequest {
             resource_spans: vec![ResourceSpans {
                 resource: Some(Resource {
                     attributes: vec![KeyValue {
@@ -2296,6 +2307,20 @@ mod tests {
                 schema_url: String::new(),
             }],
         };
+        if let Some(version) = version {
+            request.resource_spans[0]
+                .resource
+                .as_mut()
+                .unwrap()
+                .attributes
+                .push(KeyValue {
+                    key: "service.version".into(),
+                    value: Some(AnyValue {
+                        value: Some(Value::StringValue(version.into())),
+                    }),
+                    ..Default::default()
+                });
+        }
         otlp_traces_to_arrow(&request).expect("conversion should succeed")
     }
 
@@ -2566,6 +2591,57 @@ mod tests {
         let results = ctx.sql("SELECT resource_identity, span_id FROM traces WHERE resource_attributes_str['service.name'] = 'checkout-svc'").await?.collect().await?;
         assert_eq!(results.iter().map(RecordBatch::num_rows).sum::<usize>(), 96);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn entity_materialization_joins_each_stored_digest_after_a_version_change() {
+        let (authority, catalog) = test_type_authority().await;
+        let manager = create_test_catalog_manager()
+            .await
+            .with_tenant_source(Arc::new(catalog.clone()));
+        let table = create_typed_traces_table(&manager, "typed-tenant", "local", false).await;
+        let mut writer =
+            writer_for(&manager, table, "typed-tenant", "local").with_type_authority(authority);
+        let entries = ["old", "new"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                (
+                    uuid::Uuid::new_v4(),
+                    versioned_wire_trace(i as u8 + 1, vec![], Some(v)),
+                )
+            })
+            .collect();
+        writer
+            .append_batches_with_marker("entities", entries)
+            .await
+            .unwrap();
+        let mut digests = HashSet::new();
+        for batch in scan_batches(&writer.table).await {
+            for digest in string_column(&batch, "resource_identity").unwrap().iter() {
+                digests.insert(digest.unwrap().to_owned());
+            }
+        }
+        assert_eq!(digests.len(), 2);
+        let current = catalog
+            .list_entities("typed-tenant", "local", "traces", Some("service"), 2)
+            .await
+            .unwrap();
+        assert_eq!(current.len(), 1);
+        for digest in digests {
+            let joined = catalog
+                .lookup_entities(
+                    "typed-tenant",
+                    "local",
+                    "traces",
+                    Some("service"),
+                    Some(&digest),
+                    2,
+                )
+                .await
+                .unwrap();
+            assert_eq!(joined, current);
+        }
     }
 
     #[tokio::test]

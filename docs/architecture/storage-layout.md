@@ -4,6 +4,7 @@ type: explanation
 status: living
 sources:
   - src/common/src/storage.rs
+  - src/common/src/entity_materialization.rs
   - src/common/src/wal/**
   - src/common/src/catalog_manager.rs
   - src/common/src/iceberg/**
@@ -160,12 +161,21 @@ compactor apply each table's retention cutoff independently. The table
 stores the typed identity and description as JSON. It never combines
 independent per-key statistics to invent an instance.
 
-Writers reduce each commit by resource digest, then by complete identity.
+Writers group each commit by resource digest. They persist every observed
+digest-to-tuple pair in `entity_resource_links` and update each distinct
+instance once in the same SQL transaction. Links carry the source and
+tenant/dataset scope of the instance. One digest can refer to multiple
+types and multiple versions of a resource can identify the same tuple.
+Only the latest description lives on the instance.
 They use the tenant's preferred registry definition for each name. Missing,
 null or empty identifying values and types without declared identifiers
 produce no instance. A resource can describe multiple entities. The
 `resource_identity` on an instance identifies its latest resource snapshot.
-Telemetry keeps its typed resource maps for historical queries.
+The digest lookup joins on the full scoped tuple key. Historical queries
+can still read the original resource maps from telemetry. On upgrade the
+catalog seeds an empty link table from the latest digest per instance.
+Upgrade all writers to retain subsequent changes. Earlier overwritten
+digests require telemetry replay and are not recovered at startup.
 
 The writer verifies the Iceberg WAL marker before publishing history. A
 failed SQL transaction leaves the WAL pending. Replay of a marked entry

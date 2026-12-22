@@ -9407,6 +9407,13 @@
             "description": "Maximum items to return. Bounded by the server's own cap.",
             "minimum": 0
           },
+          "resource_identity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Retained resource digest to resolve to entities (irVersion 18)."
+          },
           "sample": {
             "type": "boolean",
             "description": "Opt in to reading signal data when no metadata covers the request.\nWithout it, an uncovered request is answered with an explanation\nrather than a scan."

@@ -144,6 +144,8 @@ dataset, table)` destination. Both `do_put` and the WAL processor call it, so
 - For entity history, carry `resource_identity`, the typed resource container
   and event `timestamp`. Check the IR source-to-table mapping in router
   discovery and exercise marker replay and retention for that table.
+  Verify that two versions of one resource in a commit both resolve by
+  digest through IR 18 even when they share an entity tuple.
 - Typed attributes: `src/writer/src/storage/iceberg.rs` splits each container
   into the typed layout. It resolves each distinct key once per batch with
   `SignalScope::canonical` and places each value with `place()`. A value of the
