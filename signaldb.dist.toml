@@ -254,8 +254,14 @@ is_default = true
 
 [storage]
 # Object storage for data files (Parquet, etc.)
+#
+# IMPORTANT: in-memory storage only works in monolithic mode, and it is what
+# you get when dsn is unset. Standalone services REFUSE to start with it, here
+# or in a dataset's storage override, because every process would keep its own
+# private copy of the data. Give every service the same s3:// DSN, or a file://
+# path they all share.
 dsn = "file:///.data/storage"
-# dsn = "memory://"                    # In-memory storage for testing
+# dsn = "memory://"                    # In-memory storage for testing (monolithic only)
 # dsn = "s3://my-bucket/signaldb/"     # S3 storage (future)
 
 [schema]

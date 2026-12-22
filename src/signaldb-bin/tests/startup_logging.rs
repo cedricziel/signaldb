@@ -186,6 +186,8 @@ fn ctrl_c_stops_standalone_router_and_deregisters_it() {
 dsn = "sqlite://registry.db"
 [discovery]
 dsn = "sqlite://registry.db"
+[storage]
+dsn = "file:///.storage"
 [schema]
 catalog_type = "sql"
 catalog_uri = "sqlite://catalog.db"

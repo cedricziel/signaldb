@@ -11,6 +11,7 @@ use figment::{
 
 use crate::schema::logical::{AttributeLevel, LogicalFieldId};
 use crate::schema::type_authority::CanonicalType;
+use crate::storage::is_in_memory_storage_dsn;
 
 use once_cell::sync::OnceCell;
 
@@ -3290,7 +3291,8 @@ impl Configuration {
     /// standalone binary would get its own private in-memory registry and
     /// catalog, so services could never discover each other or see each
     /// other's tables. Fail fast instead of starting a silently broken
-    /// deployment (issue #554).
+    /// deployment (issue #554). The same goes for the default `memory://`
+    /// object storage, globally and in per-dataset overrides (issue #2499).
     ///
     /// File-based SQLite is allowed with a prominent warning: it works for
     /// single-host development (all services sharing one file, as
@@ -3333,6 +3335,38 @@ impl Configuration {
                  (PostgreSQL for production), or run the monolithic `signaldb` binary instead.",
                 self.schema.catalog_type,
                 self.schema.catalog_uri
+            );
+        }
+
+        // Object storage. The global DSN always matters: datasets created at
+        // runtime have no override and fall back to it.
+        let global = is_in_memory_storage_dsn(&self.storage.dsn)
+            .then(|| "[storage] dsn (SIGNALDB_STORAGE_DSN)".to_string());
+        let in_memory_storage = global.or_else(|| {
+            self.auth
+                .tenants
+                .iter()
+                .flat_map(|tenant| tenant.datasets.iter().map(move |dataset| (tenant, dataset)))
+                .find(|(_, dataset)| {
+                    dataset
+                        .storage
+                        .as_ref()
+                        .is_some_and(|storage| is_in_memory_storage_dsn(&storage.dsn))
+                })
+                .map(|(tenant, dataset)| {
+                    format!(
+                        "[auth.tenants.datasets.storage] dsn of tenant \"{}\", dataset \"{}\"",
+                        tenant.id, dataset.id
+                    )
+                })
+        });
+        if let Some(setting) = in_memory_storage {
+            anyhow::bail!(
+                "{service_name} cannot run as a standalone service with in-memory object \
+                 storage: every process would get its own private store and services could never \
+                 read each other's data. Point {setting} at storage shared by all \
+                 services (s3://host:port/bucket, or a shared file:///path for single-host \
+                 development), or run the monolithic `signaldb` binary instead."
             );
         }
 
@@ -4110,10 +4144,8 @@ mod tests {
         assert!(config.validate_for_distributed("router").is_err());
     }
 
-    #[test]
-    fn distributed_validation_accepts_shared_backends() {
-        // PostgreSQL everywhere: fine.
-        let mut config = Configuration {
+    fn distributed_config(storage_dsn: &str) -> Configuration {
+        Configuration {
             discovery: Some(DiscoveryConfig {
                 dsn: "postgres://db/signaldb".to_string(),
                 ..DiscoveryConfig::default()
@@ -4122,16 +4154,76 @@ mod tests {
                 catalog_uri: "postgres://db/iceberg".to_string(),
                 ..SchemaConfig::default()
             },
+            storage: StorageConfig {
+                dsn: storage_dsn.to_string(),
+            },
             ..Configuration::default()
+        }
+    }
+
+    #[test]
+    fn distributed_validation_rejects_in_memory_storage() {
+        // Every spelling the object store factory resolves to `InMemory`.
+        for dsn in [
+            StorageConfig::default().dsn.as_str(),
+            "memory:",
+            "memory:///signals",
+            "MEMORY://",
+        ] {
+            let error = distributed_config(dsn)
+                .validate_for_distributed("router")
+                .expect_err(dsn)
+                .to_string();
+            assert!(error.contains("[storage] dsn"), "{dsn}: {error}");
+            assert!(error.contains("SIGNALDB_STORAGE_DSN"), "{dsn}: {error}");
+        }
+    }
+
+    #[test]
+    fn distributed_validation_rejects_in_memory_dataset_storage() {
+        let mut config = distributed_config("s3://minio:9000/signaldb");
+        let dataset = |id: &str, dsn: Option<&str>| DatasetConfig {
+            id: id.to_string(),
+            slug: id.to_string(),
+            is_default: false,
+            storage: dsn.map(|dsn| StorageConfig {
+                dsn: dsn.to_string(),
+            }),
         };
+        config.auth.tenants.push(TenantConfig {
+            id: "acme".to_string(),
+            datasets: vec![
+                dataset("production", None),
+                dataset("archive", Some("file:///data/archive")),
+            ],
+            ..TenantConfig::default()
+        });
         config.validate_for_distributed("writer").unwrap();
 
-        // File-based SQLite: allowed (single-host dev) with a warning.
+        config.auth.tenants[0]
+            .datasets
+            .push(dataset("scratch", Some("memory://")));
+        let error = config
+            .validate_for_distributed("writer")
+            .expect_err("in-memory dataset storage must be rejected")
+            .to_string();
+        assert!(error.contains("\"acme\""), "{error}");
+        assert!(error.contains("\"scratch\""), "{error}");
+    }
+
+    #[test]
+    fn distributed_validation_accepts_shared_backends() {
+        // PostgreSQL and S3: fine.
+        let mut config = distributed_config("s3://minio:9000/signaldb");
+        config.validate_for_distributed("writer").unwrap();
+
+        // File-based SQLite and storage: allowed (single-host dev) with a warning.
         config.discovery = Some(DiscoveryConfig {
             dsn: "sqlite://.data/signaldb.db".to_string(),
             ..DiscoveryConfig::default()
         });
         config.schema.catalog_uri = "sqlite://.data/catalog.db".to_string();
+        config.storage.dsn = "file:///.data/storage".to_string();
         config.validate_for_distributed("writer").unwrap();
     }
 
