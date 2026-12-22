@@ -657,6 +657,21 @@ impl SchemaResolver {
         Ok(out)
     }
 
+    /// One definition per name, in the same precedence order as resolve_entity.
+    /// Writers need neither metric associations nor extension metadata.
+    pub(crate) async fn entity_definitions(
+        &self,
+        tenant: &str,
+    ) -> Result<BTreeMap<String, EntityDef>, StoreError> {
+        let mut defs = BTreeMap::new();
+        for registry in self.visible(tenant).await? {
+            for (name, def) in &registry.resolved.entities {
+                defs.entry(name.clone()).or_insert_with(|| def.clone());
+            }
+        }
+        Ok(defs)
+    }
+
     pub async fn search_entities(
         &self,
         tenant_id: &str,

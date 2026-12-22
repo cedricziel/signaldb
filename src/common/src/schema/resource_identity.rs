@@ -75,12 +75,19 @@ pub fn resource_identity_from_json(resource_json: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(resource_json).ok()?;
     let obj = value.as_object()?;
 
+    Some(resource_identity(resource_attributes(obj)))
+}
+
+/// Unwrap the OTLP envelope with exactly the same rules as the join key.
+pub fn resource_attributes(
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> &serde_json::Map<String, serde_json::Value> {
     let is_envelope = obj.keys().all(|key| ENVELOPE_KEYS.contains(&key.as_str()));
     let envelope_attributes = is_envelope
         .then(|| obj.get("attributes").and_then(|value| value.as_object()))
         .flatten();
 
-    Some(resource_identity(envelope_attributes.unwrap_or(obj)))
+    envelope_attributes.unwrap_or(obj)
 }
 
 /// The envelope shape's own keys. An object whose keys are not a subset of

@@ -681,7 +681,7 @@ pub enum Catalog {
 impl Catalog {
     /// Semconv DB CLIENT span for a catalog operation (`db.operation.name`
     /// is the SQL verb; the catalog is one logical namespace).
-    fn db_span(&self, operation: &str) -> tracing::Span {
+    pub(crate) fn db_span(&self, operation: &str) -> tracing::Span {
         let system = match self {
             Catalog::Sqlite(_) => "sqlite",
             Catalog::Postgres(_) => "postgresql",
@@ -797,6 +797,7 @@ impl Catalog {
 
     /// Initialize catalog tables if they do not exist.
     async fn init(&self) -> Result<(), sqlx::Error> {
+        self.init_entities().await?;
         match self {
             Catalog::Sqlite(pool) => {
                 // SQLite schema
@@ -5297,34 +5298,50 @@ impl Catalog {
     pub async fn delete_tenant(&self, tenant_id: &str) -> Result<bool, sqlx::Error> {
         match self {
             Catalog::Sqlite(pool) => {
+                let mut tx = pool.begin().await?;
                 // Delete associated api_keys and datasets first
                 query("DELETE FROM api_keys WHERE tenant_id = ?")
                     .bind(tenant_id)
-                    .execute(pool)
+                    .execute(&mut *tx)
                     .await?;
                 query("DELETE FROM datasets WHERE tenant_id = ?")
                     .bind(tenant_id)
-                    .execute(pool)
+                    .execute(&mut *tx)
                     .await?;
                 let result = query("DELETE FROM tenants WHERE id = ? AND source = 'database'")
                     .bind(tenant_id)
-                    .execute(pool)
+                    .execute(&mut *tx)
                     .await?;
+                if result.rows_affected() > 0 {
+                    query("DELETE FROM entity_instances WHERE tenant_id=$1")
+                        .bind(tenant_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                tx.commit().await?;
                 Ok(result.rows_affected() > 0)
             }
             Catalog::Postgres(pool) => {
+                let mut tx = pool.begin().await?;
                 query("DELETE FROM api_keys WHERE tenant_id = $1")
                     .bind(tenant_id)
-                    .execute(pool)
+                    .execute(&mut *tx)
                     .await?;
                 query("DELETE FROM datasets WHERE tenant_id = $1")
                     .bind(tenant_id)
-                    .execute(pool)
+                    .execute(&mut *tx)
                     .await?;
                 let result = query("DELETE FROM tenants WHERE id = $1 AND source = 'database'")
                     .bind(tenant_id)
-                    .execute(pool)
+                    .execute(&mut *tx)
                     .await?;
+                if result.rows_affected() > 0 {
+                    query("DELETE FROM entity_instances WHERE tenant_id=$1")
+                        .bind(tenant_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                tx.commit().await?;
                 Ok(result.rows_affected() > 0)
             }
         }
@@ -5335,18 +5352,38 @@ impl Catalog {
     pub async fn delete_dataset(&self, dataset_id: &str) -> Result<bool, sqlx::Error> {
         match self {
             Catalog::Sqlite(pool) => {
-                let result = query("DELETE FROM datasets WHERE id = ?")
-                    .bind(dataset_id)
-                    .execute(pool)
-                    .await?;
-                Ok(result.rows_affected() > 0)
+                let mut tx = pool.begin().await?;
+                let result: Option<String> =
+                    query_scalar("DELETE FROM datasets WHERE id = ? RETURNING tenant_id")
+                        .bind(dataset_id)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                if let Some(tenant_id) = &result {
+                    query("DELETE FROM entity_instances WHERE tenant_id=$1 AND dataset_id=$2")
+                        .bind(tenant_id)
+                        .bind(dataset_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                tx.commit().await?;
+                Ok(result.is_some())
             }
             Catalog::Postgres(pool) => {
-                let result = query("DELETE FROM datasets WHERE id = $1")
-                    .bind(dataset_id)
-                    .execute(pool)
-                    .await?;
-                Ok(result.rows_affected() > 0)
+                let mut tx = pool.begin().await?;
+                let result: Option<String> =
+                    query_scalar("DELETE FROM datasets WHERE id = $1 RETURNING tenant_id")
+                        .bind(dataset_id)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                if let Some(tenant_id) = &result {
+                    query("DELETE FROM entity_instances WHERE tenant_id=$1 AND dataset_id=$2")
+                        .bind(tenant_id)
+                        .bind(dataset_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                tx.commit().await?;
+                Ok(result.is_some())
             }
         }
     }
@@ -5360,19 +5397,37 @@ impl Catalog {
     ) -> Result<bool, sqlx::Error> {
         match self {
             Catalog::Sqlite(pool) => {
+                let mut tx = pool.begin().await?;
                 let result = query("DELETE FROM datasets WHERE id = ? AND tenant_id = ?")
                     .bind(dataset_id)
                     .bind(tenant_id)
-                    .execute(pool)
+                    .execute(&mut *tx)
                     .await?;
+                if result.rows_affected() > 0 {
+                    query("DELETE FROM entity_instances WHERE tenant_id=$1 AND dataset_id=$2")
+                        .bind(tenant_id)
+                        .bind(dataset_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                tx.commit().await?;
                 Ok(result.rows_affected() > 0)
             }
             Catalog::Postgres(pool) => {
+                let mut tx = pool.begin().await?;
                 let result = query("DELETE FROM datasets WHERE id = $1 AND tenant_id = $2")
                     .bind(dataset_id)
                     .bind(tenant_id)
-                    .execute(pool)
+                    .execute(&mut *tx)
                     .await?;
+                if result.rows_affected() > 0 {
+                    query("DELETE FROM entity_instances WHERE tenant_id=$1 AND dataset_id=$2")
+                        .bind(tenant_id)
+                        .bind(dataset_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                tx.commit().await?;
                 Ok(result.rows_affected() > 0)
             }
         }
