@@ -29,7 +29,8 @@ trace under `_system` in the `_monitoring` dataset.
 
 The **OTLP to Tempo through Compose** CI job builds the four service images
 from the release artifacts. It starts PostgreSQL, MinIO, the writer, querier,
-router and acceptor under a unique Compose project. The CI override uses
+router and acceptor under a unique Compose project. The stack pins the MinIO
+server and client by image digest. The CI override uses
 temporary WAL mounts and sets an admin key for the router.
 
 `python3 scripts/journeys/deployment.py` creates a tenant named `deployment`
