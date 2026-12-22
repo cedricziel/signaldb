@@ -199,7 +199,8 @@ description without changing the attributes returned by historical scans.
 Packing skips batches with fewer than 16 rows, null maps, more than one
 distinct snapshot per four rows, over 512 KiB of distinct payloads or
 over 64 MiB of encoded data. Measure both size and query latency before
-enabling this option. Resource filters run after reconstruction, which
+enabling this option. The warm index can prune files using resource tokens captured before packing.
+Exact resource filters run after reconstruction, which
 can require reading all five resource columns. Queries that only select
 the digest or unrelated columns skip reconstruction.
 

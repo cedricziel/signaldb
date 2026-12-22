@@ -2959,6 +2959,12 @@ mod tests {
                 ),
             ],
         );
+        writer.resource_dictionary = true;
+        let batch = datafusion::arrow::compute::concat_batches(
+            &batch.schema(),
+            std::iter::repeat_n(&batch, 16),
+        )
+        .unwrap();
         let outcome = writer
             .append_batches_with_marker("w1", vec![(uuid::Uuid::new_v4(), batch)])
             .await
@@ -2967,6 +2973,12 @@ mod tests {
 
         let batches = scan_batches(&writer.table).await;
         let (record_batch, row) = find_row_by_span_id(&batches, "0202020202020202");
+        assert!(
+            record_batch
+                .column_by_name("resource_attributes_str")
+                .unwrap()
+                .is_null(row)
+        );
         let attr_index = record_batch
             .column_by_name(WARM_INDEX_COLUMN)
             .expect("attr_index column present")

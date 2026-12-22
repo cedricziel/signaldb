@@ -161,6 +161,13 @@ fn restore(batch: RecordBatch) -> Result<RecordBatch> {
 #[derive(Debug)]
 pub struct ResourceTable(pub Arc<dyn TableProvider>);
 
+fn references_resource(filter: &Expr) -> bool {
+    filter
+        .column_refs()
+        .iter()
+        .any(|c| c.name.starts_with("resource_attributes_"))
+}
+
 #[async_trait::async_trait]
 impl TableProvider for ResourceTable {
     fn schema(&self) -> SchemaRef {
@@ -175,11 +182,10 @@ impl TableProvider for ResourceTable {
     ) -> Result<Vec<TableProviderFilterPushDown>> {
         let mut push = self.0.supports_filters_pushdown(filters)?;
         for (f, mode) in filters.iter().zip(&mut push) {
-            if f.column_refs()
-                .iter()
-                .any(|c| c.name.starts_with("resource_attributes_"))
-            {
-                *mode = TableProviderFilterPushDown::Unsupported;
+            if references_resource(f) {
+                // The outer warm index can probe tokens emitted before packing.
+                // Keep DataFusion's exact predicate above reconstruction.
+                *mode = TableProviderFilterPushDown::Inexact;
             }
         }
         Ok(push)
@@ -191,6 +197,15 @@ impl TableProvider for ResourceTable {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        // The physical maps are null for packed rows. Neither a Parquet
+        // predicate nor an early limit may discard rows before restoration.
+        let physical: Vec<_> = filters
+            .iter()
+            .filter(|f| !references_resource(f))
+            .cloned()
+            .collect();
+        let limit = limit.filter(|_| physical.len() == filters.len());
+        let filters = physical.as_slice();
         let schema = self.schema();
         let Some(cols) = indices(&schema) else {
             return self.0.scan(state, projection, filters, limit).await;
