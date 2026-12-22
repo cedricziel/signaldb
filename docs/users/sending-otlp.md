@@ -271,7 +271,8 @@ transparently decompressed; rate limiting and storage-quota accounting are
 based on the decompressed size. Every route enforces a maximum decoded
 body size (`[acceptor].max_request_body_bytes` in `signaldb.toml`,
 default 64MB, applied after decompression) — a request over the limit
-gets `413 Payload Too Large`.
+gets `413 Payload Too Large`. The [Prometheus remote_write](prometheus-remote-write.md)
+endpoint shares this port and size limit but uses its own Snappy decoder.
 
 Retrying an export is safe. If your exporter times out waiting for a response
 that SignalDB had in fact already accepted, the identical resend is

@@ -192,6 +192,25 @@ jobs:
           path: src/ui/playwright-report/
           retention-days: 7
 
+  ingest-journeys:
+    name: Tenant provisioning and ingest round trips
+    runs-on: ubuntu-latest
+    needs: build-musl-amd64
+    if: ${{ !cancelled() && needs.build-musl-amd64.result == 'success' }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: musl-binaries-amd64
+          path: e2e-bin/
+      - name: Test external clients against the release monolith
+        run: |
+          chmod +x e2e-bin/signaldb
+          scripts/journeys/run.sh ./e2e-bin/signaldb
+
   # Live end-to-end suite: the built UI against a real signaldb monolith
   # seeded with real OTLP telemetry (src/ui/e2e-live, playwright.live.config.ts).
   # Distinct from the `ui` job's mocked e2e/ suite — this is what catches a
