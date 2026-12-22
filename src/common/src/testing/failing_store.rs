@@ -127,3 +127,76 @@ impl ObjectStore for FailingObjectStore {
         self.inner.copy_opts(from, to, opts).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use object_store::{ObjectStoreExt, memory::InMemory};
+
+    fn unavailable() -> Error {
+        Error::Generic {
+            store: "fixture",
+            source: "unavailable".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn list_fault_counts_only_matching_prefix_and_operation_across_clones() -> Result<()> {
+        let store = FailingObjectStore::new(Arc::new(InMemory::new()));
+        let prefix = Path::from("data");
+        let key = Path::from("data/file");
+        store.put(&key, "contents".into()).await?;
+        store.fail_on(Operation::List, &prefix, 2, unavailable());
+
+        let first = store.clone().list(Some(&prefix)).try_next().await?.unwrap();
+        assert_eq!(first.location, key);
+        assert_eq!(store.list(None).try_next().await?.unwrap().location, key);
+        assert_eq!(
+            store
+                .list_with_delimiter(Some(&prefix))
+                .await?
+                .objects
+                .len(),
+            1
+        );
+        assert!(matches!(
+            store.list(Some(&prefix)).try_next().await,
+            Err(Error::Generic {
+                store: "fixture",
+                ..
+            })
+        ));
+        assert_eq!(
+            store
+                .list(Some(&prefix))
+                .try_next()
+                .await?
+                .unwrap()
+                .location,
+            key
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn copy_fault_leaves_destination_unchanged_until_retry() -> Result<()> {
+        let store = FailingObjectStore::new(Arc::new(InMemory::new()));
+        let source = Path::from("staging");
+        let target = Path::from("committed");
+        store.put(&source, "new".into()).await?;
+        store.put(&target, "old".into()).await?;
+        store.fail_on(Operation::Copy, &target, 1, unavailable());
+
+        assert!(matches!(
+            store.copy(&source, &target).await,
+            Err(Error::Generic {
+                store: "fixture",
+                ..
+            })
+        ));
+        assert_eq!(store.get(&target).await?.bytes().await?, "old");
+        store.copy(&source, &target).await?;
+        assert_eq!(store.get(&target).await?.bytes().await?, "new");
+        Ok(())
+    }
+}

@@ -84,6 +84,45 @@ mod tests {
     use object_store::path::Path;
 
     #[tokio::test]
+    async fn multipart_retry_publishes_only_after_completion() -> Result<()> {
+        use common::testing::failing_store::{FailingObjectStore, Operation};
+        use object_store::Error;
+
+        let ctx = StorageTestContext::new().await?;
+        let store = FailingObjectStore::new(ctx.object_store.clone());
+        let path = Path::from("data/rewrite.parquet");
+        store.fail_on(
+            Operation::Multipart,
+            &path,
+            1,
+            Error::Generic {
+                store: "fixture",
+                source: "unavailable".into(),
+            },
+        );
+        assert!(matches!(
+            store.put_multipart(&path).await,
+            Err(Error::Generic {
+                store: "fixture",
+                ..
+            })
+        ));
+
+        let mut upload = store.put_multipart(&path).await?;
+        upload.put_part("rewritten".into()).await?;
+        assert!(matches!(
+            ctx.object_store.head(&path).await,
+            Err(Error::NotFound { .. })
+        ));
+        upload.complete().await?;
+        assert_eq!(
+            ctx.object_store.get(&path).await?.bytes().await?,
+            "rewritten"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn storage_lists_the_written_object() -> Result<()> {
         let ctx = StorageTestContext::new().await?;
 
