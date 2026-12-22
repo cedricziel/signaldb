@@ -202,14 +202,22 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
         }
     });
 
-    tracing::info!("Router service started successfully");
-    tracing::info!(address = %flight_addr, "Arrow Flight server listening");
-    tracing::info!(address = %http_addr, "HTTP API server listening");
+    let ready = async {
+        tracing::info!("Router service started successfully");
+        tracing::info!(address = %flight_addr, "Arrow Flight server listening");
+        tracing::info!(address = %http_addr, "HTTP API server listening");
+        std::future::pending::<()>().await
+    };
 
-    // Wait for ctrl+c
-    tokio::signal::ctrl_c()
-        .await
-        .context("Failed to listen for ctrl+c signal")?;
+    // The first poll of ctrl_c() installs the handler, so poll it before
+    // reporting readiness.
+    tokio::select! {
+        biased;
+        result = tokio::signal::ctrl_c() => {
+            result.context("Failed to listen for ctrl+c signal")?;
+        }
+        () = ready => {}
+    }
 
     tracing::info!("Shutting down router service...");
 
