@@ -1557,6 +1557,10 @@ export type IrDescribe = {
      */
     limit?: number | null;
     /**
+     * Retained resource digest to resolve to entities (irVersion 18).
+     */
+    resource_identity?: string | null;
+    /**
      * Opt in to reading signal data when no metadata covers the request.
      * Without it, an uncovered request is answered with an explanation
      * rather than a scan.
