@@ -106,6 +106,14 @@ Writers check the table's activation property on every commit. An empty
 active index stalls trace commits until recovery or disablement. WAL replay
 can add duplicate postings, which are safe to read as a set.
 
+Deleting a dataset through the management API drops its `trace_index`
+catalog entry even if indexing has since been disabled. Tenant deletion
+does this for all registered datasets, including a default named only on
+the tenant. The router leaves signal tables and object files in place.
+Stop ingestion for the affected datasets before deletion. Iceberg and
+registry changes are separate operations. If cleanup fails, the registry
+entry remains so you can retry. Already dropped indexes are skipped.
+
 ## What a pass does
 
 1. Enumerate the tenant registry — config-defined tenants **and** tenants

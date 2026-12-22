@@ -349,6 +349,13 @@ pub(crate) async fn delete_dataset(
     else {
         return error(StatusCode::NOT_FOUND, "Dataset not found");
     };
+    if let Err(err) = super::drop_trace_indexes(&state, &tenant_id, Some(&dataset.name)).await {
+        tracing::error!(error = %err, tenant_id, dataset = dataset_name, "trace index cleanup failed");
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Unable to delete dataset",
+        );
+    }
     match state
         .catalog()
         .delete_dataset_for_tenant(&tenant_id, &dataset.id)
@@ -2507,5 +2514,71 @@ mod dataset_provisioning_tests {
             !tables.is_empty(),
             "expected the new dataset's signal tables to be provisioned immediately, found none"
         );
+    }
+}
+
+#[cfg(test)]
+mod trace_index_deletion_tests {
+    use crate::{RouterAppState, endpoints::tenants::delete_tenant};
+    use axum::{
+        extract::{Path, State},
+        http::{HeaderMap, StatusCode},
+        response::IntoResponse,
+    };
+    use common::{
+        CatalogManager, catalog::Catalog, config::Configuration, iceberg::trace_index::TABLE,
+    };
+
+    #[tokio::test]
+    async fn deletion_removes_only_owned_trace_indexes_even_after_disabling() -> anyhow::Result<()>
+    {
+        let temp = common::testing::TempCatalog::new();
+        let mut config = Configuration::default();
+        config.schema.catalog_uri = temp.uri().into();
+        config.auth.admin_api_key = Some("test-admin".into());
+        config.trace_index.enabled = true;
+        let manager = CatalogManager::new(config.clone()).await?;
+        let catalog = Catalog::new("sqlite::memory:").await?;
+        for tenant in ["acme", "other"] {
+            catalog
+                .upsert_tenant(tenant, tenant, Some("prod"), "database")
+                .await?;
+            // The default exists only on the tenant record.
+            catalog.create_dataset(tenant, "stage").await?;
+            for dataset in ["prod", "stage"] {
+                manager.ensure_table(tenant, dataset, "traces").await?;
+            }
+        }
+        config.trace_index.enabled = false;
+        let state = RouterAppState::new(catalog, config);
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer test-admin".parse()?);
+        let exists = |tenant: &str, dataset: &str, table: &str| {
+            let id = manager.build_table_identifier(tenant, dataset, table);
+            let iceberg = manager.catalog();
+            async move { iceberg.tabular_exists(&id).await }
+        };
+        assert!(exists("acme", "stage", TABLE).await?);
+        let response = super::delete_dataset(
+            State(state.clone()),
+            headers.clone(),
+            None,
+            Path(("acme".into(), "stage".into())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(!exists("acme", "stage", TABLE).await?);
+        assert!(exists("acme", "stage", "traces").await?);
+        assert!(exists("acme", "prod", TABLE).await?);
+        let response = delete_tenant(State(state), headers, None, Path("acme".into()))
+            .await
+            .into_response();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(!exists("acme", "prod", TABLE).await?);
+        assert!(exists("acme", "prod", "traces").await?);
+        for dataset in ["prod", "stage"] {
+            assert!(exists("other", dataset, TABLE).await?);
+        }
+        Ok(())
     }
 }

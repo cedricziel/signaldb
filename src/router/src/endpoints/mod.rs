@@ -78,6 +78,44 @@ pub(crate) async fn provision_dataset_tables(
     }
 }
 
+/// Drop only the derived table, before removing the registry entry needed
+/// to retry a failed cleanup. A disabled index can still exist on disk.
+async fn drop_trace_indexes(
+    state: &crate::RouterAppState,
+    tenant_id: &str,
+    dataset: Option<&str>,
+) -> anyhow::Result<()> {
+    let config = state.config();
+    let slug = config.get_tenant_slug(tenant_id);
+    // A database ID can shadow a configured slug. The configured owner wins.
+    if config.get_tenant_id_by_slug(&slug) != tenant_id {
+        return Ok(());
+    }
+    let manager = crate::catalog_manager(state).await?;
+    let datasets = match dataset {
+        Some(name) => vec![name.to_owned()],
+        None => {
+            let Some(tenant) = manager.resolve_tenant_by_slug(&slug).await? else {
+                return Ok(());
+            };
+            tenant.datasets.into_iter().map(|d| d.id).collect()
+        }
+    };
+    let catalog = manager.catalog();
+    for name in datasets {
+        let dataset_slug = config.get_dataset_slug(tenant_id, &name);
+        if config.get_dataset_id_by_slug(tenant_id, &dataset_slug) != name {
+            continue;
+        }
+        let id =
+            manager.build_table_identifier(tenant_id, &name, common::iceberg::trace_index::TABLE);
+        if catalog.tabular_exists(&id).await? {
+            catalog.drop_table(&id).await?;
+        }
+    }
+    Ok(())
+}
+
 /// The names of the tables actually registered for a tenant/dataset
 /// namespace, read straight from the Iceberg catalog.
 ///

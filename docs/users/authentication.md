@@ -531,6 +531,10 @@ default and configuration-backed datasets still apply. Grants match exact,
 case-sensitive names and remain in effect across deletion and recreation.
 Remove the grant before reusing a name for a different purpose.
 
+Deleting a dataset also drops its [trace ID index](../operations/table-provisioning.md#optional-trace-id-index).
+Tenant deletion applies this cleanup to all its datasets. Neither operation
+erases the underlying spans.
+
 ```sh
 signaldb-cli tenant api-key create --scope dataset:manage:staging
 signaldb-cli tenant membership set dev@example.org --role viewer \
