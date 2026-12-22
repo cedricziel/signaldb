@@ -287,6 +287,31 @@ CI checks for repeated bodies among conventionally formatted sibling Rust,
 Vitest and Playwright tests. It ignores names and leading line comments.
 Reviewers still need to compare different suites, fixtures and layers.
 
+### Backend integration tests
+
+The default fixtures use SQLite and memory or a temporary directory. Set
+`SIGNALDB_TEST_BACKEND` to `postgres`, `minio` or `both` to start isolated
+containers per test. Set `SIGNALDB_TEST_POSTGRES_VERSION` to select the
+Postgres image tag (default `16`). These modes require Docker and fail if
+startup fails. The separate Postgres tests in `common` skip locally when
+the daemon is unavailable. CI requires a working daemon.
+
+```bash
+SIGNALDB_TEST_BACKEND=both cargo test -p tests-integration --test integration -- \
+  compactor::partition_drop compactor::retention_cutoff compactor::snapshot_expiration \
+  compactor::multi_instance compactor::orphan_cleanup router_tempo_endpoints --test-threads=2
+SIGNALDB_TEST_BACKEND=postgres cargo test -p tests-integration --lib -- --ignored catalog_load
+```
+
+The nightly matrix runs SQLite and PostgreSQL 13–16, including the extended
+catalog load test, and probes the deployment layouts on Linux and macOS.
+For deterministic store failures, use `common::testing::failing_store`.
+Each fault counts calls to one operation on one exact key, starting at 1.
+
+Rust CI uploads workspace coverage on pull requests and main. Codecov
+compares project coverage with the base commit and requires 85% coverage
+of changed executable lines.
+
 ### Test Organization
 
 - Unit tests: Inline `#[cfg(test)] mod tests {}` for private function testing

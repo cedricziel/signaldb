@@ -1,0 +1,61 @@
+"""Probe the current single binary in each deployment layout, including on macOS."""
+
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+def check(services):
+    binary = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory() as work:
+        Path(work, "signaldb.toml").write_text(f"""
+[database]
+dsn = "sqlite://{work}/registry.db"
+[discovery]
+dsn = "sqlite://{work}/registry.db"
+heartbeat_interval = "15s"
+poll_interval = "30s"
+ttl = "120s"
+[storage]
+dsn = "file://{work}/storage"
+[schema]
+catalog_type = "sql"
+catalog_uri = "sqlite://{work}/iceberg.db"
+""")
+        processes = []
+        try:
+            for args, port in services:
+                process = subprocess.Popen([binary, *args], cwd=work)
+                processes.append(process)
+                deadline = time.monotonic() + 60
+                while process.poll() is None:
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=1):
+                            break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.2)
+                else:
+                    raise RuntimeError(f"{args} exited before binding port {port}")
+            if any(process.poll() is not None for process in processes):
+                raise RuntimeError(f"A service exited during startup of {services}")
+        finally:
+            for process in processes:
+                process.terminate()
+            for process in processes:
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+if __name__ == "__main__":
+    check([([], 3000)])
+    check([(["writer"], 50061), (["router"], 3000), (["acceptor"], 4317)])
+    check([([], 3000), (["acceptor", "--grpc-port", "14317", "--http-port", "14318",
+                         "--wal-dir", ".data/extra-acceptor"], 14317)])
