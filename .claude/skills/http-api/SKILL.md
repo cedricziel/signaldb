@@ -156,6 +156,8 @@ links, without building URLs from documentation.
   `openapi.rs`'s `tags(...)`), a one-line `summary` saying what it does in
   the caller's terms, and `params`/`request_body`/`responses` with concrete
   body types. An operation must not return an undocumented body.
+  Declare each tag name once, even when several handlers share it.
+  `openapi_tag_names_are_unique` checks the assembled document.
 - The SDK (`signaldb-sdk`), the CLI and the UI client are generated from the
   spec (`cargo xtask generate`). First-party clients don't hand-write calls
   to first-party endpoints.

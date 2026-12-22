@@ -1,22 +1,20 @@
 use super::api_error::ApiError;
+use super::flight_decode::FlightQuery;
+use super::query_shared::string_column;
 use crate::RouterAppState;
-use arrow_flight::Ticket;
 use axum::{
     Router,
     extract::{Path, Query, State},
     routing::get,
 };
 use common::auth::TenantContextExtractor;
-use common::flight::transport::ServiceCapability;
 use datafusion::arrow::{
     array::{Array, BooleanArray, StringArray, UInt64Array},
     record_batch::RecordBatch,
 };
-use futures::StreamExt;
 use serde::Deserialize;
 use std::collections::HashMap;
 use tempo_api::{self, MetricsResponse, TraceQueryParams};
-use tracing::Instrument;
 
 /// Query parameters for v1 tag search. `start`/`end` are unix seconds, per
 /// the Tempo API; omitted, discovery defaults to the last hour.
@@ -588,22 +586,6 @@ pub async fn query_single_trace(
         "Querying for trace"
     );
 
-    // Get a Flight client for a querier service
-    let (mut client, server_address) = match state
-        .service_registry()
-        .get_flight_client_and_address_for_capability(ServiceCapability::QueryExecution)
-        .await
-    {
-        Ok(result) => result,
-        Err(e) => {
-            tracing::error!(error = %e, "Failed to get Flight client for query execution");
-            return Err(ApiError::new(
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                "no querier service available",
-            ));
-        }
-    };
-
     // Create Flight query for trace lookup with tenant context (using slugs
     // for the Iceberg namespace). Time-hint segments are only appended when
     // present so tickets without hints keep the legacy 3-part form.
@@ -620,93 +602,55 @@ pub async fn query_single_trace(
             end.map(|v| v.to_string()).unwrap_or_default()
         ),
     };
-    let verb = common::self_monitoring::spans::ticket_verb(&ticket_content).map(str::to_owned);
-    let ticket = Ticket::new(ticket_content);
-    let mut flight_request = tonic::Request::new(ticket);
-    let rpc_span = common::flight::trace_context::do_get_client_span(
-        verb.as_deref(),
-        &mut flight_request,
-        Some(&server_address),
-    );
-    if let Some(key) = &state.config().auth.internal_service_key {
-        common::flight::auth::attach_internal_auth(&mut flight_request, key);
-    }
+    let result = FlightQuery::Trace(&trace_id)
+        .execute(&state, ticket_content)
+        .await?;
+    let querier_elapsed = result.elapsed;
+    let convert_started = std::time::Instant::now();
 
-    let querier_started = std::time::Instant::now();
-    match client
-        .do_get(flight_request)
-        .instrument(rpc_span.clone())
-        .await
-    {
-        Ok(response) => {
-            let mut stream = response.into_inner();
-            let mut trace_data = super::flight_decode::DecodedBatches::new("trace");
-
-            // Decode the response as it arrives. The querier's terminal
-            // status can surface here rather than at do_get, so map it in
-            // both places.
-            while let Some(flight_data) = stream.next().await {
-                match flight_data {
-                    Ok(data) => trace_data.push(data)?,
-                    Err(e) => {
-                        return Err(
-                            rpc_span.in_scope(|| trace_lookup_status_to_http(&trace_id, &e))
+    // Convert flight data to trace format
+    match batches_to_tempo_trace(result.batches, &trace_id) {
+        Ok(Some(mut trace)) => {
+            tracing::info!(trace_id = %trace_id, "Successfully converted trace to Tempo format");
+            // Optionally attach linked profile summaries. A failed
+            // profile lookup must not fail the trace response.
+            if params.include_profiles.unwrap_or(false) {
+                match super::pyroscope::fetch_profiles_for_trace(
+                    &state.0,
+                    &tenant_ctx.0.tenant_slug,
+                    &tenant_ctx.0.dataset_slug,
+                    &trace_id,
+                )
+                .await
+                {
+                    Ok(profiles) => trace.profiles = Some(profiles),
+                    Err(err) => {
+                        tracing::warn!(
+                            trace_id = %trace_id,
+                            status = %err.status,
+                            error = %err.message,
+                            "Failed to fetch linked profiles for trace"
                         );
                     }
                 }
             }
-            let querier_elapsed = querier_started.elapsed();
-            let convert_started = std::time::Instant::now();
-
-            // Convert flight data to trace format
-            match batches_to_tempo_trace(trace_data.finish(), &trace_id) {
-                Ok(Some(mut trace)) => {
-                    tracing::info!(trace_id = %trace_id, "Successfully converted trace to Tempo format");
-                    // Optionally attach linked profile summaries. A failed
-                    // profile lookup must not fail the trace response.
-                    if params.include_profiles.unwrap_or(false) {
-                        match super::pyroscope::fetch_profiles_for_trace(
-                            &state.0,
-                            &tenant_ctx.0.tenant_slug,
-                            &tenant_ctx.0.dataset_slug,
-                            &trace_id,
-                        )
-                        .await
-                        {
-                            Ok(profiles) => trace.profiles = Some(profiles),
-                            Err(err) => {
-                                tracing::warn!(
-                                    trace_id = %trace_id,
-                                    status = %err.status,
-                                    error = %err.message,
-                                    "Failed to fetch linked profiles for trace"
-                                );
-                            }
-                        }
-                    }
-                    return Ok(timed_trace_response(
-                        trace,
-                        querier_elapsed,
-                        convert_started.elapsed(),
-                    ));
-                }
-                Ok(None) => {
-                    tracing::info!(trace_id = %trace_id, "No trace data found");
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "Failed to convert flight data to trace");
-                    return Err(ApiError::new(
-                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                        "failed to decode trace data returned by the querier",
-                    ));
-                }
-            }
+            return Ok(timed_trace_response(
+                trace,
+                querier_elapsed,
+                convert_started.elapsed(),
+            ));
+        }
+        Ok(None) => {
+            tracing::info!(trace_id = %trace_id, "No trace data found");
         }
         Err(e) => {
-            return Err(rpc_span.in_scope(|| trace_lookup_status_to_http(&trace_id, &e)));
+            tracing::error!(error = %e, "Failed to convert flight data to trace");
+            return Err(ApiError::new(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "failed to decode trace data returned by the querier",
+            ));
         }
     }
-
     // Return 404 when no trace data is found
     tracing::info!(trace_id = %trace_id, "Trace not found");
     Err(ApiError::new(
@@ -736,7 +680,7 @@ fn timed_trace_response(
 /// Map the querier's Flight status for a trace lookup onto an HTTP error
 /// carrying the querier's message (#921). Not-found is an expected outcome
 /// and logged at info; everything else is an error.
-fn trace_lookup_status_to_http(trace_id: &str, status: &tonic::Status) -> ApiError {
+pub(super) fn trace_lookup_status_to_http(trace_id: &str, status: &tonic::Status) -> ApiError {
     common::self_monitoring::spans::record_rpc_result(
         &tracing::Span::current(),
         common::self_monitoring::spans::RpcBoundary::Client,
@@ -804,22 +748,6 @@ pub async fn search(
         "Searching for traces"
     );
 
-    // Get a Flight client for a querier service
-    let (mut client, server_address) = match state
-        .service_registry()
-        .get_flight_client_and_address_for_capability(ServiceCapability::QueryExecution)
-        .await
-    {
-        Ok(result) => result,
-        Err(e) => {
-            tracing::error!(error = %e, "Failed to get Flight client for query execution");
-            return Err(ApiError::new(
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                "no querier service available",
-            ));
-        }
-    };
-
     // Create Flight query for trace search with tenant context
     let search_params = serde_json::to_string(&query).map_err(|e| {
         tracing::error!(error = %e, "Failed to serialize search parameters");
@@ -828,72 +756,30 @@ pub async fn search(
             "failed to serialize search parameters",
         )
     })?;
-    let ticket = Ticket::new(format!(
+    let ticket = format!(
         "search_traces:{}:{}:{search_params}",
         tenant_ctx.0.tenant_slug, tenant_ctx.0.dataset_slug
-    ));
-    let mut flight_request = tonic::Request::new(ticket);
-    let rpc_span = common::flight::trace_context::do_get_client_span(
-        Some("search_traces"),
-        &mut flight_request,
-        Some(&server_address),
     );
-    if let Some(key) = &state.config().auth.internal_service_key {
-        common::flight::auth::attach_internal_auth(&mut flight_request, key);
-    }
-
-    match client
-        .do_get(flight_request)
-        .instrument(rpc_span.clone())
-        .await
-    {
-        Ok(response) => {
-            let mut stream = response.into_inner();
-            let mut search_results = super::flight_decode::DecodedBatches::new("trace_search");
-
-            // Decode the response as it arrives. As on the trace-lookup path,
-            // the querier's terminal status usually surfaces here rather than
-            // at `do_get` — a timeout in particular — so map it in both places.
-            while let Some(flight_data) = stream.next().await {
-                match flight_data {
-                    Ok(data) => search_results.push(data)?,
-                    Err(e) => {
-                        tracing::error!(error = %e, "Error reading flight data for search");
-                        return Err(search_status_to_http(&e));
-                    }
-                }
-            }
-
-            // Convert flight data to search results
-            match batches_to_search_results(search_results.finish(), query.spss) {
-                Ok(search_result) => {
-                    tracing::info!(
-                        trace_count = search_result.traces.len(),
-                        "Successfully converted traces to Tempo search format"
-                    );
-                    return Ok(axum::Json(search_result));
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "Failed to convert flight data to search results");
-                    return Err(ApiError::new(
-                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                        "failed to decode search results returned by the querier",
-                    ));
-                }
-            }
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "Flight search query failed");
-            return Err(search_status_to_http(&e));
-        }
-    }
+    let result = FlightQuery::Search.execute(&state, ticket).await?;
+    let search_result = batches_to_search_results(result.batches, query.spss).map_err(|e| {
+        tracing::error!(error = %e, "Failed to convert flight data to search results");
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to decode search results returned by the querier",
+        )
+    })?;
+    tracing::info!(
+        trace_count = search_result.traces.len(),
+        "Successfully converted traces to Tempo search format"
+    );
+    Ok(axum::Json(search_result))
 }
 
 /// Map the querier's Flight status for a trace search onto an HTTP error
 /// carrying the querier's message (#921). Surface caller errors honestly:
 /// bad selectors are 400, unsupported query features are 501, exhausted
 /// timeouts are 504, everything else 500.
-fn search_status_to_http(status: &tonic::Status) -> ApiError {
+pub(super) fn search_status_to_http(status: &tonic::Status) -> ApiError {
     let code = match status.code() {
         tonic::Code::InvalidArgument => axum::http::StatusCode::BAD_REQUEST,
         tonic::Code::Unimplemented => axum::http::StatusCode::NOT_IMPLEMENTED,
@@ -980,82 +866,6 @@ fn normalize_tag_name(tag_name: &str) -> String {
         .to_string()
 }
 
-/// Send a Flight ticket to a querier and collect the result batches.
-async fn execute_ticket(
-    state: &RouterAppState,
-    ticket_content: String,
-) -> Result<Vec<RecordBatch>, ApiError> {
-    let (mut client, server_address) = state
-        .service_registry()
-        .get_flight_client_and_address_for_capability(ServiceCapability::QueryExecution)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "Failed to get Flight client for tag discovery");
-            ApiError::new(
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                "no querier service available",
-            )
-        })?;
-
-    let verb = common::self_monitoring::spans::ticket_verb(&ticket_content).map(str::to_owned);
-    let mut flight_request = tonic::Request::new(Ticket::new(ticket_content));
-    let rpc_span = common::flight::trace_context::do_get_client_span(
-        verb.as_deref(),
-        &mut flight_request,
-        Some(&server_address),
-    );
-    if let Some(key) = &state.config().auth.internal_service_key {
-        common::flight::auth::attach_internal_auth(&mut flight_request, key);
-    }
-
-    let mut stream = client
-        .do_get(flight_request)
-        .instrument(rpc_span.clone())
-        .await
-        .map_err(|e| {
-            common::self_monitoring::spans::record_rpc_result(
-                &rpc_span,
-                common::self_monitoring::spans::RpcBoundary::Client,
-                e.code(),
-            );
-            tracing::error!(error = %e, "Tag discovery query failed");
-            ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.message())
-        })?
-        .into_inner();
-
-    let mut decoded = super::flight_decode::DecodedBatches::new("tag_discovery");
-    while let Some(data) = stream.next().await {
-        let data = data.map_err(|e| {
-            tracing::error!(error = %e, "Error reading tag discovery flight data");
-            ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.message())
-        })?;
-        decoded.push(data).map_err(|status| {
-            ApiError::new(
-                status,
-                "failed to decode tag discovery response returned by the querier",
-            )
-        })?;
-    }
-    Ok(decoded.finish())
-}
-
-/// Collect the non-null string values of `column` across `batches`.
-fn string_column(batches: &[RecordBatch], column: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for batch in batches {
-        if let Some(col) = batch.column_by_name(column)
-            && let Some(arr) = col.as_any().downcast_ref::<StringArray>()
-        {
-            for i in 0..arr.len() {
-                if !arr.is_null(i) {
-                    out.push(arr.value(i).to_string());
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Decode the single-row JSON payload the querier's discovery tickets
 /// encode a result as (see `json_to_batch` on the querier side).
 fn decode_json_batch<T: serde::de::DeserializeOwned + Default>(
@@ -1098,7 +908,7 @@ async fn fetch_tag_names(
         "trace_tags:{}:{}:{payload}",
         tenant_ctx.tenant_slug, tenant_ctx.dataset_slug
     );
-    let batches = execute_ticket(&state.0, ticket).await?;
+    let batches = FlightQuery::Tags.execute(&state.0, ticket).await?.batches;
     decode_json_batch(&batches, "tags")
 }
 
@@ -1134,7 +944,7 @@ async fn tag_values_for(
         },
     }
     .encode();
-    let batches = execute_ticket(&state.0, ticket).await?;
+    let batches = FlightQuery::Tags.execute(&state.0, ticket).await?.batches;
     Ok(string_column(&batches, "value"))
 }
 

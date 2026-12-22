@@ -3,6 +3,7 @@ audience: user
 type: how-to
 status: living
 sources:
+  - src/router/src/endpoints/session.rs
   - src/signaldb-sdk/src/trace_view.rs
   - src/mcp-server/src/**
   - src/router/src/endpoints/oauth.rs
@@ -535,6 +536,10 @@ to) and approve the read scopes it requested; the token it receives is bound
 to that whole set. One connector is enough for every tenant you need: there is
 no more "add it a second time" workaround, and nothing stops you from checking
 just one tenant if that's all you want.
+
+The server checks your browser session both when it loads the tenant list
+and when you submit your decision. A `401 login_required` at either step
+means you need to sign in again.
 
 For each tenant you check, the consent screen also offers a dataset choice:
 **all datasets** in that tenant (the default — identical to every connector

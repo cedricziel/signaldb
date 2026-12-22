@@ -3,6 +3,7 @@ audience: operator
 type: how-to
 status: living
 sources:
+  - src/router/src/endpoints/oauth.rs
   - src/common/src/config/mod.rs
   - src/router/src/oidc.rs
   - src/router/src/endpoints/oidc.rs
@@ -304,7 +305,9 @@ How mapped memberships behave:
 - **Source-keyed, coexisting with local grants.** A mapping-granted membership
   is stored separately from one an admin granted locally for the same
   tenant/user. Both rows can exist at once. The user's **effective role is the
-  higher** of the two (`admin > member > viewer`).
+  higher** of the two (`admin > member > viewer`). The session tenant
+  picker counts that tenant once. The OAuth consent context lists the
+  local and mapped memberships separately.
 - **Local grants are never touched by mapping.** Admin-granted memberships are
   neither modified nor removed by the login-time sync; only
   mapping-granted rows are.

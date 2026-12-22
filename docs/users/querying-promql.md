@@ -3,6 +3,8 @@ audience: user
 type: how-to
 status: living
 sources:
+  - src/router/src/endpoints/flight_decode.rs
+  - src/router/src/endpoints/query_shared.rs
   - src/router/src/endpoints/promql.rs
   - src/ql-ir/src/promql_lower.rs
   - src/prometheus-api/src/lib.rs

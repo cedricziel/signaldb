@@ -42,7 +42,8 @@ restart) a local user signed in as `username`/`password`:
 - Exactly one `local` tenant membership, on `tenant_id`, at the `viewer`
   role. If a previous run (or an admin) had granted it something higher,
   the next restart downgrades it back to `viewer` rather than leaving the
-  elevated role in place.
+  elevated role in place. When this is the only membership, a password login
+  without an explicit tenant selects the demo tenant automatically.
 
 Provisioning runs after config-tenant sync, so `tenant_id` must already
 exist — either via `[[auth.tenants]]` or the admin API — before the demo

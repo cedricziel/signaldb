@@ -86,7 +86,7 @@ impl Modify for ClosedIrVariants {
         (name = "datasets", description = "Dataset management"),
         (name = "users", description = "Human user management"),
         (name = "memberships", description = "Tenant membership management"),
-        (name = "schema", description = "Read-only logical and physical schema introspection"),
+        (name = "schema", description = "Logical and physical schema introspection, semantic-convention registries, and attribute, entity and metric resolution"),
         (name = "traces", description = "Tempo-compatible trace search and retrieval"),
         (name = "query", description = "Native structured Query IR"),
         (name = "metrics", description = "Prometheus-compatible metrics query (PromQL)"),
@@ -95,7 +95,6 @@ impl Modify for ClosedIrVariants {
         (name = "profiles", description = "Pyroscope-compatible continuous-profiling query (flame graphs, trace correlation)"),
         (name = "oauth", description = "OAuth 2.1 connector consent flow"),
         (name = "session", description = "Browser session login for the embedded UI"),
-        (name = "schema", description = "Schema registry: semantic-convention registries, attribute/entity/metric resolution"),
         (name = "github", description = "GitHub App installations linked to a tenant"),
         (name = "processors", description = "Tenant OTTL processors applied at ingest"),
         (name = "eval-sets", description = "Named lists of test cases for offline agent evaluation"),
@@ -419,6 +418,16 @@ pub fn openapi_document() -> utoipa::openapi::OpenApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openapi_tag_names_are_unique() {
+        let tags = openapi_document().tags.unwrap();
+        let mut names = std::collections::HashSet::new();
+        for tag in tags {
+            assert!(names.insert(tag.name.clone()), "duplicate tag {}", tag.name);
+        }
+        assert!(names.contains("schema"));
+    }
 
     /// The tenant self-service endpoints (`endpoints/tenant.rs`) used to have
     /// no `#[utoipa::path]` annotations at all, so they were invisible to the

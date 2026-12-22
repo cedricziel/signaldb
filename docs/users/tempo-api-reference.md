@@ -3,6 +3,8 @@ audience: user
 type: reference
 status: living
 sources:
+  - src/router/src/endpoints/flight_decode.rs
+  - src/router/src/endpoints/query_shared.rs
   - src/router/src/endpoints/tempo.rs
   - src/querier/src/services/tempo.rs
 ---

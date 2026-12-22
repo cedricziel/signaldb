@@ -79,6 +79,12 @@ A converged deployment issues no catalog calls per pass either way (see
 [Steady-state cost](#steady-state-cost)), so the interval mostly bounds how
 long a _newly created_ dataset waits.
 
+If tenant creation returns HTTP 400 with `error` set to `validation_error`,
+check that `name` is nonblank. For an ID error, check both `id` and
+`default_dataset` if supplied. They share a validator, so the message may
+not identify which value failed. Correct and resubmit the request before
+waiting for the reconciler to provision the tenant.
+
 ### Optional trace ID index
 
 Leave this off by default. The [ingest benchmark](../contributing/benchmarking.md)

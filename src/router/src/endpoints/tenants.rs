@@ -75,11 +75,7 @@ fn tenant_record_to_response(record: TenantRecord) -> TenantResponse {
 }
 
 fn json_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
-    (
-        status,
-        Json(serde_json::to_value(ApiError::new(code, message)).unwrap()),
-    )
-        .into_response()
+    (status, Json(ApiError::new(code, message))).into_response()
 }
 
 fn internal_error(e: impl std::fmt::Display) -> Response {

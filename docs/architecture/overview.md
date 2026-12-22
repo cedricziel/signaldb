@@ -3,6 +3,7 @@ audience: contributor
 type: explanation
 status: living
 sources:
+  - src/router/src/endpoints/flight_decode.rs
   - Cargo.toml
   - src/signaldb-bin/src/main.rs
   - src/common/src/service_bootstrap.rs
@@ -210,6 +211,14 @@ flowchart LR
 | **Ports**      | HTTP: 3000, Flight: 50053                                                                                                                                 |
 | **Capability** | `Routing`                                                                                                                                                 |
 | **APIs**       | Tempo-compatible, Pyroscope-compatible, Loki-compatible, native Query IR (`POST /api/v1/query`), schema registry (`/api/v1/schema/*`), Admin API, OpenAPI |
+
+HTTP query handlers build Flight tickets from the authenticated tenant and
+dataset. The shared Flight client in `endpoints/flight_decode.rs` selects a
+querier, attaches the configured internal service key and decodes each batch
+as it arrives. It applies each endpoint's HTTP error mapping both when the
+call starts and while reading the stream. Query IR keeps its deadline, byte
+limit and report trailers. Loki reads query statistics from response headers,
+and Tempo measures the querier round trip separately from trace conversion.
 
 The router also serves the explore UI (a static SPA built from `src/ui`) as
 the root SPA fallback (unprefixed routes such as `/runtime-config.js`, behind

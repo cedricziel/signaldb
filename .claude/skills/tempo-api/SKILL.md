@@ -3,6 +3,7 @@ name: tempo-api
 description: SignalDB Tempo API compatibility - implemented/stub endpoints, query flow, admin API, Grafana native plugin, and built-in Tempo datasource support. Use when working with HTTP API, Grafana integration, or query endpoints.
 user-invocable: false
 sources:
+  - src/router/src/endpoints/flight_decode.rs
   - src/router/src/endpoints/tempo.rs
   - src/router/src/endpoints/tenants.rs
   - src/router/src/endpoints/pyroscope.rs

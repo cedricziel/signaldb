@@ -61,7 +61,9 @@ the headers, for browsers using the [embedded explore UI](explore-ui.md):
   password, creates a 12-hour server-side session, and sets an `HttpOnly`,
   `Secure`, `SameSite=Lax` cookie containing only an opaque random
   token. The response lists the user's tenant memberships (with display
-  names and roles). `tenant` is optional: a sole membership is
+  names and roles). Instance admins see every catalog tenant with the
+  admin role. Other users see one effective role per tenant, even when
+  both local and SSO grants apply. A sole membership is
   auto-selected; with several, the response's `tenant` is null and the
   client picks one afterwards (the UI shows a selector). An explicitly
   requested tenant is still validated against membership, and a user with
