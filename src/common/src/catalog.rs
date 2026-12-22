@@ -809,6 +809,11 @@ impl Catalog {
             Catalog::Sqlite(_) => None,
             Catalog::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
+                // This session idles while the pool's others run the DDL. A
+                // server-side timeout would end it and drop the lock early.
+                query("SET LOCAL idle_in_transaction_session_timeout = 0")
+                    .execute(&mut *tx)
+                    .await?;
                 query("SELECT pg_advisory_xact_lock($1)")
                     .bind(POSTGRES_SCHEMA_LOCK_KEY)
                     .execute(&mut *tx)

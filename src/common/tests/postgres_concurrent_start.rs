@@ -28,8 +28,9 @@ where
         return;
     }
     let container = start_container_with_retry(Postgres::default).await;
+    let host = container.get_host().await.unwrap();
     let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let server = format!("postgres://postgres:postgres@127.0.0.1:{port}");
+    let server = format!("postgres://postgres:postgres@{host}:{port}");
 
     let mut admin = PgConnection::connect(&format!("{server}/postgres"))
         .await
