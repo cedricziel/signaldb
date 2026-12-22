@@ -281,11 +281,11 @@ The `signaldb.*` attributes are declared in `otel/registry/` (an OTel
 Weaver registry layered on upstream semconv v1.43.0). CI validates the
 registry (`weaver registry check`), pins code↔registry drift
 (`registry_pins` test), enforces span-construction rules (no bare
-`#[tracing::instrument]`; `otel.kind` only in the span factories), and an
-advisory **Weaver Live Check** workflow boots the monolithic binary
-against a `weaver registry live-check` listener and reports findings plus
-`registry_coverage` per PR (hardening to a blocking check is tracked in
-#912, with a further follow-up in #915).
+`#[tracing::instrument]`; `otel.kind` only in the span factories), and the
+**Weaver Live Check** workflow boots the monolithic binary against a
+`weaver registry live-check` listener. The check fails on violation-level
+findings, or if it receives no spans or no logs. It also reports
+`registry_coverage` per PR.
 
 After editing the registry, run `scripts/weaver-registry.sh generate` and
 commit the regenerated `src/common/src/self_monitoring/attribute.rs`. The
