@@ -101,6 +101,8 @@ Every service exports with:
 | `service.name`                | `signaldb-acceptor`, `signaldb-router`, `signaldb-writer`, `signaldb-querier`, `signaldb-compactor` (or `signaldb` in monolithic mode) |
 | `service.version`             | crate version                                                                                                                          |
 | `service.instance.id`         | per-process UUID                                                                                                                       |
+| `process.pid`                 | process ID                                                                                                                             |
+| `process.creation.time`       | process start time (RFC 3339)                                                                                                          |
 | `deployment.environment.name` | `[self_monitoring] environment` config key (default `production`)                                                                      |
 
 The deprecated `deployment.environment` attribute is no longer emitted.
