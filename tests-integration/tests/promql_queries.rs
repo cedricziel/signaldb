@@ -40,6 +40,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::time::sleep;
+use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 use tower::ServiceExt;
 
@@ -140,7 +141,6 @@ async fn setup_with_legacy_wal(counters: &[ExportMetricsServiceRequest]) -> Test
 
     let writer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let writer_addr = writer_listener.local_addr().unwrap();
-    drop(writer_listener);
     let writer_config = tests_integration::test_helpers::writer_wal_config(&wal_config);
     if !counters.is_empty() {
         // Before per-tenant WALs, the writer stored every tenant's entries
@@ -207,7 +207,7 @@ async fn setup_with_legacy_wal(counters: &[ExportMetricsServiceRequest]) -> Test
     tokio::spawn(
         Server::builder()
             .add_service(common::flight::flight_service_server(writer_service))
-            .serve(writer_addr),
+            .serve_with_incoming(TcpListenerStream::new(writer_listener)),
     );
     let writer_bootstrap =
         ServiceBootstrap::new(config.clone(), ServiceType::Writer, writer_addr.to_string())
@@ -224,11 +224,10 @@ async fn setup_with_legacy_wal(counters: &[ExportMetricsServiceRequest]) -> Test
     .expect("querier service");
     let querier_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let querier_addr = querier_listener.local_addr().unwrap();
-    drop(querier_listener);
     tokio::spawn(
         Server::builder()
             .add_service(common::flight::flight_service_server(querier_service))
-            .serve(querier_addr),
+            .serve_with_incoming(TcpListenerStream::new(querier_listener)),
     );
     let querier_bootstrap = ServiceBootstrap::new(
         config.clone(),

@@ -29,6 +29,7 @@ use tempfile::TempDir;
 use tests_integration::test_helpers::TestBackends;
 use tokio::net::TcpListener;
 use tokio::time::{sleep, timeout};
+use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 use tower::ServiceExt;
 
@@ -124,7 +125,6 @@ async fn setup_test_services() -> TestServices {
     // Start writer Flight service
     let writer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let writer_addr = writer_listener.local_addr().unwrap();
-    drop(writer_listener);
 
     let writer_wal = Arc::new(common::wal::manager::WalManager::uniform(
         tests_integration::test_helpers::writer_wal_config(&wal_config),
@@ -153,7 +153,7 @@ async fn setup_test_services() -> TestServices {
 
     let writer_server = Server::builder()
         .add_service(common::flight::flight_service_server(writer_service))
-        .serve(writer_addr);
+        .serve_with_incoming(TcpListenerStream::new(writer_listener));
     tokio::spawn(writer_server);
 
     // Create writer bootstrap for proper service registration
@@ -192,11 +192,10 @@ async fn setup_test_services() -> TestServices {
     .unwrap();
     let querier_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let querier_addr = querier_listener.local_addr().unwrap();
-    drop(querier_listener);
 
     let querier_server = Server::builder()
         .add_service(common::flight::flight_service_server(querier_service))
-        .serve(querier_addr);
+        .serve_with_incoming(TcpListenerStream::new(querier_listener));
     tokio::spawn(querier_server);
 
     let querier_bootstrap = ServiceBootstrap::new(
@@ -232,7 +231,6 @@ async fn setup_test_services() -> TestServices {
     let acceptor_service = TraceAcceptorService::new(trace_handler);
     let acceptor_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let acceptor_addr = acceptor_listener.local_addr().unwrap();
-    drop(acceptor_listener);
 
     // Add test interceptor to inject TenantContext (since tests don't use real auth)
     let acceptor_service_with_auth =
@@ -259,7 +257,7 @@ async fn setup_test_services() -> TestServices {
 
     let acceptor_server = Server::builder()
         .add_service(acceptor_service_with_auth)
-        .serve(acceptor_addr);
+        .serve_with_incoming(TcpListenerStream::new(acceptor_listener));
     tokio::spawn(acceptor_server);
 
     // Wait for service registration
@@ -1221,7 +1219,6 @@ async fn setup_multi_tenant_test_services() -> TestServices {
     // Start writer Flight service with multi-tenant WAL support
     let writer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let writer_addr = writer_listener.local_addr().unwrap();
-    drop(writer_listener);
 
     // Create WAL for writer (we'll use acme's config as default, but writer should handle both)
     let writer_wal = Arc::new(common::wal::manager::WalManager::uniform(
@@ -1245,7 +1242,7 @@ async fn setup_multi_tenant_test_services() -> TestServices {
 
     let writer_server = Server::builder()
         .add_service(common::flight::flight_service_server(writer_service))
-        .serve(writer_addr);
+        .serve_with_incoming(TcpListenerStream::new(writer_listener));
     tokio::spawn(writer_server);
 
     let writer_bootstrap =
@@ -1282,11 +1279,10 @@ async fn setup_multi_tenant_test_services() -> TestServices {
     .unwrap();
     let querier_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let querier_addr = querier_listener.local_addr().unwrap();
-    drop(querier_listener);
 
     let querier_server = Server::builder()
         .add_service(common::flight::flight_service_server(querier_service))
-        .serve(querier_addr);
+        .serve_with_incoming(TcpListenerStream::new(querier_listener));
     tokio::spawn(querier_server);
 
     let querier_bootstrap = ServiceBootstrap::new(
@@ -1365,11 +1361,10 @@ async fn setup_multi_tenant_test_services() -> TestServices {
 
     let acceptor_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let acceptor_addr = acceptor_listener.local_addr().unwrap();
-    drop(acceptor_listener);
 
     let acceptor_server = Server::builder()
         .add_service(acceptor_service_with_auth)
-        .serve(acceptor_addr);
+        .serve_with_incoming(TcpListenerStream::new(acceptor_listener));
     tokio::spawn(acceptor_server);
 
     // Wait for service registration
