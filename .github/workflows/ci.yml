@@ -192,6 +192,53 @@ jobs:
           path: src/ui/playwright-report/
           retention-days: 7
 
+  compose-journey:
+    name: OTLP to Tempo through Compose
+    runs-on: ubuntu-latest
+    needs: [build-musl-amd64, build-ui]
+    if: >-
+      !cancelled()
+      && needs.build-musl-amd64.result == 'success'
+      && needs.build-ui.result == 'success'
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: musl-binaries-amd64
+          path: dist/
+      - uses: actions/download-artifact@v8
+        with:
+          name: ui-dist
+          path: ui-dist/
+      - name: Query a trace stored by standalone services in PostgreSQL and MinIO
+        env:
+          COMPOSE_FILE: compose.yml:scripts/journeys/compose.ci.yml
+          COMPOSE_PROJECT_NAME: journey-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          export JOURNEY_ADMIN_KEY="sk-$(openssl rand -hex 32)"
+          echo "::add-mask::$JOURNEY_ADMIN_KEY"
+          cleanup() {
+            if [[ $? -ne 0 ]]; then
+              docker compose logs --tail 100 || true
+            fi
+            docker compose down --volumes
+          }
+          trap cleanup EXIT
+          services=(signaldb-writer signaldb-querier signaldb-router signaldb-acceptor)
+          docker compose build --build-arg BUILDER=prebuilt --build-arg UI_BUILDER=prebuilt "${services[@]}"
+          # Complete shared catalog initialization before the other processes start.
+          docker compose up --no-build -d signaldb-writer
+          timeout 90 bash -c 'until (: >/dev/tcp/127.0.0.1/50051) 2>/dev/null; do sleep 1; done'
+          docker compose up --no-build -d "${services[@]}"
+          python3 scripts/journeys/deployment.py
+          docker compose run --rm --no-deps --entrypoint /bin/sh minio-init -ec '
+            mc alias set localstore http://minio:9000 minioadmin minioadmin
+            mc find localstore/signaldb --name "*.parquet" | grep -F ".parquet"
+          '
+
   ingest-journeys:
     name: Tenant provisioning and ingest round trips
     runs-on: ubuntu-latest

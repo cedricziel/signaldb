@@ -17,6 +17,9 @@ runs go through `scripts/run-dev.sh` (read its header for flags), Docker via
 the `verify` skill to observe a change running (monolith on an isolated data
 dir, driven through Query IR, MCP, or the Explore UI).
 
+The Compose CI journey runs separate services against PostgreSQL and MinIO.
+See `scripts/README.md` for the ports and the disposable WAL override.
+
 Read `docs/contributing/benchmarking.md` for the Criterion micro-benchmark
 suite: `scripts/run-benches.sh` (all targets, `-p <crate>`, or `-- --baseline
 main` to compare against a saved baseline), what each bench target measures,

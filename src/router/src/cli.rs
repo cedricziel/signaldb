@@ -2,6 +2,7 @@ use crate::{RouterAppState, create_flight_service, create_router};
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use common::cli::{CommonArgs, CommonCommands, utils};
+use common::flight::transport::InMemoryFlightTransport;
 use common::service_bootstrap::{ServiceBootstrap, ServiceType};
 use std::net::SocketAddr;
 use tokio::sync::oneshot;
@@ -128,7 +129,7 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
     }
 
     // Create router state with catalog access and configuration
-    let state = RouterAppState::new(router_bootstrap.catalog().clone(), config.clone());
+    let (state, transport) = standalone_state(router_bootstrap, config.clone());
 
     // Start background service discovery polling
     if let Some(discovery) = &config.discovery {
@@ -171,7 +172,11 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
         warn_unsigned_cursors();
     }
     let flight_service = create_flight_service(state);
+    let (flight_shutdown_tx, flight_shutdown_rx) = oneshot::channel::<()>();
     let flight_handle = tokio::spawn(async move {
+        let shutdown = async {
+            let _ = flight_shutdown_rx.await;
+        };
         tracing::info!(address = %flight_addr, "Starting Flight service");
 
         let serve = match flight_auth {
@@ -181,13 +186,13 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
                         flight_service,
                         move |req| interceptor.intercept(req),
                     ))
-                    .serve(flight_addr)
+                    .serve_with_shutdown(flight_addr, shutdown)
                     .await
             }
             None => {
                 Server::builder()
                     .add_service(common::flight::flight_service_server(flight_service))
-                    .serve(flight_addr)
+                    .serve_with_shutdown(flight_addr, shutdown)
                     .await
             }
         };
@@ -197,24 +202,32 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
         }
     });
 
-    tracing::info!("Router service started successfully");
-    tracing::info!(address = %flight_addr, "Arrow Flight server listening");
-    tracing::info!(address = %http_addr, "HTTP API server listening");
+    let ready = async {
+        tracing::info!("Router service started successfully");
+        tracing::info!(address = %flight_addr, "Arrow Flight server listening");
+        tracing::info!(address = %http_addr, "HTTP API server listening");
+        std::future::pending::<()>().await
+    };
 
-    // Wait for ctrl+c
-    tokio::signal::ctrl_c()
-        .await
-        .context("Failed to listen for ctrl+c signal")?;
+    // The first poll of ctrl_c() installs the handler, so poll it before
+    // reporting readiness.
+    tokio::select! {
+        biased;
+        result = tokio::signal::ctrl_c() => {
+            result.context("Failed to listen for ctrl+c signal")?;
+        }
+        () = ready => {}
+    }
 
     tracing::info!("Shutting down router service...");
 
     // Graceful deregistration using service bootstrap
-    if let Err(e) = router_bootstrap.shutdown().await {
+    if let Err(e) = transport.stop_registration().await {
         tracing::error!(error = %e, "Failed to shutdown router service bootstrap");
     }
 
-    // Signal HTTP router to shutdown gracefully
     let _ = http_shutdown_tx.send(());
+    let _ = flight_shutdown_tx.send(());
 
     // Wait for servers to stop
     let _ = http_handle.await;
@@ -229,6 +242,16 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn standalone_state(
+    bootstrap: ServiceBootstrap,
+    config: common::config::Configuration,
+) -> (RouterAppState, InMemoryFlightTransport) {
+    let catalog = bootstrap.catalog().clone();
+    let transport = InMemoryFlightTransport::new(bootstrap);
+    let state = RouterAppState::new_with_flight_transport(catalog, config, transport.clone());
+    (state, transport)
+}
+
 /// The startup warning that, without `[auth].internal_service_key`, Query IR
 /// page and tail cursors are only checksummed, not signed.
 pub fn warn_unsigned_cursors() {
@@ -236,4 +259,29 @@ pub fn warn_unsigned_cursors() {
         "Query IR page and tail cursors are unsigned ([auth].internal_service_key is \
          not set); a client can edit one to reset its walk budget or lifetime"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn standalone_transport_deregisters_only_the_router() {
+        let bootstrap = ServiceBootstrap::new_for_test(ServiceType::Router, "127.0.0.1:50053")
+            .await
+            .unwrap();
+        let (state, transport) = standalone_state(bootstrap, Default::default());
+        let querier = ServiceBootstrap::new_for_test_with_catalog(
+            state.catalog().clone(),
+            ServiceType::Querier,
+            "127.0.0.1:50054",
+        )
+        .await
+        .unwrap();
+        assert_eq!(state.catalog().list_ingesters().await.unwrap().len(), 2);
+        transport.stop_registration().await.unwrap();
+        let remaining = state.catalog().list_ingesters().await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, querier.service_id());
+    }
 }

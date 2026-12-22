@@ -63,6 +63,9 @@ For an authenticated ingest-to-query check against the built binary, use
 `python3 scripts/test-default-monolith.py target/release/signaldb` with the
 default ports free. This is the monolithic deployment test in CI. Its polling
 interval and startup time make it unsuitable for measuring query latency.
+The separate **OTLP to Tempo through Compose** CI job verifies a trace
+round trip with PostgreSQL and MinIO. Its polling also includes time spent
+waiting for the writer to flush.
 
 | Crate               | Bench target                  | Measures                                                                                                                                          |
 | ------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |

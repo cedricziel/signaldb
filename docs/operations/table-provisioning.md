@@ -26,6 +26,11 @@ the common case. That provisioning attempt never blocks or fails the dataset's
 creation itself; a partial or total provisioning failure is logged as a
 warning and leaves the dataset row committed regardless.
 
+In a split deployment, give the router the same `[storage]` DSN as the writer
+and querier. The router records table locations in the shared catalog, so a
+router on the default `memory://` storage registers tables the other services
+cannot open.
+
 For everything that provisioning attempt doesn't catch — the writer was down
 when the dataset was created, the attempt itself failed, or the dataset
 predates this behavior — convergence is eventual: the next reconcile pass

@@ -1,7 +1,6 @@
 """Provision two tenants and exercise external telemetry clients on a fresh monolith."""
 
 import json
-import secrets
 import sys
 import time
 from pathlib import Path
@@ -12,7 +11,7 @@ import grpc
 import snappy
 from clients import check_clients
 from google.protobuf.json_format import ParseDict
-from monolith import monolith, provision, request
+from monolith import monolith, provision, request, send_trace
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
 )
@@ -32,20 +31,7 @@ def ingest(channel, headers, number, now):
     resource = {
         "attributes": [{"key": "service.name", "value": {"stringValue": "checkout"}}]
     }
-    trace_id = secrets.token_hex(16)
-    span = {
-        "traceId": trace_id,
-        "spanId": secrets.token_hex(8),
-        "name": f"order-{number}",
-        "startTimeUnixNano": str(now),
-        "endTimeUnixNano": str(now + 1000000),
-    }
-    request(
-        "/v1/traces",
-        headers,
-        {"resourceSpans": [{"resource": resource, "scopeSpans": [{"spans": [span]}]}]},
-        4318,
-    )
+    trace_id = send_trace(headers, resource, f"order-{number}", now)
 
     for transport in ("grpc", "http"):
         record = {

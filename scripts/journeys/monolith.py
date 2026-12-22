@@ -20,10 +20,12 @@ def request(path, headers, body=None, port=3000):
         return response.read()
 
 
-def provision(admin, tenant):
+def provision(admin, tenant, port=3000):
     path = "/api/v1/tenants"
-    request(path, admin, {"id": tenant, "name": tenant, "default_dataset": "default"})
-    request(f"{path}/{tenant}/datasets", admin, {"name": "production"})
+    request(
+        path, admin, {"id": tenant, "name": tenant, "default_dataset": "default"}, port
+    )
+    request(f"{path}/{tenant}/datasets", admin, {"name": "production"}, port)
     key = json.loads(
         request(
             f"{path}/{tenant}/api-keys",
@@ -36,6 +38,7 @@ def provision(admin, tenant):
                     for mode in ("read", "write")
                 ],
             },
+            port,
         )
     )["key"]
     return {
@@ -88,3 +91,22 @@ def monolith(binary, settings):
                     process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     process.kill()
+
+
+def send_trace(headers, resource, name, now):
+    trace_id = secrets.token_hex(16)
+    span = {
+        "traceId": trace_id,
+        "spanId": secrets.token_hex(8),
+        "name": name,
+        "startTimeUnixNano": str(now),
+        "endTimeUnixNano": str(now + 1000000),
+    }
+    request(
+        "/v1/traces",
+        headers,
+        {"resourceSpans": [{"resource": resource, "scopeSpans": [{"spans": [span]}]}]},
+        4318,
+    )
+
+    return trace_id

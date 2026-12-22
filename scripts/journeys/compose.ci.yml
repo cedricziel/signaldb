@@ -1,0 +1,21 @@
+# Merge with compose.yml on an isolated runner. Use disposable WAL mounts.
+services:
+  signaldb-router:
+    environment:
+      SIGNALDB__AUTH__ADMIN_API_KEY: ${JOURNEY_ADMIN_KEY:?missing journey key}
+  signaldb-writer:
+    volumes: !override
+      - type: tmpfs
+        target: /data/wal
+        tmpfs:
+          mode: 01777
+    environment:
+      SIGNALDB__WAL__FLUSH_INTERVAL: 1s
+  signaldb-acceptor:
+    volumes: !override
+      - type: tmpfs
+        target: /data/wal
+        tmpfs:
+          mode: 01777
+    environment:
+      SIGNALDB__WAL__FLUSH_INTERVAL: 1s

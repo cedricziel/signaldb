@@ -186,8 +186,7 @@ pub(super) async fn state_with_reply(
             )
             .await
             .unwrap();
-            let transport = common::flight::transport::InMemoryFlightTransport::new(router);
-            RouterAppState::new_with_flight_transport(catalog, config, transport)
+            crate::cli::standalone_state(router, config).0
         }
     }
 }
