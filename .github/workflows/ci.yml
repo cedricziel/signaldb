@@ -208,7 +208,7 @@ jobs:
           path: e2e-bin/
       - name: Test external clients against the release monolith
         run: |
-          chmod +x e2e-bin/signaldb
+          chmod +x e2e-bin/signaldb e2e-bin/signaldb-cli
           scripts/journeys/run.sh ./e2e-bin/signaldb
 
   # Live end-to-end suite: the built UI against a real signaldb monolith

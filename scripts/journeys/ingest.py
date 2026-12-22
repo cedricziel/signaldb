@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 
 import grpc
 import snappy
+from clients import check_clients
 from google.protobuf.json_format import ParseDict
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
@@ -207,7 +208,7 @@ def run(process, admin):
     while True:
         errors = [check(*client, now) for client in clients]
         if not any(errors):
-            return
+            return clients[0], now
         if time.monotonic() > deadline:
             raise AssertionError(errors)
         time.sleep(0.5)
@@ -233,7 +234,8 @@ def main(binary):
             stderr=subprocess.DEVNULL,
         ) as process:
             try:
-                run(process, {"Authorization": f"Bearer {key}"})
+                client, now = run(process, {"Authorization": f"Bearer {key}"})
+                check_clients(binary.resolve(), work, env, client, now)
             finally:
                 process.terminate()
                 try:
