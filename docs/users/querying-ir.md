@@ -61,7 +61,7 @@ body. The response is the declared result envelope (see
 
 ```jsonc
 {
-  "irVersion": 1, // 1 to 16; declare the lowest version that carries every feature you use (see Pipeline stages)
+  "irVersion": 1, // 1 to 17; declare the lowest version that carries every feature you use (see Pipeline stages)
   "from": "logs", // a registered source: "logs", "traces", "profiles", "metrics", or "exemplars"
   "range": { "from": "now-1h", "to": "now" },
   "result": "series", // v1: rows | series | table; v2 adds heatmap; flamegraph is profiles-only
@@ -136,7 +136,7 @@ joins on matching timestamps. Samples after the last instant are not
 counted. On every other source, `step` buckets are epoch-aligned
 `[t, t + step)` and labelled by their start `t`.
 
-What each `irVersion` unlocks (the server supports 1 to 16; the source of
+What each `irVersion` unlocks (the server supports 1 to 17; the source of
 truth is `src/query-ir/src/version.rs`):
 
 | Version | Adds |
@@ -157,6 +157,7 @@ truth is `src/query-ir/src/version.rs`):
 | 14 | document-level `page` ([Pagination](#pagination-ir-v14)) |
 | 15 | document-level `tail` ([Live tail](#live-tail-ir-v15)) |
 | 16 | `histogram_avg`, `histogram_stddev`, `histogram_stdvar` ([details](#histogram_avg-histogram_stddev-and-histogram_stdvar-ir-v16)) |
+| 17 | [Materialized entity history](#entity-history) through `describe` |
 
 Every earlier document keeps its exact meaning; a document using a feature
 while declaring a lower version is rejected naming the version it needs, never
@@ -2403,6 +2404,42 @@ querier (see the sampled tier below).
 
 `describe` is terminal, pairs with the `metadata` result envelope, and requires
 `irVersion` 4.
+
+### Entity history
+
+Use IR version 17 to list resource entities observed on one source. This
+example asks for processes in the authenticated dataset.
+
+```json
+{
+  "irVersion": 17,
+  "from": "logs",
+  "range": { "from": "now-1h", "to": "now" },
+  "result": "metadata",
+  "pipeline": [
+    { "describe": { "target": "entities", "entity_type": "process", "limit": 100 } }
+  ]
+}
+```
+
+Each entry in `metadata.entities` has the registry name `entity_type`, the
+complete typed `identity` object, the latest `descriptive` object, and the
+latest resource's `resource_identity`. The two inclusive event times
+`first_seen` and `last_seen` are Unix **microseconds**. A change to a process
+title updates the description. Reuse of that PID with a different creation
+time produces a separate process.
+
+Omit `entity_type` to list across types. The default and maximum limit is
+1,000. Check `metadata.truncated` before treating a list as complete. An
+empty list omits `entities`. Each source requires its usual read scope.
+To compare signals, match the type and complete identity across authorized
+sources. A resource digest can change while the entity stays the same.
+
+This is retained history (`cost.window_scoped` is false). The required
+range does not narrow the list. Use `last_seen` to find inactive instances.
+Use a signal query for activity within a window, rates or latency. History
+starts when a writer with entity support commits telemetry. Older files
+are not backfilled.
 
 ### Which fields can I filter on?
 

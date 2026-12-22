@@ -20,7 +20,7 @@ use super::stage::{AggFn, Parser};
 /// The lowest IR document version this server understands.
 pub const MIN_IR_VERSION: i64 = 1;
 /// The highest IR document version this server understands.
-pub const MAX_IR_VERSION: i64 = 16;
+pub const MAX_IR_VERSION: i64 = 17;
 
 /// Whether `version` is within the supported range.
 pub fn is_supported(version: i64) -> bool {
@@ -39,6 +39,7 @@ pub enum Feature {
     HistogramQuantile,
     /// The `describe` stage and `metadata` result envelope.
     Describe,
+    Entities,
     /// An aggregate's `divisor` operand.
     AggregateDivisor,
     /// A range-function aggregate's `across` reducer.
@@ -147,6 +148,7 @@ const FEATURES: &[(Feature, i64)] = &[
     (Feature::Heatmap, 2),
     (Feature::HistogramQuantile, 3),
     (Feature::Describe, 4),
+    (Feature::Entities, 17),
     (Feature::AggregateDivisor, 5),
     (Feature::AggregateAcross, 7),
     (Feature::AggregateWindow, 7),
@@ -254,7 +256,8 @@ mod tests {
         assert!(is_supported(14));
         assert!(is_supported(15));
         assert!(is_supported(16));
-        assert!(!is_supported(17));
+        assert!(is_supported(17));
+        assert!(!is_supported(18));
     }
 
     #[test]
@@ -386,6 +389,7 @@ mod tests {
             Feature::Heatmap,
             Feature::HistogramQuantile,
             Feature::Describe,
+            Feature::Entities,
             Feature::AggregateDivisor,
             Feature::AggregateAcross,
             Feature::AggregateWindow,

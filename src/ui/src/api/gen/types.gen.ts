@@ -1544,6 +1544,10 @@ export type IrDerivedField = {
  */
 export type IrDescribe = {
     /**
+     * Optional registry name for the entities target (irVersion 17).
+     */
+    entity_type?: string | null;
+    /**
      * The logical field whose values to suggest. Required by `values`,
      * rejected by `fields`.
      */
@@ -1564,7 +1568,7 @@ export type IrDescribe = {
 /**
  * What a `describe` stage introspects.
  */
-export type IrDescribeTarget = 'fields' | 'values';
+export type IrDescribeTarget = 'entities' | 'fields' | 'values';
 
 /**
  * A sort direction.
@@ -2270,7 +2274,7 @@ export type MembershipRole = 'admin' | 'member' | 'viewer';
 /**
  * What a discovery answer is about.
  */
-export type MetadataKind = 'sources' | 'fields' | 'values';
+export type MetadataKind = 'entities' | 'sources' | 'fields' | 'values';
 
 /**
  * The payload of a `metadata` result envelope.
@@ -2280,6 +2284,7 @@ export type MetadataResult = {
      * Which tier answered, and how far the answer can be trusted.
      */
     cost: DiscoveryCost;
+    entities?: Array<Observation>;
     fields?: Array<DiscoveredField>;
     /**
      * The Query IR request that produced this answer by reading data, or —
@@ -2368,6 +2373,18 @@ export type MultiQueryIrRequest = {
      * Always `"series"` — a formula document has no other shape.
      */
     result: string;
+};
+
+export type Observation = {
+    descriptive: unknown;
+    entity_type: string;
+    /**
+     * Inclusive event times in Unix microseconds, as stored by Iceberg.
+     */
+    first_seen: number;
+    identity: unknown;
+    last_seen: number;
+    resource_identity: string;
 };
 
 /**

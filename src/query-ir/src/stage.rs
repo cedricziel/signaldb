@@ -405,6 +405,8 @@ pub struct HistogramMoment {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = IrDescribeTarget))]
 #[serde(rename_all = "snake_case")]
 pub enum DescribeTarget {
+    /// Materialized resource entities observed on the source.
+    Entities,
     /// The queryable fields of the source.
     Fields,
     /// The values one named field takes.
@@ -414,6 +416,7 @@ pub enum DescribeTarget {
 impl DescribeTarget {
     pub fn as_str(self) -> &'static str {
         match self {
+            DescribeTarget::Entities => "entities",
             DescribeTarget::Fields => "fields",
             DescribeTarget::Values => "values",
         }
@@ -432,6 +435,9 @@ impl DescribeTarget {
 #[serde(deny_unknown_fields)]
 pub struct Describe {
     pub target: DescribeTarget,
+    /// Optional registry name for the entities target (irVersion 17).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_type: Option<String>,
     /// The logical field whose values to suggest. Required by `values`,
     /// rejected by `fields`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

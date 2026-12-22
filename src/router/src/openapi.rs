@@ -310,6 +310,7 @@ impl Modify for ClosedIrVariants {
         common::query_ir::Stage,
         common::discovery::MetadataResult,
         common::discovery::MetadataKind,
+        common::entity_materialization::Observation,
         common::discovery::DiscoveredField,
         common::discovery::DiscoveredValue,
         common::discovery::DiscoveredSource,

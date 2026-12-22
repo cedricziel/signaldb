@@ -2524,6 +2524,9 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
     #[serde(deny_unknown_fields)]
     pub struct IrDescribe {
+        ///Optional registry name for the entities target (irVersion 17).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub entity_type: ::std::option::Option<::std::string::String>,
         /**The logical field whose values to suggest. Required by `values`,
         rejected by `fields`.*/
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -2557,6 +2560,8 @@ pub mod types {
         PartialOrd,
     )]
     pub enum IrDescribeTarget {
+        #[serde(rename = "entities")]
+        Entities,
         #[serde(rename = "fields")]
         Fields,
         #[serde(rename = "values")]
@@ -2565,6 +2570,7 @@ pub mod types {
     impl ::std::fmt::Display for IrDescribeTarget {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
             match *self {
+                Self::Entities => f.write_str("entities"),
                 Self::Fields => f.write_str("fields"),
                 Self::Values => f.write_str("values"),
             }
@@ -2574,6 +2580,7 @@ pub mod types {
         type Err = self::error::ConversionError;
         fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
             match value {
+                "entities" => Ok(Self::Entities),
                 "fields" => Ok(Self::Fields),
                 "values" => Ok(Self::Values),
                 _ => Err("invalid value".into()),
@@ -4515,6 +4522,8 @@ pub mod types {
         PartialOrd,
     )]
     pub enum MetadataKind {
+        #[serde(rename = "entities")]
+        Entities,
         #[serde(rename = "sources")]
         Sources,
         #[serde(rename = "fields")]
@@ -4525,6 +4534,7 @@ pub mod types {
     impl ::std::fmt::Display for MetadataKind {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
             match *self {
+                Self::Entities => f.write_str("entities"),
                 Self::Sources => f.write_str("sources"),
                 Self::Fields => f.write_str("fields"),
                 Self::Values => f.write_str("values"),
@@ -4535,6 +4545,7 @@ pub mod types {
         type Err = self::error::ConversionError;
         fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
             match value {
+                "entities" => Ok(Self::Entities),
                 "sources" => Ok(Self::Sources),
                 "fields" => Ok(Self::Fields),
                 "values" => Ok(Self::Values),
@@ -4560,6 +4571,8 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
     pub struct MetadataResult {
         pub cost: DiscoveryCost,
+        #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+        pub entities: ::std::vec::Vec<Observation>,
         #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
         pub fields: ::std::vec::Vec<DiscoveredField>,
         /**The Query IR request that produced this answer by reading data, or —
@@ -4691,6 +4704,22 @@ pub mod types {
     }
     impl MultiQueryIrRequest {
         pub fn builder() -> builder::MultiQueryIrRequest {
+            Default::default()
+        }
+    }
+    ///`Observation`
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+    pub struct Observation {
+        pub descriptive: ::serde_json::Value,
+        pub entity_type: ::std::string::String,
+        ///Inclusive event times in Unix microseconds, as stored by Iceberg.
+        pub first_seen: i64,
+        pub identity: ::serde_json::Value,
+        pub last_seen: i64,
+        pub resource_identity: ::std::string::String,
+    }
+    impl Observation {
+        pub fn builder() -> builder::Observation {
             Default::default()
         }
     }
@@ -14464,6 +14493,10 @@ pub mod types {
         }
         #[derive(Clone, Debug)]
         pub struct IrDescribe {
+            entity_type: ::std::result::Result<
+                ::std::option::Option<::std::string::String>,
+                ::std::string::String,
+            >,
             field: ::std::result::Result<
                 ::std::option::Option<::std::string::String>,
                 ::std::string::String,
@@ -14475,6 +14508,7 @@ pub mod types {
         impl ::std::default::Default for IrDescribe {
             fn default() -> Self {
                 Self {
+                    entity_type: Ok(Default::default()),
                     field: Ok(Default::default()),
                     limit: Ok(Default::default()),
                     sample: Ok(Default::default()),
@@ -14483,6 +14517,16 @@ pub mod types {
             }
         }
         impl IrDescribe {
+            pub fn entity_type<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.entity_type = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for entity_type: {e}"));
+                self
+            }
             pub fn field<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
@@ -14530,6 +14574,7 @@ pub mod types {
                 value: IrDescribe,
             ) -> ::std::result::Result<Self, super::error::ConversionError> {
                 Ok(Self {
+                    entity_type: value.entity_type?,
                     field: value.field?,
                     limit: value.limit?,
                     sample: value.sample?,
@@ -14540,6 +14585,7 @@ pub mod types {
         impl ::std::convert::From<super::IrDescribe> for IrDescribe {
             fn from(value: super::IrDescribe) -> Self {
                 Self {
+                    entity_type: Ok(value.entity_type),
                     field: Ok(value.field),
                     limit: Ok(value.limit),
                     sample: Ok(value.sample),
@@ -17491,6 +17537,8 @@ pub mod types {
         #[derive(Clone, Debug)]
         pub struct MetadataResult {
             cost: ::std::result::Result<super::DiscoveryCost, ::std::string::String>,
+            entities:
+                ::std::result::Result<::std::vec::Vec<super::Observation>, ::std::string::String>,
             fields: ::std::result::Result<
                 ::std::vec::Vec<super::DiscoveredField>,
                 ::std::string::String,
@@ -17514,6 +17562,7 @@ pub mod types {
             fn default() -> Self {
                 Self {
                     cost: Err("no value supplied for cost".to_string()),
+                    entities: Ok(Default::default()),
                     fields: Ok(Default::default()),
                     hint: Ok(Default::default()),
                     kind: Err("no value supplied for kind".to_string()),
@@ -17532,6 +17581,16 @@ pub mod types {
                 self.cost = value
                     .try_into()
                     .map_err(|e| format!("error converting supplied value for cost: {e}"));
+                self
+            }
+            pub fn entities<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::vec::Vec<super::Observation>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.entities = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for entities: {e}"));
                 self
             }
             pub fn fields<T>(mut self, value: T) -> Self
@@ -17602,6 +17661,7 @@ pub mod types {
             ) -> ::std::result::Result<Self, super::error::ConversionError> {
                 Ok(Self {
                     cost: value.cost?,
+                    entities: value.entities?,
                     fields: value.fields?,
                     hint: value.hint?,
                     kind: value.kind?,
@@ -17615,6 +17675,7 @@ pub mod types {
             fn from(value: super::MetadataResult) -> Self {
                 Self {
                     cost: Ok(value.cost),
+                    entities: Ok(value.entities),
                     fields: Ok(value.fields),
                     hint: Ok(value.hint),
                     kind: Ok(value.kind),
@@ -18322,6 +18383,116 @@ pub mod types {
                     formulas: Ok(value.formulas),
                     queries: Ok(value.queries),
                     result: Ok(value.result),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct Observation {
+            descriptive: ::std::result::Result<::serde_json::Value, ::std::string::String>,
+            entity_type: ::std::result::Result<::std::string::String, ::std::string::String>,
+            first_seen: ::std::result::Result<i64, ::std::string::String>,
+            identity: ::std::result::Result<::serde_json::Value, ::std::string::String>,
+            last_seen: ::std::result::Result<i64, ::std::string::String>,
+            resource_identity: ::std::result::Result<::std::string::String, ::std::string::String>,
+        }
+        impl ::std::default::Default for Observation {
+            fn default() -> Self {
+                Self {
+                    descriptive: Err("no value supplied for descriptive".to_string()),
+                    entity_type: Err("no value supplied for entity_type".to_string()),
+                    first_seen: Err("no value supplied for first_seen".to_string()),
+                    identity: Err("no value supplied for identity".to_string()),
+                    last_seen: Err("no value supplied for last_seen".to_string()),
+                    resource_identity: Err("no value supplied for resource_identity".to_string()),
+                }
+            }
+        }
+        impl Observation {
+            pub fn descriptive<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::serde_json::Value>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.descriptive = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for descriptive: {e}"));
+                self
+            }
+            pub fn entity_type<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.entity_type = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for entity_type: {e}"));
+                self
+            }
+            pub fn first_seen<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<i64>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.first_seen = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for first_seen: {e}"));
+                self
+            }
+            pub fn identity<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::serde_json::Value>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.identity = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for identity: {e}"));
+                self
+            }
+            pub fn last_seen<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<i64>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.last_seen = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for last_seen: {e}"));
+                self
+            }
+            pub fn resource_identity<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.resource_identity = value.try_into().map_err(|e| {
+                    format!("error converting supplied value for resource_identity: {e}")
+                });
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<Observation> for super::Observation {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: Observation,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    descriptive: value.descriptive?,
+                    entity_type: value.entity_type?,
+                    first_seen: value.first_seen?,
+                    identity: value.identity?,
+                    last_seen: value.last_seen?,
+                    resource_identity: value.resource_identity?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::Observation> for Observation {
+            fn from(value: super::Observation) -> Self {
+                Self {
+                    descriptive: Ok(value.descriptive),
+                    entity_type: Ok(value.entity_type),
+                    first_seen: Ok(value.first_seen),
+                    identity: Ok(value.identity),
+                    last_seen: Ok(value.last_seen),
+                    resource_identity: Ok(value.resource_identity),
                 }
             }
         }

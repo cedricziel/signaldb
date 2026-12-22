@@ -278,6 +278,7 @@ impl DiscoveryCost {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MetadataKind {
+    Entities,
     Sources,
     Fields,
     Values,
@@ -287,6 +288,8 @@ pub enum MetadataKind {
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct MetadataResult {
     pub kind: MetadataKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entities: Vec<crate::entity_materialization::Observation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<DiscoveredSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

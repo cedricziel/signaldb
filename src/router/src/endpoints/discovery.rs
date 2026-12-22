@@ -60,10 +60,7 @@ pub(super) async fn answer_describe(
     window: ResolvedWindow,
     now_ns: i64,
 ) -> Result<QueryIrResponse, ApiError> {
-    let kind = match describe.target {
-        DescribeTarget::Fields => "fields",
-        DescribeTarget::Values => "values",
-    };
+    let kind = describe.target.as_str();
     let span = discovery_span(
         kind,
         &ctx.tenant_id,
@@ -72,6 +69,7 @@ pub(super) async fn answer_describe(
     );
     async {
         let metadata = match describe.target {
+            DescribeTarget::Entities => entities(state, ctx, &doc.from, describe).await?,
             DescribeTarget::Fields => fields(state, ctx, &doc.from, describe, window).await?,
             DescribeTarget::Values => values(state, ctx, doc, describe, window, now_ns).await?,
         };
@@ -172,6 +170,7 @@ async fn query_sources_body(
     Ok(axum::Json(QueryIrResponse::metadata(
         window,
         MetadataResult {
+            entities: Vec::new(),
             kind: MetadataKind::Sources,
             sources,
             fields: Vec::new(),
@@ -222,6 +221,47 @@ async fn tenant_tables(
         .filter(|table| table.dataset == ctx.dataset_slug || table.dataset == ctx.dataset_id)
         .map(|table| table.name)
         .collect())
+}
+
+async fn entities(
+    state: &RouterAppState,
+    ctx: &TenantContext,
+    source: &str,
+    describe: &Describe,
+) -> Result<MetadataResult, ApiError> {
+    let table = source_tables(source)
+        .first()
+        .ok_or_else(|| ApiError::bad_request("entities requires a signal source"))?;
+    let limit = bounded(describe.limit, DEFAULT_FIELD_LIMIT);
+    let mut entities = state
+        .catalog()
+        .list_entities(
+            &ctx.tenant_id,
+            &ctx.dataset_id,
+            table,
+            describe.entity_type.as_deref(),
+            limit as i64 + 1,
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, "failed to read entity history");
+            ApiError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "failed to read entity history",
+            )
+        })?;
+    let truncated = entities.len() > limit;
+    entities.truncate(limit);
+    Ok(MetadataResult {
+        kind: MetadataKind::Entities,
+        entities,
+        sources: Vec::new(),
+        fields: Vec::new(),
+        values: Vec::new(),
+        truncated,
+        cost: DiscoveryCost::metadata(None),
+        hint: None,
+    })
 }
 
 /// The queryable fields of a source: declared schema, enriched by the tenant's
@@ -312,6 +352,7 @@ async fn fields(
         }
     }
     Ok(MetadataResult {
+        entities: Vec::new(),
         kind: MetadataKind::Fields,
         sources: Vec::new(),
         fields,
@@ -381,6 +422,7 @@ async fn values(
         let truncated = values.len() > limit;
         values.truncate(limit);
         return Ok(MetadataResult {
+            entities: Vec::new(),
             kind: MetadataKind::Values,
             sources: Vec::new(),
             fields: Vec::new(),
@@ -403,6 +445,7 @@ async fn values(
         let values = sampled_values(state, ctx, source, field, window, limit, now_ns).await?;
         let truncated = values.len() >= limit;
         return Ok(MetadataResult {
+            entities: Vec::new(),
             kind: MetadataKind::Values,
             sources: Vec::new(),
             fields: Vec::new(),
@@ -438,6 +481,7 @@ async fn values(
         let values = sketch_values(&sketch, limit);
         let truncated = values.len() >= limit;
         return Ok(MetadataResult {
+            entities: Vec::new(),
             kind: MetadataKind::Values,
             sources: Vec::new(),
             fields: Vec::new(),
@@ -454,6 +498,7 @@ async fn values(
     // partial list would mislead. Say so, and name the query that computes the
     // answer, rather than scanning behind the client's back.
     Ok(MetadataResult {
+        entities: Vec::new(),
         kind: MetadataKind::Values,
         sources: Vec::new(),
         fields: Vec::new(),
@@ -653,6 +698,46 @@ mod tests {
             status,
             serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
         )
+    }
+
+    #[tokio::test]
+    async fn entity_materialization_reads_authorized_history_without_a_querier() {
+        let catalog = Catalog::new_in_memory().await.unwrap();
+        for (tenant, dataset, source, name) in [
+            ("acme", "default", "logs", "visible"),
+            ("acme", "other", "logs", "private"),
+            ("other", "default", "logs", "secret"),
+            ("acme", "default", "traces", "hidden"),
+        ] {
+            let attrs = serde_json::json!({"service.name":name});
+            let mut resources = common::entity_materialization::Resources::default();
+            resources.observe("digest", attrs.as_object().unwrap(), 42);
+            let rows = resources.resolve(&catalog, tenant).await.unwrap();
+            catalog
+                .record_entities(tenant, dataset, source, &rows)
+                .await
+                .unwrap();
+        }
+        let app = app_with(
+            catalog,
+            ctx_for("acme", Some(vec!["logs:read".to_string()])),
+        )
+        .await;
+        let mut doc = describe(
+            "logs",
+            serde_json::json!({"target":"entities","entity_type":"service"}),
+        );
+        assert_eq!(post(&app, doc.clone()).await.0, StatusCode::BAD_REQUEST);
+        doc["irVersion"] = 17.into();
+        let (status, body) = post(&app, doc.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let m = &body["metadata"];
+        assert_eq!(m["cost"]["window_scoped"], false);
+        assert_eq!(m["entities"].as_array().unwrap().len(), 1);
+        assert_eq!(m["entities"][0]["identity"]["service.name"], "visible");
+        assert_eq!(m["entities"][0]["last_seen"], 42);
+        doc["from"] = "traces".into();
+        assert_eq!(post(&app, doc).await.0, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
