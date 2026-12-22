@@ -38,7 +38,7 @@ The script does these steps:
 1. Builds `signaldb`, `signaldb-cli` and `signal-producer` (debug profile),
    then builds the UI bundle.
 2. Starts the monolith against a temporary directory with a SQLite catalog,
-   local file storage and a 1-second WAL flush interval.
+   local file storage, an isolated WAL and a 1-second flush interval.
 3. Creates a login user, then seeds the `rideshare` estate with
    `signal-producer`.
 4. Polls `POST /api/v1/query` until the seeded traces are queryable.
@@ -53,8 +53,13 @@ The fixture in `src/ui/e2e-live/fixtures.ts` fails a test when:
   contains the request body and the response body.
 - the page throws an uncaught error.
 
-Specs also check that seeded data is visible, for example the seeded
-service name on the catalog page.
+The Logs spec checks the CLI-created user's session against `/api/v1/whoami`.
+It filters by service, selects the last five minutes and checks the window
+and rows returned by Query IR, then checks the histogram. A separate spec
+opens a log's linked trace and compares the full trace ID with the waterfall.
+The Traces spec reaches the waterfall from a trace group. Metrics charts
+the seeded CPU gauge, and the service detail page must show numeric rate,
+error and duration values.
 
 ## Add a spec
 
