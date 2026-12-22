@@ -37,6 +37,11 @@ hand on the compactor's own Prometheus endpoint rather than through the OTel
 SDK, and a test in the compactor fails the build if the two disagree — see
 [Compactor Operations](compactor/operations.md#compaction-retries).
 
+The querier counter `signaldb.query.trace_index_fallbacks` records
+[full scans after an index fallback](query-ordering.md#trace-lookups-without-a-time-range).
+It carries no tenant or trace ID labels. Disabled deployments and
+queries with explicit bounds bypass the index without incrementing it.
+
 Two writer instruments are worth naming here because they are read together:
 `signaldb.writer.commit_duration` (histogram, `tenant` attribute) is how long
 one group's Iceberg commit took, and `signaldb.writer.groups_deferred` (gauge)

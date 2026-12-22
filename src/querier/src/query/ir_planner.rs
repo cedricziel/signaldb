@@ -1442,8 +1442,8 @@ async fn plan_operand(
         start_ns: scan.start_ns.min(earliest.saturating_sub(lookback)),
         ..scan
     };
-    let mut df = if doc.bare_trace_id().is_some() {
-        base
+    let mut df = if let Some(id) = doc.bare_trace_id() {
+        super::trace_index::prune(ctx, base, tenant_slug, dataset_slug, id).await
     } else {
         lowering.apply_time_window(base, &scan)?
     };

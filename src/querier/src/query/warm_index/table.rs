@@ -36,6 +36,10 @@ pub(crate) struct WarmIndexTable {
 }
 
 impl WarmIndexTable {
+    pub(crate) fn inner(&self) -> &dyn TableProvider {
+        self.inner.as_ref()
+    }
+
     /// Wraps `inner` unless it is not an opted-in typed table: `inner`'s
     /// schema must carry [`WARM_INDEX_COLUMN`], and `properties` (the
     /// table's Iceberg properties) must carry a

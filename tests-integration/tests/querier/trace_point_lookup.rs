@@ -95,17 +95,13 @@ async fn seed_traces(
 
     // One file per target instant, each holding a single TARGET span next to
     // the two sentinels so statistics can never prune the file.
-    for instant in target_instants(boundary) {
-        generators::generate_trace_files_with_ids(
-            &mut writer,
-            &[vec![
-                BLOOM_LOW_SENTINEL.to_string(),
-                BLOOM_HIGH_SENTINEL.to_string(),
-                TARGET.to_string(),
-            ]],
-            instant,
-        )
-        .await?;
+    for (offset, instant) in target_instants(boundary).into_iter().enumerate() {
+        // The generator derives span IDs from row positions. Give each
+        // target span a distinct position so Tempo retains all four.
+        let mut ids = vec![BLOOM_LOW_SENTINEL.to_string(); offset + 1];
+        ids.push(BLOOM_HIGH_SENTINEL.to_string());
+        ids.push(TARGET.to_string());
+        generators::generate_trace_files_with_ids(&mut writer, &[ids], instant).await?;
     }
 
     // Filler files in partitions the target does not touch, so the lookup has
@@ -375,5 +371,167 @@ async fn repeated_lookup_reads_footers_from_the_cache() -> Result<()> {
         "with parquet_metadata_cache_mb = 0 no footer may be cached"
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn bare_trace_index_skips_unrelated_hours_and_survives_missing_index() -> Result<()> {
+    use object_store::ObjectStoreExt;
+    use tests_integration::compaction_helpers::load_table;
+    let mut config = test_configuration();
+    config.trace_index.enabled = true;
+    config.compactor.file_count_threshold = 2;
+    config.querier.table_cache_ttl = Duration::ZERO;
+    let catalog = common::catalog::Catalog::new_in_memory().await?;
+    let manager = Arc::new(
+        CatalogManager::new(config.clone())
+            .await?
+            .with_tenant_source(Arc::new(catalog.clone())),
+    );
+    let boundary = hour_boundary();
+    seed_traces(&manager, catalog.clone(), boundary).await?;
+    let bootstrap =
+        ServiceBootstrap::new(config.clone(), ServiceType::Querier, "localhost:0".into()).await?;
+    let service = QuerierFlightService::new_with_catalog_manager(
+        Arc::new(InMemoryFlightTransport::new(bootstrap)),
+        manager.clone(),
+        config.querier,
+    )
+    .await?;
+    let bare = || {
+        let params = serde_json::json!({"document":signaldb_sdk::trace_view::bare_trace_document(TARGET),"now_ns":chrono::Utc::now().timestamp_nanos_opt().unwrap()});
+        Ticket::new(format!("query_ir:{TENANT}:{DATASET}:{params}"))
+    };
+    assert_eq!(count_spans(&service, bare()).await, TARGET_SPAN_COUNT);
+    for _ in 0..7 {
+        compactor::trace_index::maintain(&manager, TENANT, DATASET, chrono::Utc::now()).await?;
+    }
+    let mut writer = tests_integration::test_support::writer_with_type_authority_and_catalog(
+        &manager,
+        TENANT.into(),
+        DATASET.into(),
+        TABLE.into(),
+        catalog,
+    )
+    .await?;
+    generators::generate_trace_files_with_ids(
+        &mut writer,
+        &[vec![TARGET.into()]],
+        boundary + 12 * HOUR_MS,
+    )
+    .await?;
+    // A cold read of the unrelated hour would fail. Hide one file in this
+    // isolated in-memory fixture until the indexed lookup completes.
+    let traces = load_table(&manager, TENANT, DATASET, TABLE).await?;
+    let files = compactor::ManifestReader::new()
+        .get_snapshot_files(&traces)
+        .await?;
+    let filler = files
+        .iter()
+        .find(|f| f.partition_hours == Some(boundary / HOUR_MS + 3))
+        .unwrap();
+    let path = compactor::iceberg::object_key(&filler.file_path);
+    let store = traces.object_store();
+    let bytes = store.get(&path).await?.bytes().await?;
+    store.delete(&path).await?;
+    assert_eq!(count_spans(&service, bare()).await, TARGET_SPAN_COUNT + 1);
+    let tempo = Ticket::new(format!("find_trace:{TENANT}:{DATASET}:{TARGET}"));
+    assert_eq!(count_spans(&service, tempo).await, TARGET_SPAN_COUNT + 1);
+    store.put(&path, bytes.into()).await?;
+    let reader = compactor::ManifestReader::new();
+    let before = load_table(&manager, TENANT, DATASET, "trace_index").await?;
+    let files_before = reader.get_snapshot_files(&before).await?.len();
+    compactor::trace_index::maintain(
+        &manager,
+        TENANT,
+        DATASET,
+        chrono::Utc::now() + chrono::Duration::minutes(11),
+    )
+    .await?;
+    assert_eq!(count_spans(&service, bare()).await, TARGET_SPAN_COUNT + 1);
+    let after = load_table(&manager, TENANT, DATASET, "trace_index").await?;
+    assert!(reader.get_snapshot_files(&after).await?.len() < files_before);
+    let sec = boundary / 1000;
+    let bounded = Ticket::new(format!(
+        "find_trace:{TENANT}:{DATASET}:{TARGET}:{}:{}",
+        sec - 60,
+        sec + 60
+    ));
+    assert_eq!(count_spans(&service, bounded).await, 2);
+    assert_eq!(
+        run_lookup(
+            &service,
+            (boundary - 60_000) * 1_000_000,
+            (boundary + 60_000) * 1_000_000
+        )
+        .await,
+        2
+    );
+    // Missing posting data must fall back even though the catalog reports
+    // complete coverage. Remove every shard from this in-memory store.
+    let index = load_table(&manager, TENANT, DATASET, "trace_index").await?;
+    for file in compactor::ManifestReader::new()
+        .get_snapshot_files(&index)
+        .await?
+    {
+        index
+            .object_store()
+            .delete(&compactor::iceberg::object_key(&file.file_path))
+            .await?;
+    }
+    assert_eq!(count_spans(&service, bare()).await, TARGET_SPAN_COUNT + 1);
+    manager
+        .catalog()
+        .drop_table(&manager.build_table_identifier(TENANT, DATASET, "trace_index"))
+        .await?;
+    assert_eq!(count_spans(&service, bare()).await, TARGET_SPAN_COUNT + 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bare_trace_index_is_scoped_to_the_pinned_tenant() -> Result<()> {
+    let mut config = common::testing::TestConfigBuilder::new()
+        .in_memory()
+        .with_tenant(TENANT, DATASET)
+        .with_tenant("second", DATASET)
+        .build();
+    config.discovery = test_configuration().discovery;
+    config.trace_index.enabled = true;
+    let catalog = common::catalog::Catalog::new_in_memory().await?;
+    let manager = Arc::new(
+        CatalogManager::new(config.clone())
+            .await?
+            .with_tenant_source(Arc::new(catalog.clone())),
+    );
+    for (tenant, n) in [(TENANT, 1), ("second", 2)] {
+        let mut writer = tests_integration::test_support::writer_with_type_authority_and_catalog(
+            &manager,
+            tenant.into(),
+            DATASET.into(),
+            TABLE.into(),
+            catalog.clone(),
+        )
+        .await?;
+        generators::generate_trace_files_with_ids(
+            &mut writer,
+            &[vec![TARGET.to_string(); n]],
+            hour_boundary() + n as i64 * HOUR_MS,
+        )
+        .await?;
+        compactor::trace_index::maintain(&manager, tenant, DATASET, chrono::Utc::now()).await?;
+    }
+    let bootstrap =
+        ServiceBootstrap::new(config.clone(), ServiceType::Querier, "localhost:0".into()).await?;
+    let service = QuerierFlightService::new_with_catalog_manager(
+        Arc::new(InMemoryFlightTransport::new(bootstrap)),
+        manager,
+        config.querier,
+    )
+    .await?;
+    for (tenant, n) in [(TENANT, 1), ("second", 2)] {
+        let params = serde_json::json!({"document":signaldb_sdk::trace_view::bare_trace_document(TARGET),"now_ns":chrono::Utc::now().timestamp_nanos_opt().unwrap()});
+        let bare = Ticket::new(format!("query_ir:{tenant}:{DATASET}:{params}"));
+        assert_eq!(count_spans(&service, bare).await, n);
+    }
     Ok(())
 }

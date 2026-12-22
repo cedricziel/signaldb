@@ -20,6 +20,7 @@ pub mod table_lookup;
 pub mod table_ref;
 pub(crate) mod tags_to_ir;
 pub mod trace;
+mod trace_index;
 pub(crate) mod typed_attrs;
 pub(crate) mod warm_index;
 

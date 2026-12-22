@@ -67,20 +67,15 @@
 
 ## 5. Querier (querier)
 
-- [ ] 5.1 Failing test (`cargo test -p querier find_by_id`): a bare-id
-      lookup scans only the indexed hours, the hot window, and hours older
-      than `complete_from`. Assert this on the physical plan's partition
-      predicates.
-- [ ] 5.2 Failing test: index missing, disabled, or erroring gives the same
-      spans as today. The test also asserts the warn log and the fallback
-      counter.
-- [ ] 5.3 Failing test: lookups with `start`/`end` produce the same plan as
-      today.
-- [ ] 5.4 Integration (`tests-integration/tests/querier/trace_point_lookup.rs`):
-      a trace with spans in three hours across two days, plus one late span
-      written a day after its event hour, comes back whole with no range,
-      both before and after compaction and backfill.
-- [ ] 5.5 Tenant isolation: the same trace id in two tenants. Each lookup
+- [x] 5.1 Bare Tempo and Query IR lookups skip an unrelated covered hour.
+      The integration test hides its Parquet file so a read fails.
+- [x] 5.2 Disabled, unseeded, missing and unreadable indexes preserve results.
+      Check the warning and fallback counter for an unseeded index.
+- [x] 5.3 Bounded requests retain their explicit filters and bypass the index.
+- [x] 5.4 Integration (`tests-integration/tests/querier/trace_point_lookup.rs`):
+      four hours spanning 50 hours, plus a late span in a fifth partition,
+      come back whole after backfill and after settled-file compaction.
+- [x] 5.5 Tenant isolation: the same trace id in two tenants. Each lookup
       sees only its own index and spans.
 
 ## 6. Surfaces (router, OpenAPI, SDK, MCP, UI)

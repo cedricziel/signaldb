@@ -26,6 +26,10 @@ built-in Tempo/Loki datasources and building/installing the native SignalDB
 plugin (pnpm, `pnpm run build:backend`) — including its current limitation
 (fixed Flight tickets, router answers with empty placeholder results).
 
+Tempo lookups without either time hint share the optional trace index
+path with bare Query IR trace requests. Keep the final trace ID equality
+and bypass the index if either time hint is present.
+
 For instant and range queries, see “TraceQL metrics” in the Tempo API
 reference. Both endpoints accept `rate()`, `count_over_time()` and
 `quantile_over_time(duration, q)`. Unsupported metrics functions return

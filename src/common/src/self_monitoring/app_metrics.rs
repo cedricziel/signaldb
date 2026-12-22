@@ -63,6 +63,7 @@ pub struct AppMetrics {
     pub query_duration: Histogram<f64>,
     pub query_rows_returned: Histogram<u64>,
     pub query_errors: Counter<u64>,
+    pub trace_index_fallbacks: Counter<u64>,
 
     // Ingestion metrics
     pub ingest_spans_received: Counter<u64>,
@@ -362,6 +363,7 @@ impl AppMetrics {
                 .with_description("Rows returned per query")
                 .with_unit("{row}")
                 .build(),
+            trace_index_fallbacks: meter.u64_counter("signaldb.query.trace_index_fallbacks").with_description("Bare trace lookups falling back to a full scan with indexing enabled").with_unit("{query}").build(),
             query_errors: meter
                 .u64_counter("signaldb.query.errors")
                 .with_description("Query execution errors")

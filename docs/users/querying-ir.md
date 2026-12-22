@@ -726,6 +726,10 @@ returned. Without a range the response window represents the entire signed
 64-bit nanosecond domain. The CLI, Explore trace detail and MCP `get_trace`
 without time hints use this lookup.
 
+An optional [trace ID index](../operations/query-ordering.md#trace-lookups-without-a-time-range)
+lets the querier skip unrelated hours. When the index is unavailable,
+the querier searches all retained hours with the same trace ID filter.
+
 ### Trace envelope (`traces` only, IR v12+)
 
 `"result": "trace"` returns the rows of a `traces` query grouped by trace, so a
