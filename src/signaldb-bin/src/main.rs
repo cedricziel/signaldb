@@ -596,7 +596,7 @@ async fn main() -> Result<()> {
         ("acceptor", acceptor),
     ] {
         if let Err(e) = result {
-            tracing::error!(service, error = %e, "Failed to deregister service");
+            tracing::error!(signaldb.service.type = service, error = %e, "Failed to deregister service");
         }
     }
 

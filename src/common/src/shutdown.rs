@@ -52,7 +52,7 @@ impl ShutdownSignal {
             self.ctrl_c.recv().await;
             "Ctrl+C"
         };
-        tracing::info!(signal, "Received shutdown signal");
+        tracing::info!("Received {signal}, shutting down");
     }
 }
 
@@ -61,10 +61,7 @@ impl ShutdownSignal {
 pub async fn drain<F: Future>(budget: Duration, servers: F) -> Option<F::Output> {
     let drained = tokio::time::timeout(budget, servers).await.ok();
     if drained.is_none() {
-        tracing::warn!(
-            ?budget,
-            "Requests still open after the drain timeout, abandoning them"
-        );
+        tracing::warn!("Requests still open after {budget:?}, abandoning them");
     }
     drained
 }

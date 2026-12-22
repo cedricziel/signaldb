@@ -645,7 +645,7 @@ impl ServiceBootstrap {
         .await
         .context("Timed out deregistering from the catalog")??;
 
-        tracing::info!(service_id = %self.service_id, "Service deregistered successfully");
+        tracing::info!(service.instance.id = %self.service_id, "Service deregistered successfully");
         Ok(())
     }
 }
