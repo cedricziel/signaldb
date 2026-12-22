@@ -88,8 +88,8 @@ allow_loading_unsigned_plugins = signaldb-signaldb-datasource
 | ---------- | ---------------------------------------------------------------- |
 | Router URL | Flight endpoint of the router, e.g. `http://<router-host>:50053` |
 | Timeout    | Query timeout in seconds                                         |
-| Tenant ID  | Tenant slug for trace and profile queries                                                  |
-| Dataset ID | Dataset slug for trace and profile queries                             |
+| Tenant ID  | Tenant slug required for trace and profile queries               |
+| Dataset ID | Dataset slug required for trace and profile queries              |
 | API Key    | Stored in Grafana's secure JSON store                            |
 
 ### Native plugin limitations

@@ -4,11 +4,7 @@ Native Grafana datasource plugin for SignalDB - unified observability signal dat
 
 ## Features
 
-- **Unified Querying**: Single datasource for traces, metrics, and logs
-- **Multiple Signal Types**:
-  - Traces (TraceQL)
-  - Metrics (PromQL)
-  - Logs (LogQL)
+- **Trace search** with TraceQL and **profile flamegraphs**
 - **Arrow Flight Connectivity**: queries the router over Flight
 - **Rust Backend**: High-performance backend using grafana-plugin-sdk
 - **TypeScript Frontend**: Modern React-based UI with Grafana plugin SDK
@@ -17,43 +13,32 @@ Native Grafana datasource plugin for SignalDB - unified observability signal dat
 
 ### Prerequisites
 
-- Node.js >= 22
+- Node.js >= 24 and pnpm 9.15.4
 - Rust toolchain (for backend compilation)
 - Docker and Docker Compose
 
 ### Installation
 
-```bash
-# Install dependencies (from workspace root)
-npm install
-
-# Build the plugin
-npm run build
-```
-
-### Development
+From the repository root, install the workspace dependencies, build the plugin, and run its Rust backend tests.
 
 ```bash
-# Start SignalDB services (from repository root)
-docker compose up
-
-# Build and run Grafana with plugin
-cd src/grafana-plugin
-npm install
-npm run build
-docker compose up
+pnpm install --frozen-lockfile
+pnpm grafana:build
+pnpm grafana:test
 ```
 
-Access Grafana at http://localhost:3000 (credentials: admin/admin)
+See [Live browser tests](#live-browser-tests) to run Grafana with a seeded SignalDB instance.
 
 ## Development Workflow
+
+Run the following commands from `src/grafana-plugin`.
 
 ### Frontend Development
 
 Watch mode for frontend changes:
 
 ```bash
-npm run dev
+pnpm run dev
 ```
 
 ### Backend Development
@@ -61,13 +46,13 @@ npm run dev
 Build Rust backend:
 
 ```bash
-npm run build:backend
+pnpm run build:backend
 ```
 
 Watch mode with cargo-watch:
 
 ```bash
-npm run dev:backend
+pnpm run dev:backend
 ```
 
 ### Full Build
@@ -75,7 +60,7 @@ npm run dev:backend
 Build both frontend and backend:
 
 ```bash
-npm run build
+pnpm run build
 ```
 
 ## Configuration
@@ -84,7 +69,7 @@ When adding the SignalDB datasource in Grafana, configure:
 
 - **Router URL**: SignalDB Flight address reachable from Grafana (default `http://localhost:50053`)
 - **Timeout**: Query timeout in seconds (default: 30)
-- **Tenant ID** and **Dataset ID** identify the tenant and dataset slugs for trace and profile queries.
+- **Tenant ID** and **Dataset ID** are required for trace and profile queries. Enter the tenant and dataset slugs.
 - **API Key** authenticates the datasource. Grant read access for the signals you query.
 
 ## Live browser tests
@@ -108,17 +93,7 @@ The runner starts an isolated monolith on its default ports and Grafana on loopb
 { name = "order-11" }
 ```
 
-### Metrics (PromQL)
-
-```
-up{job="my-job"}
-```
-
-### Logs (LogQL)
-
-```
-{app="my-app"} |= "error"
-```
+For metrics and logs, use Grafana's built-in Prometheus and Loki datasources. The native plugin still returns empty frames for these signals.
 
 ## Architecture
 
@@ -131,10 +106,10 @@ up{job="my-job"}
 
 ### Backend
 
-- Rust binary (grafana-plugin-sdk 0.4.0)
+- Rust binary using grafana-plugin-sdk
 - gRPC communication with Grafana
-- HTTP/Flight client for SignalDB Router
-- Query handling and health checks
+- Flight client for SignalDB Router
+- Query handling
 
 ## Project Structure
 
@@ -153,7 +128,7 @@ src/grafana-plugin/
 ├── dist/                # Build output
 ├── build-backend.sh     # Backend build script
 ├── docker-compose.yaml  # Dev environment
-└── package.json         # npm config
+└── package.json         # pnpm config
 ```
 
 ## Troubleshooting
@@ -166,15 +141,15 @@ src/grafana-plugin/
 
 ### Build Errors
 
-- Ensure Node.js >= 22 is installed
-- Run `npm install` from workspace root
+- Ensure Node.js >= 24 is installed
+- Run `pnpm install --frozen-lockfile` from workspace root
 - For Rust errors, ensure Rust toolchain is up to date
 
 ### Connection Issues
 
 - Verify SignalDB Router is running and accessible
 - Check Router URL in datasource configuration
-- Test connection using "Save & Test" button
+- Run a TraceQL selector against a known span to verify the connection
 
 ## Contributing
 

@@ -88,7 +88,7 @@ export function ConfigEditor(props: Props) {
         label="Tenant ID"
         labelWidth={20}
         interactive
-        tooltip="Tenant identifier for trace and profile queries"
+        tooltip="Tenant slug required for trace and profile queries"
       >
         <Input
           id="config-editor-tenant-id"
@@ -103,7 +103,7 @@ export function ConfigEditor(props: Props) {
         label="Dataset ID"
         labelWidth={20}
         interactive
-        tooltip="Dataset identifier for data isolation (optional)"
+        tooltip="Dataset slug required for trace and profile queries"
       >
         <Input
           id="config-editor-dataset-id"
