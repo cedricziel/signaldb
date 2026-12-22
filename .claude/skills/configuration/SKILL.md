@@ -44,6 +44,9 @@ promotion), `docs/users/authentication.md` (`[auth]` limits and quotas),
   compactors use it for output. Readers follow the Iceberg table marker
   even after operators disable packing.
 
+- Standalone services refuse in-memory discovery, Iceberg catalog, `[storage]`
+  and per-dataset storage (`Configuration::validate_for_distributed`), which
+  are the defaults. The monolith skips the check.
 - Env var derivation is two rules, not one: a TOML key with no underscore
   takes `SIGNALDB_<SECTION>_<FIELD>`; a key containing an underscore (most
   `[wal]`/`[compactor]`/`[discovery]` fields, and every nested section such

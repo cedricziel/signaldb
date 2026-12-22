@@ -627,7 +627,7 @@ cargo run --bin signaldb -- writer     # Data persistence (:50061)
 cargo run --bin signaldb -- querier    # Query execution (:50054)
 ```
 
-Independent processes with network Flight communication. Requires shared catalog access (PostgreSQL or shared SQLite) for service discovery.
+Independent processes with network Flight communication. Requires shared catalog access (PostgreSQL or shared SQLite) for service discovery and shared object storage (S3, or `file://` on one host). Services refuse to start on the in-memory defaults.
 
 ### Hybrid Mode
 
@@ -667,7 +667,7 @@ ttl = "300s"
 # Object store for Parquet data
 [storage]
 dsn = "file:///.data/storage"
-# dsn = "memory://"
+# dsn = "memory://"                   # Monolithic mode only
 # dsn = "s3://bucket/prefix"
 
 # WAL configuration. wal_dir is the base directory: the acceptor writes

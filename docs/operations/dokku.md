@@ -11,9 +11,9 @@ sources:
 
 SignalDB can be deployed on [Dokku](https://dokku.com) using the monolithic Docker image from GHCR, or by building from source via git push. (Every SignalDB image ships the same `signaldb` binary; the monolithic image runs it with no subcommand, the per-service images with `signaldb <service>` — see [Binary Runtime Characteristics](binaries.md).)
 
-For a split deployment using MinIO, set the same storage DSN on the router,
-writer, querier and compactor. The router needs it because creating a dataset
-also creates its tables. For example, `compose.yml` uses
+For a split deployment using MinIO, set the same storage DSN on the acceptor,
+router, writer, querier and compactor. These services
+[refuse to start on the in-memory default](binaries.md#shared-storage-for-standalone-services). For example, `compose.yml` uses
 `s3://minio:9000/signaldb`. Replace `minio:9000` with the endpoint reachable
 from each service and `signaldb` with the bucket name. Supply credentials
 through the AWS environment variables.

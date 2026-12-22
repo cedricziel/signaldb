@@ -108,7 +108,7 @@ The `[storage].dsn` config accepts three URL schemes:
 | Scheme      | Backend          | Example                 | Notes                                                        |
 | ----------- | ---------------- | ----------------------- | ------------------------------------------------------------ |
 | `file://`   | Local filesystem | `file:///.data/storage` | `LocalFileSystem` with prefix                                |
-| `memory://` | In-memory        | `memory://`             | For testing only; data lost on restart                       |
+| `memory://` | In-memory        | `memory://`             | For testing only; data lost on restart. Monolithic mode only. |
 | `s3://`     | S3-compatible    | `s3://localhost:9000/warehouse` | Endpoint and bucket. Credentials can come from the AWS environment. |
 
 **Path resolution** (`storage_dsn_to_path()` in `src/common/src/storage.rs`):
@@ -119,13 +119,17 @@ The `[storage].dsn` config accepts three URL schemes:
 
 `file://` storage directories are created automatically at startup (`ensure_file_dsn_dir()` in `src/common/src/storage.rs`), so a missing directory on a fresh checkout is not an error.
 
+`memory://` is the default when `[storage].dsn` is unset. Each process gets its
+own private store, so
+[standalone services refuse to start with it](../operations/binaries.md#shared-storage-for-standalone-services).
+
 ### Per-Dataset Storage Override
 
 Each dataset can optionally specify its own storage backend, enabling scenarios like:
 
 - Production data on local NVMe for low latency
 - Archive data on S3 for cost efficiency
-- Test data in memory
+- Test data in memory (monolithic mode only)
 
 ```toml
 [[auth.tenants]]

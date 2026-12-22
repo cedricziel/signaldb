@@ -49,6 +49,28 @@ once per binary over the whole DataFusion/Arrow/Iceberg graph (~7 minutes each
 on the release runners). Eight binaries meant eight such links for the same
 code; two (`signaldb`, `signaldb-cli`) is what the images and archives need.
 
+## Shared storage for standalone services
+
+The acceptor, router, writer, querier and compactor refuse to start as
+standalone services when their object storage is in-memory. The check covers
+`[storage].dsn` and every `[auth.tenants.datasets.storage]` override. Each
+process would otherwise keep its own private store, so services could never
+read each other's data.
+
+**Breaking change:** `[storage].dsn` defaults to `memory://`, so a split
+deployment that never set it no longer starts. Before you upgrade, set the same
+DSN on all five services, including the acceptor:
+
+```bash
+SIGNALDB_STORAGE_DSN="s3://minio:9000/signaldb"   # any deployment
+SIGNALDB_STORAGE_DSN="file:///data/storage"       # a path every service shares
+```
+
+Setting the DSN does not repair tables that a service already registered while
+it ran on in-memory storage.
+
+The monolith still runs on `memory://`.
+
 ## Advertised addresses
 
 Every service registers an address in service discovery that peers dial. By

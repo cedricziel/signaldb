@@ -11,6 +11,12 @@ pub fn create_object_store(storage_config: &StorageConfig) -> Result<Arc<dyn Obj
     create_object_store_from_dsn(&storage_config.dsn)
 }
 
+/// Whether [`create_object_store_from_dsn`] gives this DSN a process-private
+/// in-memory store.
+pub fn is_in_memory_storage_dsn(dsn: &str) -> bool {
+    Url::parse(dsn).is_ok_and(|url| url.scheme() == "memory")
+}
+
 /// Extract the filesystem path from a storage DSN
 /// Returns the path component without the URL scheme for file:// URLs,
 /// or the original DSN for other schemes

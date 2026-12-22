@@ -27,9 +27,9 @@ creation itself; a partial or total provisioning failure is logged as a
 warning and leaves the dataset row committed regardless.
 
 In a split deployment, give the router the same `[storage]` DSN as the writer
-and querier. The router records table locations in the shared catalog, so a
-router on the default `memory://` storage registers tables the other services
-cannot open.
+and querier. The router records table locations in the shared catalog, so with
+different storage it registers tables the other services cannot open. Services
+[refuse to start on in-memory storage](binaries.md#shared-storage-for-standalone-services).
 
 For everything that provisioning attempt doesn't catch — the writer was down
 when the dataset was created, the attempt itself failed, or the dataset
