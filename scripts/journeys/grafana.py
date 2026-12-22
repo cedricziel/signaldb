@@ -1,4 +1,4 @@
-"""Run the plugin browser suite and built-in datasource checks on Linux Docker."""
+"""Run the plugin browser suite and built-in datasource checks on Linux."""
 
 import os
 import secrets
@@ -13,46 +13,40 @@ from monolith import monolith, request
 PLUGIN = Path(__file__).resolve().parents[2] / "src/grafana-plugin"
 
 
-def test_grafana(client, now):
+def test_grafana(home, client, now):
     headers, _, trace_id = client
     password = secrets.token_hex(16)
     env = {
-        **os.environ,
+        **{
+            k: v for k, v in os.environ.items() if not k.startswith(("GF_", "GRAFANA_"))
+        },
         "JOURNEY_KEY": headers["authorization"].removeprefix("Bearer "),
         "JOURNEY_TRACE": trace_id,
         "JOURNEY_NS": str(now),
         "GRAFANA_URL": "http://127.0.0.1:3300",
         "GRAFANA_ADMIN_PASSWORD": password,
         "GF_SECURITY_ADMIN_PASSWORD": password,
+        "GF_SERVER_HTTP_ADDR": "127.0.0.1",
+        "GF_SERVER_HTTP_PORT": "3300",
+        "GF_DATABASE_WAL": "true",
+        "GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS": "signaldb-signaldb-datasource",
+        "GF_PLUGINS_PREINSTALL_DISABLED": "true",
+        "GF_LOG_LEVEL": "warn",
     }
-    container = subprocess.check_output(
-        [
-            "docker",
-            "run",
-            "--detach",
-            "--network=host",
-            "-e",
-            "GF_SERVER_HTTP_ADDR=127.0.0.1",
-            "-e",
-            "GF_SERVER_HTTP_PORT=3300",
-            "-e",
-            "GF_SECURITY_ADMIN_PASSWORD",
-            "-e",
-            "JOURNEY_KEY",
-            "-e",
-            "GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=signaldb-signaldb-datasource",
-            "-v",
-            f"{PLUGIN}/dist:/var/lib/grafana/plugins/signaldb-signaldb-datasource:ro",
-            "-v",
-            f"{PLUGIN}/tests/provisioning/datasources:/etc/grafana/provisioning/datasources:ro",
-            "grafana/grafana:12.2.0",
-        ],
-        env=env,
-        text=True,
-    ).strip()
+    (home / "conf/provisioning/datasources/journeys.yaml").symlink_to(
+        PLUGIN / "tests/provisioning/datasources/datasources.yml"
+    )
+    plugins = home / "data/plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    (plugins / "signaldb-signaldb-datasource").symlink_to(
+        PLUGIN / "dist", target_is_directory=True
+    )
+    process = subprocess.Popen([home / "bin/grafana", "server"], cwd=home, env=env)
     try:
         deadline = time.monotonic() + 90
         while True:
+            if process.poll() is not None:
+                raise RuntimeError("Grafana exited during startup")
             try:
                 request("/api/health", {}, port=3300)
                 break
@@ -61,15 +55,17 @@ def test_grafana(client, now):
                     raise
                 time.sleep(1)
         subprocess.run(["pnpm", "e2e"], cwd=PLUGIN, env=env, check=True, timeout=300)
-    except Exception:
-        subprocess.run(["docker", "logs", "--tail", "100", container], check=False)
-        raise
     finally:
-        subprocess.run(["docker", "rm", "-f", container], check=True)
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
 
 if __name__ == "__main__":
     with monolith(
         Path(sys.argv[1]), f"[acceptor]\nmax_request_body_bytes = {BODY_LIMIT}"
     ) as (_, _, admin):
-        test_grafana(*run(admin))
+        test_grafana(Path(sys.argv[2]).resolve(), *run(admin))

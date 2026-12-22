@@ -15,7 +15,7 @@ Native Grafana datasource plugin for SignalDB - unified observability signal dat
 
 - Node.js >= 24 and pnpm 9.15.4
 - Rust toolchain (for backend compilation)
-- Docker and Docker Compose
+- Linux x86-64 with glibc for the live browser suite
 
 ### Installation
 
@@ -74,7 +74,7 @@ When adding the SignalDB datasource in Grafana, configure:
 
 ## Live browser tests
 
-On Linux with Docker, build the plugin and the monolith, then run the journey from the repository root.
+On Linux x86-64 with glibc, build the plugin and the monolith, then run the journey from the repository root.
 
 ```bash
 pnpm --filter signaldb-datasource build
@@ -83,7 +83,7 @@ cargo build -p signaldb-bin
 scripts/journeys/run.sh target/debug/signaldb --grafana
 ```
 
-The runner starts an isolated monolith on its default ports and Grafana on loopback port 3300. It seeds two tenants, provisions the plugin and three built-in datasources, and runs Playwright. The native TraceQL test checks for a specific span in the returned frame. The Tempo, Loki and Prometheus checks read the same tenant through Grafana's datasource proxy.
+The runner verifies the Grafana 12.2.0 archive against a pinned SHA-256 checksum and starts an isolated monolith on its default ports and Grafana on loopback port 3300. It seeds two tenants, provisions the plugin and three built-in datasources, and runs Playwright. The native TraceQL test checks for a specific span in the returned frame. The Tempo, Loki and Prometheus checks read the same tenant through Grafana's datasource proxy.
 
 ## Query Examples
 

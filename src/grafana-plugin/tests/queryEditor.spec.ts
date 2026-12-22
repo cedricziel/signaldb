@@ -26,7 +26,7 @@ test('a valid TraceQL query round-trips through the live backend', async ({
   const row = panelEditPage.getQueryEditorRow('A');
   await row.locator('#query-editor-query-text').fill('{ name = "order-11" }');
   const response = await panelEditPage.refreshPanel();
-  await expect(response).toBeOK();
+  expect(response.ok(), await response.text()).toBeTruthy();
   const result = (await response.json()).results.A;
   expect(result.error).toBeUndefined();
   expect(result.frames[0].data.values.flat()).toContain('order-11');
