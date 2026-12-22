@@ -74,6 +74,13 @@ chmod +x /tmp/compactor_status.sh
 /tmp/compactor_status.sh
 ```
 
+## Missing resource maps in an external reader
+
+If maps are null and binary residue starts with `ff 53 44 42 52 01`, check
+the Iceberg table property `signaldb.resource_dictionary`. Query the same
+time range through an upgraded SignalDB querier to see the decoded values.
+Keep the marker during [rollback](operations.md#reading-packed-resources).
+
 ## Trace index coverage
 
 If `Trace index maintenance failed` appears, check the tenant and dataset

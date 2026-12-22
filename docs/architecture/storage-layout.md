@@ -9,6 +9,7 @@ sources:
   - src/common/src/iceberg/**
   - schemas.toml
   - src/common/src/attrs/warm_index.rs
+  - src/common/src/attrs/resource_dictionary.rs
   - src/common/src/config/mod.rs
   - src/writer/src/storage/iceberg.rs
   - src/writer/src/schema_transform.rs
@@ -175,6 +176,32 @@ Retention removes a source's row once its last observation precedes the
 cutoff. First seen remains the original time while an instance is active.
 Dry runs preserve all rows. See [Entity history](../users/querying-ir.md#entity-history)
 for the metadata read.
+
+### Optional resource dictionaries
+
+Set `[writer].resource_dictionary = true` only after upgrading all queriers
+and compactors. The default is false. Leave it off when external Iceberg
+clients read typed resource columns directly. They would see null maps
+and tagged binary residue on packed rows. The writer commits the Iceberg
+property `signaldb.resource_dictionary=v1` with the WAL marker so that a
+reader of the new snapshot knows to decode it.
+
+Traces, logs, metrics and profiles keep their original `resource_identity`.
+A packed row references a row-group dictionary entry for the complete
+typed resource and its original residue. The entry uses the binary
+`resource_attributes_residue` column with prefix `ff 53 44 42 52 01` and
+a CBOR pair of the scalar map and optional residue bytes. The leading
+byte distinguishes this format from legacy CBOR maps. A dictionary
+belongs to one Parquet row group. Parquet may fall back to plain pages
+when a dictionary fills. The SQL catalog can expire or update its latest
+description without changing the attributes returned by historical scans.
+
+Packing skips batches with fewer than 16 rows, null maps, more than one
+distinct snapshot per four rows, over 512 KiB of distinct payloads or
+over 64 MiB of encoded data. Measure both size and query latency before
+enabling this option. Resource filters run after reconstruction, which
+can require reading all five resource columns. Queries that only select
+the digest or unrelated columns skip reconstruction.
 
 ## Iceberg Catalog
 

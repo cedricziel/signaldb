@@ -49,6 +49,7 @@ harness = false
 required-features = ["benchmarks"]
 
 [dev-dependencies]
+datafusion_iceberg.workspace = true
 common = { workspace = true, features = ["testing"] }
 tokio-stream.workspace = true
 opentelemetry.workspace = true

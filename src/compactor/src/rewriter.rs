@@ -324,6 +324,21 @@ impl ParquetRewriter {
             target_file_size_bytes,
         );
 
+        use futures::TryStreamExt;
+        let pack = self.catalog_manager.config().writer.resource_dictionary
+            && table
+                .metadata()
+                .properties
+                .contains_key(common::attrs::resource_dictionary::PROPERTY);
+        let output = output.and_then(move |batch| async move {
+            if pack {
+                common::attrs::resource_dictionary::pack(batch)
+                    .map_err(|e| datafusion::arrow::error::ArrowError::ExternalError(Box::new(e)))
+            } else {
+                Ok(batch)
+            }
+        });
+
         // Attest the order only when the table declares one and the rows were
         // actually sorted by it. The rewrite's transforms and chunking
         // preserve row order, so what the sorted scan produced is what the
@@ -1182,6 +1197,17 @@ impl ParquetRewriter {
 
         let table_name = table.identifier().name().to_string();
         let datafusion_table = Arc::new(datafusion_iceberg::DataFusionTable::from(table.clone()));
+        let datafusion_table: Arc<dyn datafusion::datasource::TableProvider> = if table
+            .metadata()
+            .properties
+            .contains_key(common::attrs::resource_dictionary::PROPERTY)
+        {
+            Arc::new(common::attrs::resource_dictionary::ResourceTable(
+                datafusion_table,
+            ))
+        } else {
+            datafusion_table
+        };
         ctx.register_table(&table_name, datafusion_table)
             .context("Failed to register table with DataFusion")?;
 

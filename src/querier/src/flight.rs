@@ -382,6 +382,10 @@ impl LiveIcebergSchema {
                 });
                 let table = match tabular {
                     Tabular::Table(t) => {
+                        let packed = t
+                            .metadata()
+                            .properties
+                            .contains_key(common::attrs::resource_dictionary::PROPERTY);
                         let origin = t.current_schema().map(origin_keys).unwrap_or_default();
                         let mut provider = datafusion_iceberg::DataFusionTable::new(
                             Tabular::Table(t),
@@ -390,7 +394,13 @@ impl LiveIcebergSchema {
                             None,
                         );
                         provider.schema = with_origin_keys(&provider.schema, &origin);
-                        Arc::new(provider) as Arc<dyn datafusion::datasource::TableProvider>
+                        let provider =
+                            Arc::new(provider) as Arc<dyn datafusion::datasource::TableProvider>;
+                        if packed {
+                            Arc::new(common::attrs::resource_dictionary::ResourceTable(provider))
+                        } else {
+                            provider
+                        }
                     }
                     other => Arc::new(datafusion_iceberg::DataFusionTable::new(
                         other, None, None, None,

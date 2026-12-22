@@ -41,6 +41,9 @@ Edit `LogicalSchema::core()` in `src/common/src/schema/logical.rs`:
   type and filterability everywhere it appears.
 - Resource identity: `LogicalField::signaldb_resource_identity(source)` when
   the signal carries the `resource_identity` digest (flagged `non_native`).
+- The five standard typed resource columns participate in optional
+  resource packing. Exercise a mixed-file query through `ResourceTable`
+  when adding a separate scan path for a signal.
 - Attribute levels: `LogicalField::attribute(source, AttributeLevel, name, ..)`
   for the resource and scope fields the signal exposes.
 
