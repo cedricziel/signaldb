@@ -21,6 +21,14 @@ async fn catalog_ops_emit_db_client_spans() {
     let catalog = common::catalog::Catalog::new_in_memory().await.unwrap();
     let _ = catalog.list_ingesters().await.unwrap();
 
+    // sqlx's SQLite worker thread holds a clone of the span and can drop it
+    // after the rows arrive. The span ends only then. `close` waits for the
+    // worker to finish earlier commands, so the span has ended when it returns.
+    let common::catalog::Catalog::Sqlite(pool) = &catalog else {
+        panic!("in-memory catalog must use SQLite");
+    };
+    pool.close().await;
+
     provider.force_flush().unwrap();
     let spans = exporter.get_finished_spans().unwrap();
     let names: Vec<_> = spans.iter().map(|s| s.name.to_string()).collect();

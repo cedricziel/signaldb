@@ -17,6 +17,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use common::auth::Authenticator;
+use common::catalog::Catalog;
 use common::config::Configuration;
 use common::flight::transport::InMemoryFlightTransport;
 use common::service_bootstrap::{ServiceBootstrap, ServiceType};
@@ -61,7 +62,7 @@ fn sample_trace_request() -> ExportTraceServiceRequest {
 
 /// Minimal copy of the OTLP/HTTP traces router setup from
 /// `otlp_http_traces.rs` (each test binary is its own process).
-async fn setup_traces_test() -> (axum::Router, TempDir) {
+async fn setup_traces_test() -> (axum::Router, Arc<Catalog>, TempDir) {
     let temp_dir = TempDir::new().unwrap();
 
     let catalog_db_path = temp_dir.path().join("catalog.db");
@@ -135,7 +136,7 @@ async fn setup_traces_test() -> (axum::Router, TempDir) {
         catalog.clone(),
         &common::config::ProcessorsConfig::default(),
     ));
-    let authenticator = Arc::new(Authenticator::new(auth_config, catalog));
+    let authenticator = Arc::new(Authenticator::new(auth_config, catalog.clone()));
     let trace_handler = Arc::new(TraceHandler::new(
         flight_transport,
         wal_manager,
@@ -143,7 +144,7 @@ async fn setup_traces_test() -> (axum::Router, TempDir) {
     ));
 
     let app = traces_http_router(authenticator, trace_handler, rate_limiter, storage_usage);
-    (app, temp_dir)
+    (app, catalog, temp_dir)
 }
 
 #[tokio::test]
@@ -163,7 +164,7 @@ async fn emits_server_span_joined_to_caller_trace() {
         tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer));
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
-    let (app, _temp_dir) = setup_traces_test().await;
+    let (app, catalog, _temp_dir) = setup_traces_test().await;
 
     let traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
 
@@ -199,6 +200,14 @@ async fn emits_server_span_joined_to_caller_trace() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // sqlx's SQLite worker thread can hold a clone of a request's span after
+    // the response arrives. `close` waits for the worker to drop it, which is
+    // when the span ends.
+    let Catalog::Sqlite(pool) = catalog.as_ref() else {
+        panic!("test catalog must use SQLite");
+    };
+    pool.close().await;
 
     provider.force_flush().unwrap();
     let spans = exporter.get_finished_spans().unwrap();
