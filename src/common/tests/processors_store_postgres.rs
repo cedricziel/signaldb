@@ -21,6 +21,9 @@ fn spec(name: &str) -> ProcessorSpec {
 
 #[tokio::test]
 async fn processors_round_trip_and_cascade_on_postgres() {
+    if !common::testing::docker_available().await {
+        return;
+    }
     let container = start_container_with_retry(Postgres::default).await;
     let port = container.get_host_port_ipv4(5432).await.unwrap();
     let dsn = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");

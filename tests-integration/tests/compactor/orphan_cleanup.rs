@@ -10,6 +10,7 @@ use compactor::orphan::{
 };
 use futures::TryStreamExt;
 use iceberg_rust::catalog::tabular::Tabular;
+use iceberg_rust::object_store::object_store_path_from_metadata;
 use object_store::ObjectStoreExt;
 use object_store::path::Path as ObjectPath;
 use std::sync::Arc;
@@ -29,7 +30,7 @@ async fn idle_table_live_files_are_never_orphan_candidates() -> Result<()> {
         .with_test_writer()
         .try_init();
 
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
 
     let tenant_id = "test-tenant";
     let dataset_id = "test-dataset";
@@ -137,11 +138,29 @@ async fn idle_table_live_files_are_never_orphan_candidates() -> Result<()> {
     assert_eq!(files().await?, expected);
 
     // Three candidates exercise a full batch and a final partial batch.
-    let cleaner = OrphanCleaner::with_detector(detector_config, table_store.clone(), detector);
-    let result = cleaner.delete_orphans_batch(orphans).await?;
-    assert_eq!(result.deleted_count, 3);
-    assert_eq!(result.failed_count, 0);
-    assert_eq!(result.total_bytes_freed, 3072);
+    use common::testing::failing_store::{FailingObjectStore, Operation};
+    let faulty = Arc::new(FailingObjectStore::new(table_store.clone()));
+    let failed = ObjectPath::from(paths[1].as_str());
+    faulty.fail_on(
+        Operation::Delete,
+        &failed,
+        1,
+        object_store::Error::Generic {
+            store: "test",
+            source: "503".into(),
+        },
+    );
+    let cleaner = OrphanCleaner::with_detector(detector_config, faulty, detector);
+    let result = cleaner.delete_orphans_batch(orphans.clone()).await?;
+    assert_eq!(result.deleted_count, 2);
+    assert_eq!(result.failed_count, 1);
+    assert_eq!(result.failed_deletions[0].0, paths[1]);
+    assert_eq!(result.total_bytes_freed, 2048);
+    table_store.head(&failed).await?;
+    let retry = orphans.into_iter().filter(|o| o.path == paths[1]).collect();
+    let result = cleaner.delete_orphans_batch(retry).await?;
+    assert_eq!(result.deleted_count, 1);
+    assert_eq!(result.total_bytes_freed, 1024);
     for path in paths {
         assert!(expected.remove(&path));
     }
@@ -333,7 +352,7 @@ async fn revalidation_skips_live_files_and_deletes_orphans() -> Result<()> {
         .with_test_writer()
         .try_init();
 
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
 
     let tenant_id = "test-tenant";
     let dataset_id = "test-dataset";
@@ -416,7 +435,7 @@ async fn revalidation_skips_live_files_and_deletes_orphans() -> Result<()> {
     );
     assert!(
         table_store
-            .get(&ObjectPath::from(live_file.as_str()))
+            .get(&object_store_path_from_metadata(&live_file)?)
             .await
             .is_ok(),
         "live file must survive revalidation"
@@ -444,7 +463,7 @@ async fn metadata_orphans_are_reclaimed_but_live_metadata_is_protected() -> Resu
         .with_test_writer()
         .try_init();
 
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
 
     let tenant_id = "test-tenant";
     let dataset_id = "test-dataset";
@@ -522,7 +541,7 @@ async fn metadata_orphans_are_reclaimed_but_live_metadata_is_protected() -> Resu
 /// the live metadata pointer gone.
 #[tokio::test]
 async fn a_gzipped_current_metadata_file_is_never_flagged() -> Result<()> {
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
 
     let tenant_id = "test-tenant";
     let dataset_id = "test-dataset";
@@ -622,7 +641,7 @@ async fn concurrent_commit_rescues_candidate_between_detection_and_deletion() ->
     use iceberg_rust::spec::manifest::{Content, DataFile, FileFormat};
     use iceberg_rust::spec::values::{Struct, Value};
 
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
 
     let tenant_id = "test-tenant";
     let dataset_id = "test-dataset";
@@ -666,7 +685,7 @@ async fn concurrent_commit_rescues_candidate_between_detection_and_deletion() ->
     let rescued_path =
         format!("{tenant_id}/{dataset_id}/{table_name}/data/about-to-be-committed.parquet");
     let seed_bytes = table_store
-        .get(&ObjectPath::from(seed_file.file_path.as_str()))
+        .get(&object_store_path_from_metadata(&seed_file.file_path)?)
         .await?
         .bytes()
         .await?;

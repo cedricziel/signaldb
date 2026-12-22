@@ -26,6 +26,7 @@
 mod config_builder;
 #[cfg(any(test, feature = "testing-containers"))]
 mod containers;
+pub mod failing_store;
 mod flush;
 mod github_config;
 mod github_pem;
@@ -40,7 +41,7 @@ mod warn_capture;
 
 pub use config_builder::TestConfigBuilder;
 #[cfg(any(test, feature = "testing-containers"))]
-pub use containers::{connect_catalog_with_retry, start_container_with_retry};
+pub use containers::{connect_catalog_with_retry, docker_available, start_container_with_retry};
 pub use flush::flush_storage_writers;
 pub use github_config::github_test_config;
 pub use github_pem::GITHUB_TEST_PEM;

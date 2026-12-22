@@ -10,14 +10,15 @@ use std::sync::Arc;
 /// Test context for object storage operations
 pub struct StorageTestContext {
     pub object_store: Arc<dyn ObjectStore>,
-    #[allow(dead_code)] // Used to keep container alive during test
     _storage_mode: StorageMode,
 }
 
 enum StorageMode {
     InMemory,
-    // Future: add MinIO testcontainer support
-    // MinIO { container: ContainerAsync<MinIO>, dsn: Url },
+    CatalogDsn,
+    Minio {
+        _context: Box<crate::test_helpers::MinioTestContext>,
+    },
 }
 
 impl StorageTestContext {
@@ -33,12 +34,26 @@ impl StorageTestContext {
         })
     }
 
-    /// Creates a new storage test context (defaults to in-memory)
-    ///
-    /// For now, this is an alias for `new_in_memory`. In the future,
-    /// this may be extended to support MinIO via testcontainers.
     pub async fn new() -> Result<Self> {
-        Self::new_in_memory().await
+        let (_, use_minio) = crate::test_helpers::selected_backends()?;
+        if !use_minio {
+            return Self::new_in_memory().await;
+        }
+        let ctx = crate::test_helpers::MinioTestContext::new().await?;
+        Ok(Self {
+            object_store: common::storage::create_object_store_from_dsn(ctx.dsn.as_str())?,
+            _storage_mode: StorageMode::Minio {
+                _context: Box::new(ctx),
+            },
+        })
+    }
+
+    pub(super) fn from_catalog(manager: &common::catalog_manager::CatalogManager) -> Result<Self> {
+        let dsn = &manager.config().storage.dsn;
+        Ok(Self {
+            object_store: common::storage::create_object_store_from_dsn(dsn)?,
+            _storage_mode: StorageMode::CatalogDsn,
+        })
     }
 
     /// Lists all objects in storage (for verification)
@@ -69,8 +84,47 @@ mod tests {
     use object_store::path::Path;
 
     #[tokio::test]
-    async fn test_create_in_memory_storage() -> Result<()> {
-        let ctx = StorageTestContext::new_in_memory().await?;
+    async fn multipart_retry_publishes_only_after_completion() -> Result<()> {
+        use common::testing::failing_store::{FailingObjectStore, Operation};
+        use object_store::Error;
+
+        let ctx = StorageTestContext::new().await?;
+        let store = FailingObjectStore::new(ctx.object_store.clone());
+        let path = Path::from("data/rewrite.parquet");
+        store.fail_on(
+            Operation::Multipart,
+            &path,
+            1,
+            Error::Generic {
+                store: "fixture",
+                source: "unavailable".into(),
+            },
+        );
+        assert!(matches!(
+            store.put_multipart(&path).await,
+            Err(Error::Generic {
+                store: "fixture",
+                ..
+            })
+        ));
+
+        let mut upload = store.put_multipart(&path).await?;
+        upload.put_part("rewritten".into()).await?;
+        assert!(matches!(
+            ctx.object_store.head(&path).await,
+            Err(Error::NotFound { .. })
+        ));
+        upload.complete().await?;
+        assert_eq!(
+            ctx.object_store.get(&path).await?.bytes().await?,
+            "rewritten"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn storage_lists_the_written_object() -> Result<()> {
+        let ctx = StorageTestContext::new().await?;
 
         // Write a test object
         let path = Path::from("test/file.txt");
@@ -87,7 +141,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_count_objects_with_prefix() -> Result<()> {
-        let ctx = StorageTestContext::new_in_memory().await?;
+        let ctx = StorageTestContext::new().await?;
 
         // Write multiple objects with different prefixes
         for i in 0..5 {

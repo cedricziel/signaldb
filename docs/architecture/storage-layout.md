@@ -109,13 +109,13 @@ The `[storage].dsn` config accepts three URL schemes:
 | ----------- | ---------------- | ----------------------- | ------------------------------------------------------------ |
 | `file://`   | Local filesystem | `file:///.data/storage` | `LocalFileSystem` with prefix                                |
 | `memory://` | In-memory        | `memory://`             | For testing only; data lost on restart                       |
-| `s3://`     | S3-compatible    | `s3://bucket/prefix`    | AWS S3, MinIO, or compatible. Uses env vars for credentials. |
+| `s3://`     | S3-compatible    | `s3://localhost:9000/warehouse` | Endpoint and bucket. Credentials can come from the AWS environment. |
 
 **Path resolution** (`storage_dsn_to_path()` in `src/common/src/storage.rs`):
 
 - `file:///.data/storage` -> `.data/storage` (strips leading `/.` for relative paths, resolved against the working directory)
 - `file:///tmp/data` -> `/tmp/data` (keeps absolute paths)
-- `s3://bucket/prefix` -> kept as-is
+- `s3://localhost:9000/warehouse` -> kept as-is by the storage client. New Iceberg tables use `s3://warehouse/{tenant}/{dataset}/{table}` so readers can select the S3 store without persisting the endpoint or credentials.
 
 `file://` storage directories are created automatically at startup (`ensure_file_dsn_dir()` in `src/common/src/storage.rs`), so a missing directory on a fresh checkout is not an error.
 

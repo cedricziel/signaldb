@@ -1361,6 +1361,133 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn ingest_preserves_distribution_points_and_sum_semantics() {
+        use opentelemetry_proto::tonic::metrics::v1::summary_data_point::ValueAtQuantile;
+        use serde_json::json;
+
+        let metric = |name: &str, data| Metric {
+            name: name.into(),
+            data: Some(data),
+            ..Default::default()
+        };
+        let sum = |aggregation_temporality, is_monotonic| {
+            Data::Sum(Sum {
+                aggregation_temporality,
+                is_monotonic,
+                data_points: vec![NumberDataPoint {
+                    value: Some(number_data_point::Value::AsInt(7)),
+                    ..Default::default()
+                }],
+            })
+        };
+        let request = ExportMetricsServiceRequest {
+            resource_metrics: vec![ResourceMetrics {
+                scope_metrics: vec![ScopeMetrics {
+                    metrics: vec![
+                        metric(
+                            "latency",
+                            Data::ExponentialHistogram(ExponentialHistogram {
+                                aggregation_temporality: 1,
+                                data_points: vec![ExponentialHistogramDataPoint {
+                                    scale: 3,
+                                    count: 7,
+                                    zero_count: 1,
+                                    zero_threshold: 0.25,
+                                    positive: Some(Buckets {
+                                        offset: -2,
+                                        bucket_counts: vec![2, 3],
+                                    }),
+                                    negative: Some(Buckets {
+                                        offset: 4,
+                                        bucket_counts: vec![1],
+                                    }),
+                                    ..Default::default()
+                                }],
+                            }),
+                        ),
+                        metric(
+                            "duration",
+                            Data::Summary(Summary {
+                                data_points: vec![SummaryDataPoint {
+                                    count: 4,
+                                    sum: 20.0,
+                                    quantile_values: vec![ValueAtQuantile {
+                                        quantile: 0.5,
+                                        value: 5.0,
+                                    }],
+                                    ..Default::default()
+                                }],
+                            }),
+                        ),
+                        metric("requests", sum(1, true)),
+                        metric("balance", sum(2, false)),
+                        metric(
+                            "size",
+                            Data::Histogram(Histogram {
+                                aggregation_temporality: 2,
+                                data_points: vec![HistogramDataPoint {
+                                    count: 3,
+                                    explicit_bounds: vec![1.5],
+                                    bucket_counts: vec![1, 2],
+                                    ..Default::default()
+                                }],
+                            }),
+                        ),
+                    ],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let batch = otlp_metrics_to_arrow(&request).unwrap();
+        let column = |name| batch.column_by_name(name).unwrap().as_any();
+        assert_eq!(
+            column("metric_type").downcast_ref::<StringArray>().unwrap(),
+            &StringArray::from(vec![
+                "exponential_histogram",
+                "summary",
+                "sum",
+                "sum",
+                "histogram"
+            ])
+        );
+        assert_eq!(
+            column("aggregation_temporality")
+                .downcast_ref::<Int32Array>()
+                .unwrap(),
+            &Int32Array::from(vec![1, 0, 1, 2, 2])
+        );
+        assert_eq!(
+            column("is_monotonic")
+                .downcast_ref::<BooleanArray>()
+                .unwrap(),
+            &BooleanArray::from(vec![false, false, true, false, false])
+        );
+        let points = |row| {
+            serde_json::from_str::<JsonValue>(
+                column("data_json")
+                    .downcast_ref::<StringArray>()
+                    .unwrap()
+                    .value(row),
+            )
+            .unwrap()
+        };
+        let exp = &points(0)[0];
+        assert_eq!(exp["scale"], 3);
+        assert_eq!(exp["zero_count"], 1);
+        assert_eq!(exp["zero_threshold"], 0.25);
+        assert_eq!(exp["positive"], json!({"offset":-2,"bucket_counts":[2,3]}));
+        assert_eq!(exp["negative"], json!({"offset":4,"bucket_counts":[1]}));
+        assert_eq!(
+            points(1)[0]["quantile_values"],
+            json!([{"quantile":0.5,"value":5.0}])
+        );
+        assert_eq!(points(1)[0]["sum"], 20.0);
+        assert_eq!(points(4)[0]["bucket_counts"], json!([1, 2]));
+        assert_eq!(points(4)[0]["explicit_bounds"], json!([1.5]));
+    }
+
+    #[test]
     fn otlp_metrics_to_arrow_propagates_conversion_errors_via_result() {
         // The conversion is fallible: a RecordBatch assembly failure must
         // surface as Err so the acceptor rejects the export instead of

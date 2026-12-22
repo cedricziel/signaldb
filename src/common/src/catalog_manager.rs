@@ -97,7 +97,8 @@ impl CatalogManager {
         let table_manager = crate::iceberg::table_manager::IcebergTableManager::new(
             catalog.clone(),
             config.writer.metadata_previous_versions_max,
-        );
+        )
+        .with_storage(&config.storage.dsn)?;
         Ok(Self {
             catalog,
             config,
@@ -242,7 +243,8 @@ impl CatalogManager {
         table_name: &str,
     ) -> String {
         let (tenant_slug, dataset_slug) = self.slugs(tenant_id, dataset_id);
-        iceberg::names::build_table_location(&tenant_slug, &dataset_slug, table_name)
+        self.table_manager
+            .table_location(&tenant_slug, &dataset_slug, table_name)
     }
 
     /// Ensure an Iceberg table exists for the given tenant, dataset, and table name.
@@ -762,6 +764,18 @@ mod tests {
     async fn create_test_catalog_manager() -> CatalogManager {
         let config = create_test_config();
         CatalogManager::new(config).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn s3_table_location_identifies_only_the_bucket_and_object_key() -> anyhow::Result<()> {
+        let mut config = Configuration::default();
+        config.storage.dsn = "s3://test:secret@localhost:9000/warehouse".into();
+        let manager = CatalogManager::new(config).await?;
+        assert_eq!(
+            manager.build_table_location("tenant", "dataset", "traces"),
+            "s3://warehouse/tenant/dataset/traces"
+        );
+        Ok(())
     }
 
     #[tokio::test]

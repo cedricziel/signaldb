@@ -26,9 +26,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
-use tests_integration::test_helpers::MinioTestContext;
+use tests_integration::test_helpers::TestBackends;
 use tokio::net::TcpListener;
 use tokio::time::{sleep, timeout};
+use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 use tower::ServiceExt;
 
@@ -41,29 +42,19 @@ struct TestServices {
     pub _querier_addr: std::net::SocketAddr,
     pub config: Configuration,
     pub _temp_dir: TempDir,
-    pub _minio: Option<MinioTestContext>,
+    pub _backends: TestBackends,
 }
 
 /// Set up complete test infrastructure with all services.
 async fn setup_test_services() -> TestServices {
     let temp_dir = TempDir::new().unwrap();
 
-    // Use filesystem storage for now due to iceberg-rust S3 URL bug
-    // TODO: Switch back to MinIO once the URL construction issue is resolved
-    let storage_path = temp_dir.path().join("storage");
-    std::fs::create_dir_all(&storage_path).unwrap();
-    let storage_dsn = format!("file://{}", storage_path.display());
-    println!("✅ Using filesystem storage at: {storage_dsn}");
-
-    // Create object store from filesystem DSN
-    let object_store = common::storage::create_object_store_from_dsn(&storage_dsn)
-        .expect("Failed to create object store from filesystem DSN");
-
-    // Set up service discovery with shared SQLite database
-    let catalog_db_path = temp_dir.path().join("catalog.db");
-    let catalog_dsn = format!("sqlite://{}", catalog_db_path.display());
-
+    let backends = TestBackends::new(Some(&temp_dir)).await.unwrap();
+    let storage_dsn = backends.storage_dsn.clone();
+    let catalog_dsn = backends.catalog_dsn.clone();
+    let object_store = common::storage::create_object_store_from_dsn(&storage_dsn).unwrap();
     let mut config = Configuration::default();
+    config.database.dsn = catalog_dsn.clone();
     config.discovery = Some(common::config::DiscoveryConfig {
         dsn: catalog_dsn.clone(),
         heartbeat_interval: Duration::from_secs(30),
@@ -71,14 +62,12 @@ async fn setup_test_services() -> TestServices {
         ttl: Duration::from_secs(300),
     });
 
-    // Configure Iceberg catalog to use SQLite
     config.schema = common::config::SchemaConfig {
         catalog_type: "sql".to_string(),
         catalog_uri: catalog_dsn,
         ..Default::default()
     };
 
-    // Configure storage to use filesystem
     config.storage = common::config::StorageConfig {
         dsn: storage_dsn.clone(),
     };
@@ -136,7 +125,6 @@ async fn setup_test_services() -> TestServices {
     // Start writer Flight service
     let writer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let writer_addr = writer_listener.local_addr().unwrap();
-    drop(writer_listener);
 
     let writer_wal = Arc::new(common::wal::manager::WalManager::uniform(
         tests_integration::test_helpers::writer_wal_config(&wal_config),
@@ -165,7 +153,7 @@ async fn setup_test_services() -> TestServices {
 
     let writer_server = Server::builder()
         .add_service(common::flight::flight_service_server(writer_service))
-        .serve(writer_addr);
+        .serve_with_incoming(TcpListenerStream::new(writer_listener));
     tokio::spawn(writer_server);
 
     // Create writer bootstrap for proper service registration
@@ -204,11 +192,10 @@ async fn setup_test_services() -> TestServices {
     .unwrap();
     let querier_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let querier_addr = querier_listener.local_addr().unwrap();
-    drop(querier_listener);
 
     let querier_server = Server::builder()
         .add_service(common::flight::flight_service_server(querier_service))
-        .serve(querier_addr);
+        .serve_with_incoming(TcpListenerStream::new(querier_listener));
     tokio::spawn(querier_server);
 
     let querier_bootstrap = ServiceBootstrap::new(
@@ -244,7 +231,6 @@ async fn setup_test_services() -> TestServices {
     let acceptor_service = TraceAcceptorService::new(trace_handler);
     let acceptor_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let acceptor_addr = acceptor_listener.local_addr().unwrap();
-    drop(acceptor_listener);
 
     // Add test interceptor to inject TenantContext (since tests don't use real auth)
     let acceptor_service_with_auth =
@@ -271,7 +257,7 @@ async fn setup_test_services() -> TestServices {
 
     let acceptor_server = Server::builder()
         .add_service(acceptor_service_with_auth)
-        .serve(acceptor_addr);
+        .serve_with_incoming(TcpListenerStream::new(acceptor_listener));
     tokio::spawn(acceptor_server);
 
     // Wait for service registration
@@ -312,7 +298,7 @@ async fn setup_test_services() -> TestServices {
         _querier_addr: querier_addr,
         config,
         _temp_dir: temp_dir,
-        _minio: None, // Using filesystem storage instead
+        _backends: backends,
     }
 }
 
@@ -1119,21 +1105,12 @@ async fn test_tempo_v2_trace_endpoint() {
 async fn setup_multi_tenant_test_services() -> TestServices {
     let temp_dir = TempDir::new().unwrap();
 
-    // Use filesystem storage
-    let storage_path = temp_dir.path().join("storage");
-    std::fs::create_dir_all(&storage_path).unwrap();
-    let storage_dsn = format!("file://{}", storage_path.display());
-    println!("✅ Using filesystem storage at: {storage_dsn}");
-
-    // Create object store from filesystem DSN
-    let object_store = common::storage::create_object_store_from_dsn(&storage_dsn)
-        .expect("Failed to create object store from filesystem DSN");
-
-    // Set up service discovery with shared SQLite database
-    let catalog_db_path = temp_dir.path().join("catalog.db");
-    let catalog_dsn = format!("sqlite://{}", catalog_db_path.display());
-
+    let backends = TestBackends::new(Some(&temp_dir)).await.unwrap();
+    let storage_dsn = backends.storage_dsn.clone();
+    let catalog_dsn = backends.catalog_dsn.clone();
+    let object_store = common::storage::create_object_store_from_dsn(&storage_dsn).unwrap();
     let mut config = Configuration::default();
+    config.database.dsn = catalog_dsn.clone();
     config.discovery = Some(common::config::DiscoveryConfig {
         dsn: catalog_dsn.clone(),
         heartbeat_interval: Duration::from_secs(30),
@@ -1141,7 +1118,6 @@ async fn setup_multi_tenant_test_services() -> TestServices {
         ttl: Duration::from_secs(300),
     });
 
-    // Configure Iceberg catalog to use SQLite
     config.schema = common::config::SchemaConfig {
         catalog_type: "sql".to_string(),
         catalog_uri: catalog_dsn.clone(),
@@ -1243,7 +1219,6 @@ async fn setup_multi_tenant_test_services() -> TestServices {
     // Start writer Flight service with multi-tenant WAL support
     let writer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let writer_addr = writer_listener.local_addr().unwrap();
-    drop(writer_listener);
 
     // Create WAL for writer (we'll use acme's config as default, but writer should handle both)
     let writer_wal = Arc::new(common::wal::manager::WalManager::uniform(
@@ -1267,7 +1242,7 @@ async fn setup_multi_tenant_test_services() -> TestServices {
 
     let writer_server = Server::builder()
         .add_service(common::flight::flight_service_server(writer_service))
-        .serve(writer_addr);
+        .serve_with_incoming(TcpListenerStream::new(writer_listener));
     tokio::spawn(writer_server);
 
     let writer_bootstrap =
@@ -1304,11 +1279,10 @@ async fn setup_multi_tenant_test_services() -> TestServices {
     .unwrap();
     let querier_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let querier_addr = querier_listener.local_addr().unwrap();
-    drop(querier_listener);
 
     let querier_server = Server::builder()
         .add_service(common::flight::flight_service_server(querier_service))
-        .serve(querier_addr);
+        .serve_with_incoming(TcpListenerStream::new(querier_listener));
     tokio::spawn(querier_server);
 
     let querier_bootstrap = ServiceBootstrap::new(
@@ -1387,11 +1361,10 @@ async fn setup_multi_tenant_test_services() -> TestServices {
 
     let acceptor_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let acceptor_addr = acceptor_listener.local_addr().unwrap();
-    drop(acceptor_listener);
 
     let acceptor_server = Server::builder()
         .add_service(acceptor_service_with_auth)
-        .serve(acceptor_addr);
+        .serve_with_incoming(TcpListenerStream::new(acceptor_listener));
     tokio::spawn(acceptor_server);
 
     // Wait for service registration
@@ -1432,7 +1405,7 @@ async fn setup_multi_tenant_test_services() -> TestServices {
         _querier_addr: querier_addr,
         config,
         _temp_dir: temp_dir,
-        _minio: None,
+        _backends: backends,
     }
 }
 

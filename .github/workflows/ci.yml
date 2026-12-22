@@ -576,6 +576,15 @@ jobs:
           RUST_LOG: warn # Reduced log level for faster tests
           RUST_BACKTRACE: 1
 
+      - name: Exercise PostgreSQL and MinIO together
+        env:
+          SIGNALDB_TEST_BACKEND: both
+        run: |
+          cargo test --profile ci-test --all-features -p tests-integration --test integration -- \
+            compactor::partition_drop compactor::multi_instance compactor::orphan_cleanup \
+            router_tempo_endpoints::test_tempo_endpoints_end_to_end \
+            router_tempo_endpoints::test_read_path_tenant_isolation --test-threads=2
+
   # Runs each Criterion bench body once so a runtime panic fails the PR, not
   # just the nightly: `cargo test` omits Criterion's `--bench` flag, which
   # selects its test mode. `--bench '*'` (not `--benches`, which also reruns
@@ -1202,29 +1211,20 @@ jobs:
             ./target/release/signaldb "$svc" --help > /dev/null
           done
 
-  coverage:
-    name: Code Coverage
+  coverage-reports:
+    name: Rust coverage (${{ matrix.revision }})
     runs-on: ubuntu-latest
     needs: check
-    # Only run coverage on main branch or when specifically requested
-    if: github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'coverage')
-
-    services:
-      postgres:
-        image: postgres:15
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: signaldb_test
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 5432:5432
+    strategy:
+      matrix:
+        revision: [base, head]
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision == 'base' && (github.event.pull_request.base.sha || github.event.before) || github.sha }}
 
       - name: Init submodules
         run: git submodule update --init --recursive
@@ -1238,7 +1238,7 @@ jobs:
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "coverage"
+          shared-key: "coverage-${{ matrix.revision }}"
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
 
@@ -1250,18 +1250,44 @@ jobs:
       - name: Install cargo-llvm-cov
         run: cargo install cargo-llvm-cov
 
-      - name: Setup environment
-        run: |
-          mkdir -p .data
-          echo "DATABASE_URL=postgres://postgres:postgres@localhost:5432/signaldb_test" >> $GITHUB_ENV
-          echo "SIGNALDB_DATABASE_DSN=postgres://postgres:postgres@localhost:5432/signaldb_test" >> $GITHUB_ENV
-          echo "SIGNALDB_DISCOVERY_DSN=postgres://postgres:postgres@localhost:5432/signaldb_test" >> $GITHUB_ENV
-
       - name: Generate coverage report
+        env:
+          SIGNALDB_TEST_BACKEND: both
         run: cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
 
-      - name: Upload coverage to Codecov
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-coverage-${{ matrix.revision }}
+          path: lcov.info
+          if-no-files-found: error
+          retention-days: 7
+
+  coverage:
+    name: Code Coverage
+    runs-on: ubuntu-latest
+    needs: coverage-reports
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-coverage-base
+          path: base
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-coverage-head
+          path: head
+      - name: Check project and patch coverage
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/check-rust-coverage.py "$BASE_SHA"
+
+      - name: Publish to Codecov when configured
+        if: vars.CODECOV_ENABLED == 'true'
         uses: codecov/codecov-action@v7
         with:
-          files: lcov.info
-          fail_ci_if_error: false
+          files: head/lcov.info
+          disable_search: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: true
