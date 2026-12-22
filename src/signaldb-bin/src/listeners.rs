@@ -1,9 +1,14 @@
 use anyhow::{Context, Result, anyhow};
 use arrow_flight::flight_service_server::FlightService;
 use common::flight::auth::FlightAuthInterceptor;
+use common::shutdown::{DRAIN_TIMEOUT, drain};
 use std::{net::SocketAddr, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinSet};
 use tonic::transport::{Server, server::TcpIncoming};
+
+/// Shorter than [`DRAIN_TIMEOUT`] because it runs after it: both drains and the
+/// final WAL flushes share one container grace period.
+const BACKEND_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub async fn bind(name: &str, addr: SocketAddr) -> Result<TcpListener> {
     TcpListener::bind(addr)
@@ -104,22 +109,19 @@ impl Listeners {
             let _ = stop.send(());
         }
         let mut result = Ok(());
-        let deadline = tokio::time::Instant::now() + budget;
-        loop {
-            match tokio::time::timeout_at(deadline, self.tasks.join_next()).await {
-                Ok(Some(task)) => {
-                    let outcome = task
-                        .context("Listener task failed")
-                        .and_then(|r| r.map(|_| ()));
-                    result = result.and(outcome);
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    self.tasks.shutdown().await;
-                    result = result.and(Err(anyhow!("Listener drain timed out")));
-                    break;
+        let drained = drain(budget, async {
+            while let Some(task) = self.tasks.join_next().await {
+                let outcome = task
+                    .context("Listener task failed")
+                    .and_then(|r| r.map(|_| ()));
+                if result.is_ok() {
+                    result = outcome;
                 }
             }
+        })
+        .await;
+        if drained.is_none() {
+            self.tasks.shutdown().await;
         }
         let runtime = self.runtime.take().unwrap();
         tokio::task::spawn_blocking(move || drop(runtime)).await?;
@@ -131,7 +133,7 @@ pub async fn supervise(
     ingress: &mut Listeners,
     backends: &mut Listeners,
     ready: impl Future<Output = Result<()>>,
-    shutdown: impl Future<Output = std::io::Result<()>>,
+    shutdown: impl Future<Output = ()>,
 ) -> Result<()> {
     tokio::pin!(shutdown, ready);
     let mut started = false;
@@ -140,7 +142,7 @@ pub async fn supervise(
             biased;
             exit = ingress.unexpected_exit() => break exit,
             exit = backends.unexpected_exit() => break exit,
-            signal = &mut shutdown => break signal.context("Failed to listen for Ctrl+C"),
+            () = &mut shutdown => break Ok(()),
             init = &mut ready, if !started => {
                 if let Err(error) = init { break Err(error); }
                 started = true;
@@ -149,8 +151,8 @@ pub async fn supervise(
         }
     };
     // OTLP requests can still be forwarding to the writer while they drain.
-    let incoming = ingress.drain(Duration::from_secs(10)).await;
-    let outgoing = backends.drain(Duration::from_secs(10)).await;
+    let incoming = ingress.drain(DRAIN_TIMEOUT).await;
+    let outgoing = backends.drain(BACKEND_DRAIN_TIMEOUT).await;
     result.and(incoming).and(outgoing)
 }
 
@@ -195,8 +197,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let failure = ingress.drain(Duration::from_millis(50)).await.unwrap_err();
-        assert!(failure.to_string().contains("timed out"));
+        ingress.drain(Duration::from_millis(50)).await.unwrap();
         assert_eq!(
             released.try_recv(),
             Err(oneshot::error::TryRecvError::Closed)

@@ -32,6 +32,7 @@ pub mod schema_registry;
 pub mod self_monitoring;
 pub mod service_bootstrap;
 pub mod service_graph;
+pub mod shutdown;
 pub mod storage;
 pub mod storage_usage;
 pub mod tenant_api;

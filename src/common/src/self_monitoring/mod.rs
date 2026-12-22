@@ -159,6 +159,39 @@ fn service_instance_id() -> &'static str {
     INSTANCE_ID.get_or_init(|| uuid::Uuid::new_v4().to_string())
 }
 
+/// `process.pid` and `process.creation.time`, which together identify the
+/// process the `process.*` metrics describe. Empty if the OS does not report
+/// this process.
+fn process_identity() -> Vec<KeyValue> {
+    use opentelemetry_semantic_conventions::attribute::{PROCESS_CREATION_TIME, PROCESS_PID};
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+
+    let pid = sysinfo::Pid::from_u32(std::process::id());
+    let created = sysinfo::System::new().ok().and_then(|mut system| {
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        process_creation_time(system.process(pid)?.start_time())
+    });
+    match created {
+        Some(created) => vec![
+            KeyValue::new(PROCESS_PID, i64::from(pid.as_u32())),
+            KeyValue::new(PROCESS_CREATION_TIME, created.to_rfc3339()),
+        ],
+        None => Vec::new(),
+    }
+}
+
+/// Rejects times before 2000: without `/proc/stat`, `sysinfo` counts from boot
+/// instead of the Unix epoch, which would read as a date in the 1970s.
+fn process_creation_time(start_time_secs: u64) -> Option<chrono::DateTime<chrono::Utc>> {
+    const YEAR_2000: i64 = 946_684_800;
+    chrono::DateTime::from_timestamp(start_time_secs as i64, 0)
+        .filter(|started| started.timestamp() >= YEAR_2000)
+}
+
 /// Build the telemetry resource per the OTel resource conventions:
 /// per-service `service.name` under the shared `signaldb` namespace, a
 /// per-process instance id, and the stable `deployment.environment.name`
@@ -183,6 +216,7 @@ fn build_resource(config: &Configuration, service_name: &str) -> Resource {
                 config.self_monitoring.environment.clone(),
             ),
         ])
+        .with_attributes(process_identity())
         .with_schema_url(std::iter::empty::<KeyValue>(), SEMCONV_SCHEMA_URL)
         .build()
 }
@@ -432,6 +466,25 @@ mod tests {
         assert!(uuid::Uuid::parse_str(&instance).is_ok());
         let again = build_resource(&config, "signaldb-querier");
         assert_eq!(get(&again, "service.instance.id"), Some(instance));
+    }
+
+    #[test]
+    fn resource_identifies_the_process() {
+        let resource = build_resource(&Configuration::default(), "signaldb");
+        let get = |key: &'static str| resource.get(&opentelemetry::Key::from_static_str(key));
+        assert_eq!(
+            get("process.pid"),
+            Some(opentelemetry::Value::I64(std::process::id().into()))
+        );
+        let created = get("process.creation.time").unwrap().to_string();
+        let created = chrono::DateTime::parse_from_rfc3339(&created).unwrap();
+        assert!(created.timestamp() > 0 && created <= chrono::Utc::now());
+    }
+
+    #[test]
+    fn a_start_time_relative_to_boot_is_not_a_creation_time() {
+        let ten_years_of_uptime = 10 * 365 * 24 * 60 * 60;
+        assert_eq!(process_creation_time(ten_years_of_uptime), None);
     }
 
     #[test]

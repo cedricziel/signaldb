@@ -494,3 +494,28 @@ groups:
         type: int
         stability: development
         brief: Number of processors matched and applied to the request.
+
+  - id: metric.signaldb.writer.groups_deferred
+    type: metric
+    metric_name: signaldb.writer.groups_deferred
+    stability: development
+    brief: Writer groups deferred by the commit-coalescing floor in the last cycle.
+    instrument: gauge
+    unit: "{group}"
+  - id: metric.signaldb.writer.entries_deferred_by_budget
+    type: metric
+    metric_name: signaldb.writer.entries_deferred_by_budget
+    stability: development
+    brief: WAL entries left unprocessed in the last cycle by the per-cycle drain byte budget or entry limit.
+    instrument: gauge
+    unit: "{entry}"
+  - id: metric.signaldb.writer.tables_provisioned
+    type: metric
+    metric_name: signaldb.writer.tables_provisioned
+    stability: development
+    brief: Signal tables created by the table reconciler.
+    instrument: counter
+    unit: "{table}"
+    attributes:
+      - ref: signaldb.tenant.id
+      - ref: signaldb.dataset.id

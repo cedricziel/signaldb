@@ -638,12 +638,21 @@ impl ServiceBootstrap {
         }
 
         // Deregister from catalog
-        self.catalog.deregister_ingester(self.service_id).await?;
+        tokio::time::timeout(
+            DEREGISTER_TIMEOUT,
+            self.catalog.deregister_ingester(self.service_id),
+        )
+        .await
+        .context("Timed out deregistering from the catalog")??;
 
-        tracing::info!(service_id = %self.service_id, "Service deregistered successfully");
+        tracing::info!(service.instance.id = %self.service_id, "Service deregistered successfully");
         Ok(())
     }
 }
+
+/// How long shutdown waits for the catalog, so an unreachable database cannot
+/// use up the container's grace period. Peers drop the row once its TTL expires.
+const DEREGISTER_TIMEOUT: Duration = Duration::from_secs(1);
 
 impl Drop for ServiceBootstrap {
     fn drop(&mut self) {
@@ -662,6 +671,28 @@ mod tests {
     use super::*;
     use crate::config::{DatabaseConfig, DiscoveryConfig};
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_blocked_catalog_does_not_hold_up_deregistration() {
+        use sqlx::Connection;
+        let dir = tempfile::tempdir().unwrap();
+        let dsn = format!("sqlite://{}", dir.path().join("registry.db").display());
+        let bootstrap = ServiceBootstrap::new_for_test_with_catalog(
+            Catalog::new(&dsn).await.unwrap(),
+            ServiceType::Acceptor,
+            "127.0.0.1:4317",
+        )
+        .await
+        .unwrap();
+        let mut writer = sqlx::SqliteConnection::connect(&dsn).await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut writer)
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert!(bootstrap.shutdown().await.is_err());
+        assert!(started.elapsed() < DEREGISTER_TIMEOUT * 2);
+    }
 
     #[test]
     fn writer_identity_requires_exclusive_access_and_rejects_corruption() {

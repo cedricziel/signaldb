@@ -5,9 +5,9 @@ use common::CatalogManager;
 use common::cli::{CommonArgs, CommonCommands, utils};
 use common::flight::transport::{InMemoryFlightTransport, ServiceCapability};
 use common::service_bootstrap::{ServiceBootstrap, ServiceType};
+use common::shutdown::ShutdownSignal;
 use std::sync::Arc;
 use tempo_api::tempopb::querier_server::QuerierServer;
-use tokio::signal;
 use tonic::transport::Server;
 
 /// Command-line arguments of the `querier` subcommand (`signaldb querier`).
@@ -142,6 +142,8 @@ pub async fn run(common: &CommonArgs, args: Args) -> anyhow::Result<()> {
     )
     .await
     .context("Failed to create querier flight service with CatalogManager")?;
+    let shutdown =
+        ShutdownSignal::install().context("Failed to install shutdown signal handlers")?;
     tracing::info!(address = %flight_addr, "Starting Flight query service");
     let flight_auth = config.auth.internal_service_key.clone().map(|key| {
         let authenticator = Arc::new(common::auth::Authenticator::new(
@@ -188,18 +190,12 @@ pub async fn run(common: &CommonArgs, args: Args) -> anyhow::Result<()> {
     });
 
     // Await shutdown signal
-    signal::ctrl_c()
-        .await
-        .context("Failed to listen for shutdown signal")?;
+    shutdown.recv().await;
     tracing::info!("Shutting down querier service");
 
-    // Graceful shutdown: unregister Flight service
-    flight_transport
-        .unregister_service(service_id)
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to unregister Flight service: {}", e))?;
-
-    // Note: ServiceBootstrap shutdown is handled via drop impl when flight_transport is dropped
+    if let Err(e) = flight_transport.stop_registration().await {
+        tracing::error!(error = %e, "Failed to deregister querier service");
+    }
 
     if let Some(telemetry) = _telemetry {
         telemetry.shutdown();
