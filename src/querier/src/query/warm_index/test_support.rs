@@ -148,3 +148,46 @@ pub(crate) fn write_home_file(id: i64, home_column: &str, key: &str, row: HomeRo
         RecordBatch::try_new(schema.clone(), vec![id_array, map_array, attr_index]).unwrap();
     write_parquet(schema, batch, Some(warm_index_writer_properties(100)))
 }
+
+pub(crate) fn packed_resource_file(id: i64, service: &str) -> Vec<u8> {
+    use common::attrs::{resource_dictionary::pack, typed::TypedAttrBuilder};
+    use common::schema::{
+        SCHEMA_DEFINITIONS,
+        type_authority::{CanonicalType, Placement},
+        typed_attributes::typed_columns,
+    };
+    use datafusion::arrow::datatypes::Fields;
+
+    let schema = SCHEMA_DEFINITIONS
+        .resolve_trace_schema("physical-v5")
+        .unwrap()
+        .to_iceberg_schema()
+        .unwrap();
+    let fields: Fields = schema.fields().try_into().unwrap();
+    let homes = typed_columns("resource_attributes").map(|name| {
+        fields
+            .iter()
+            .find(|f| f.name() == &name)
+            .unwrap()
+            .as_ref()
+            .clone()
+    });
+    let mut builder = TypedAttrBuilder::new(&homes).unwrap();
+    let resource = serde_json::json!({"service.name": service});
+    for _ in 0..16 {
+        builder
+            .append_row(resource.as_object(), |_, _| {
+                Placement::Home(CanonicalType::String)
+            })
+            .unwrap();
+    }
+    let token = encode_token("service.name", HomeValue::Str(service)).unwrap();
+    let mut columns = builder.finish().unwrap().to_vec();
+    columns.push(warm_index_array(&[&[token.as_slice()][..]; 16]));
+    columns.push(Arc::new(Int64Array::from(vec![id; 16])));
+    let mut fields = homes.to_vec();
+    fields.extend([warm_index_field(), Field::new("id", DataType::Int64, false)]);
+    let schema = Arc::new(Schema::new(fields));
+    let batch = pack(RecordBatch::try_new(schema.clone(), columns).unwrap()).unwrap();
+    write_parquet(schema, batch, Some(warm_index_writer_properties(100)))
+}

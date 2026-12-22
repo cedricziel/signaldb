@@ -241,6 +241,7 @@ impl LabelColumnReconciliation {
 /// race (issue #538), so any commit path that trusts `commit()`'s return
 /// value can silently lose data -- do not add one.
 pub struct IcebergTableWriter {
+    resource_dictionary: bool,
     entity_catalog: Option<Arc<common::catalog::Catalog>>,
     trace_index: Option<Identifier>,
     catalog: Arc<dyn IcebergRustCatalog>,
@@ -307,6 +308,7 @@ impl IcebergTableWriter {
                 )
             });
         Ok(Self {
+            resource_dictionary: catalog_manager.config().writer.resource_dictionary,
             entity_catalog: catalog_manager.tenant_source().cloned(),
             trace_index,
             catalog,
@@ -854,6 +856,14 @@ impl IcebergTableWriter {
 
         let (batches, attest) = self.order_for_write(transformed, &target_schema);
 
+        let batches = if self.resource_dictionary {
+            batches
+                .into_iter()
+                .map(common::attrs::resource_dictionary::pack)
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            batches
+        };
         let stage_spans = async {
             let stream = futures::stream::iter(batches.clone().into_iter().map(Ok));
             let write = if attest {
@@ -886,11 +896,18 @@ impl IcebergTableWriter {
         let mut delay = self.retry_config.initial_delay;
         loop {
             attempt += 1;
+            let mut properties = vec![(marker_key.clone(), marker_value.clone())];
+            if self.resource_dictionary {
+                properties.push((
+                    common::attrs::resource_dictionary::PROPERTY.into(),
+                    "v1".into(),
+                ));
+            }
             let mut transaction = self
                 .table
                 .new_transaction(None)
                 .append_data(files.clone())
-                .update_properties(vec![(marker_key.clone(), marker_value.clone())]);
+                .update_properties(properties);
             if let Some(generation) = &index_generation {
                 transaction = transaction.with_custom_summary(HashMap::from([(
                     common::iceberg::trace_index::INDEXED.into(),
@@ -2208,6 +2225,7 @@ mod tests {
         dataset_id: &str,
     ) -> IcebergTableWriter {
         IcebergTableWriter {
+            resource_dictionary: catalog_manager.config().writer.resource_dictionary,
             entity_catalog: catalog_manager.tenant_source().cloned(),
             trace_index: None,
             catalog: catalog_manager.catalog(),
@@ -2507,6 +2525,46 @@ mod tests {
                 .other
                 .contains_key(INDEXED)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resource_dictionary_reads_mixed_iceberg_snapshots_after_disable() -> anyhow::Result<()>
+    {
+        use common::attrs::resource_dictionary::{PROPERTY, ResourceTable};
+        use datafusion::arrow::compute::concat_batches;
+        use datafusion::prelude::SessionContext;
+
+        let (authority, _) = test_type_authority().await;
+        let manager = create_test_catalog_manager().await;
+        let table = create_typed_traces_table(&manager, "typed-tenant", "local", false).await;
+        let mut writer =
+            writer_for(&manager, table, "typed-tenant", "local").with_type_authority(authority);
+        for (span, enabled) in [(1, false), (2, true), (3, false)] {
+            writer.resource_dictionary = enabled;
+            let single = wire_trace_batch(span, vec![]);
+            let batch = concat_batches(&single.schema(), std::iter::repeat_n(&single, 32))?;
+            writer
+                .append_batches_with_marker("dictionary", vec![(uuid::Uuid::new_v4(), batch)])
+                .await?;
+        }
+        assert_eq!(writer.table.metadata().properties[PROPERTY], "v1");
+        let batches = scan_batches(&writer.table).await;
+        assert_eq!(
+            batches
+                .iter()
+                .map(|b| b
+                    .column_by_name("resource_attributes_str")
+                    .unwrap()
+                    .null_count())
+                .sum::<usize>(),
+            32
+        );
+        let ctx = SessionContext::new();
+        let table = datafusion_iceberg::DataFusionTable::from(writer.table.clone());
+        ctx.register_table("traces", Arc::new(ResourceTable(Arc::new(table))))?;
+        let results = ctx.sql("SELECT resource_identity, span_id FROM traces WHERE resource_attributes_str['service.name'] = 'checkout-svc'").await?.collect().await?;
+        assert_eq!(results.iter().map(RecordBatch::num_rows).sum::<usize>(), 96);
         Ok(())
     }
 
@@ -2901,6 +2959,12 @@ mod tests {
                 ),
             ],
         );
+        writer.resource_dictionary = true;
+        let batch = datafusion::arrow::compute::concat_batches(
+            &batch.schema(),
+            std::iter::repeat_n(&batch, 16),
+        )
+        .unwrap();
         let outcome = writer
             .append_batches_with_marker("w1", vec![(uuid::Uuid::new_v4(), batch)])
             .await
@@ -2909,6 +2973,12 @@ mod tests {
 
         let batches = scan_batches(&writer.table).await;
         let (record_batch, row) = find_row_by_span_id(&batches, "0202020202020202");
+        assert!(
+            record_batch
+                .column_by_name("resource_attributes_str")
+                .unwrap()
+                .is_null(row)
+        );
         let attr_index = record_batch
             .column_by_name(WARM_INDEX_COLUMN)
             .expect("attr_index column present")

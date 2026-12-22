@@ -53,6 +53,13 @@ fn known_properties() -> HashMap<String, String> {
 /// Writes `files` (`f0.parquet`, ...) to a fresh in-memory store and returns
 /// a `ListingTable` over them, its schema inferred from the real files.
 async fn build_table(files: Vec<Vec<u8>>) -> (SessionContext, Arc<dyn TableProvider>) {
+    build_table_with_format(files, ParquetFormat::default()).await
+}
+
+async fn build_table_with_format(
+    files: Vec<Vec<u8>>,
+    format: ParquetFormat,
+) -> (SessionContext, Arc<dyn TableProvider>) {
     let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
     for (i, bytes) in files.into_iter().enumerate() {
         store
@@ -65,8 +72,7 @@ async fn build_table(files: Vec<Vec<u8>>) -> (SessionContext, Arc<dyn TableProvi
     ctx.runtime_env()
         .register_object_store(&Url::parse("memory://").unwrap(), store);
     let url = ListingTableUrl::parse("memory:///").unwrap();
-    let options =
-        ListingOptions::new(Arc::new(ParquetFormat::default())).with_file_extension(".parquet");
+    let options = ListingOptions::new(Arc::new(format)).with_file_extension(".parquet");
     let schema = options.infer_schema(&ctx.state(), &url).await.unwrap();
     let config = ListingTableConfig::new(url)
         .with_listing_options(options)
@@ -223,4 +229,26 @@ async fn a_table_without_the_warm_index_column_is_not_wrapped_end_to_end() {
         Arc::ptr_eq(&table, &wrapped),
         "a table with no attr_index column must be returned untouched"
     );
+}
+
+#[tokio::test]
+async fn packed_resources_prune_files_before_filtering_restored_maps() {
+    use super::test_support::packed_resource_file;
+    use common::attrs::resource_dictionary::ResourceTable;
+
+    let files = (0..5)
+        .map(|id| packed_resource_file(id, if id == 2 { "checkout" } else { "billing" }))
+        .collect();
+    // Match the Iceberg provider's Binary and Utf8 fields during inference.
+    let (ctx, table) =
+        build_table_with_format(files, ParquetFormat::default().with_force_view_types(false)).await;
+    let wrapped = WarmIndexTable::maybe_wrap(
+        Arc::new(ResourceTable(table)),
+        &known_properties(),
+        eager_gate(),
+    );
+    let filter = get_field(ident("resource_attributes_str"), "service.name").eq(lit("checkout"));
+    let (plan, ids) = run_filtered(wrapped, &ctx, filter).await;
+    assert_eq!(ids, vec![2; 16]);
+    assert_eq!(count_parquet_files(&plan), 1);
 }

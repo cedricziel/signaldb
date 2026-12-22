@@ -42,6 +42,10 @@ Compactor lifecycle configuration is located in the `[compactor]` section of `si
 
 ## Compaction Settings
 
+The compactor also reads `[writer].resource_dictionary` (default false)
+when writing replacement files. See [Reading packed resources](operations.md#reading-packed-resources)
+for upgrade order and rollback.
+
 ### `[compactor]`
 
 Controls compaction planning: which files are merged into larger ones and when a table qualifies.

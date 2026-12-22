@@ -31,6 +31,9 @@ fn pinned_traces(df: &DataFrame) -> Result<Table> {
     let inner = provider
         .downcast_ref::<super::warm_index::WarmIndexTable>()
         .map_or(provider.as_ref(), |warm| warm.inner());
+    let inner = inner
+        .downcast_ref::<common::attrs::resource_dictionary::ResourceTable>()
+        .map_or(inner, |table| table.0.as_ref());
     let iceberg = inner
         .downcast_ref::<DataFusionTable>()
         .context("expected an Iceberg provider")?;

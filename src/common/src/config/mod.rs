@@ -2754,6 +2754,10 @@ impl Default for Configuration {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WriterConfig {
+    /// Pack repeated typed resources into Parquet dictionaries. Upgrade all
+    /// readers and compactors before enabling this storage format.
+    #[serde(default)]
+    pub resource_dictionary: bool,
     /// Maximum time a group's rows may wait before being committed. Guarantees
     /// liveness for low-volume tables (a single row commits after this
     /// elapses). Set to `0s` to commit on every processing tick (near the
@@ -2846,6 +2850,7 @@ impl WriterConfig {
 impl Default for WriterConfig {
     fn default() -> Self {
         Self {
+            resource_dictionary: false,
             commit_interval: Duration::from_secs(5),
             max_uncommitted_rows: 100_000,
             metadata_previous_versions_max: 100,

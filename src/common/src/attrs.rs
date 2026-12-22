@@ -26,6 +26,7 @@ use crate::schema::typed_attributes::residue_column;
 
 pub mod expr;
 pub mod promotion;
+pub mod resource_dictionary;
 pub mod typed;
 pub mod warm_index;
 
