@@ -64,9 +64,11 @@ catalog_uri = "sqlite://{work}/iceberg.db"
                         try:
                             probe_port(port, health_port)
                             break
-                        except (OSError, http.client.HTTPException):
+                        except (OSError, http.client.HTTPException) as exc:
                             if time.monotonic() >= deadline:
-                                raise
+                                raise TimeoutError(
+                                    f"{args} never became ready on port {port}"
+                                ) from exc
                             time.sleep(0.2)
                     else:
                         raise RuntimeError(f"{args} exited before readiness on port {port}")
@@ -85,12 +87,20 @@ catalog_uri = "sqlite://{work}/iceberg.db"
 
 if __name__ == "__main__":
     monolith = ([], [3000, 4317, 4318, 50051, 50053, 50054, 50055, 9091], 3000)
-    check([monolith])
-    # The standalone writer binds its Flight socket only after bootstrap.
-    check([
-        (["writer"], [50061], None),
-        (["router"], [3000, 50053], 3000),
-        (["acceptor"], [4317, 4318], 4318),
-    ])
-    check([monolith, (["acceptor", "--grpc-port", "14317", "--http-port", "14318",
-                       "--wal-dir", ".data/extra-acceptor"], [14317, 14318], 14318)])
+    layouts = {
+        "monolithic": [monolith],
+        # Standalone Flight servers bind their sockets only after bootstrap.
+        "microservices": [
+            (["writer"], [50061], None),
+            (["router"], [3000, 50053], 3000),
+            (["acceptor"], [4317, 4318], 4318),
+            (["querier"], [50054], None),
+            (["compactor"], [50055, 9091], 9091),
+            (["mcp"], [8228], None),
+        ],
+        "hybrid": [monolith, (["acceptor", "--grpc-port", "14317", "--http-port", "14318",
+                               "--wal-dir", ".data/extra-acceptor"], [14317, 14318], 14318)],
+    }
+    for name in sys.argv[2:] or layouts:
+        check(layouts[name])
+        print(f"{name} layout is ready", flush=True)

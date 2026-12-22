@@ -104,8 +104,11 @@ Builds:
 ## Deployment checks
 
 Run `python3 scripts/check-deployments.py target/debug/signaldb` to check
-startup in monolithic, microservice and hybrid layouts. The nightly database
-and deployment matrix runs these checks on Linux and macOS. For ingest,
+startup in monolithic, microservice and hybrid layouts. To check only some
+layouts, add their names: `monolithic`, `microservices` or `hybrid`. The script
+fails if a service exits early or never becomes ready. The nightly database and
+deployment matrix runs all three layouts on Linux and macOS, and the
+**Deployment Test (microservices)** CI job runs the microservice layout. For ingest,
 query and compaction checks, use the [journey suite](#ingest-and-operations-journeys).
 
 ## Quick Reference

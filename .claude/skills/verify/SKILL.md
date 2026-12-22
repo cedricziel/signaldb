@@ -122,6 +122,9 @@ The test starts the binary in a fresh directory without a config or SignalDB
 environment overrides. It uses the generated default tenant key to ingest an
 OTLP log, checks the matching Query IR row, then stops the process.
 
+For a change to standalone service startup, also run
+`python3 scripts/check-deployments.py target/ci-test/signaldb microservices`.
+
 ### Query IR (first-party read path)
 
 ```bash
