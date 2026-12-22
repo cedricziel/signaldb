@@ -1230,18 +1230,14 @@ const metricNamesMismatchRoutes: JsonRoute[] = [
   {
     match: "/api/v1/schema/entities",
     body: {
-      hits: [
-        serviceEntity,
-      ],
+      hits: [serviceEntity],
     },
   },
   {
     match: "/api/v1/schema/entities/service",
     body: {
       key: "service",
-      hits: [
-        serviceEntity,
-      ],
+      hits: [serviceEntity],
     },
   },
   {
@@ -1317,4 +1313,53 @@ export const MapViewNodeCap: Story = {
   render: () => (
     <CatalogPage state={catalogMapState} routes={catalogMapCappedRoutes} />
   ),
+};
+
+const historyRoutes: JsonRoute[] = [
+  {
+    match: "/api/v1/query",
+    bodyFor: (request) => ({
+      result: "metadata",
+      metadata: {
+        kind: "entities",
+        truncated: false,
+        entities:
+          (request as { from: string }).from === "logs"
+            ? [
+                {
+                  entity_type: "process",
+                  identity: {
+                    "process.pid": 42,
+                    "process.creation.time": "2026-09-10T12:00:00Z",
+                  },
+                  descriptive: { "process.title": "checkout-worker" },
+                  first_seen: 1789041600000000,
+                  last_seen: 1789042200000000,
+                  resource_identity: "checkout-worker",
+                },
+                {
+                  entity_type: "service",
+                  identity: { "service.name": "checkout" },
+                  descriptive: { "service.version": "2.1.0" },
+                  first_seen: 1789041600000000,
+                  last_seen: 1789042800000000,
+                  resource_identity: "checkout",
+                },
+              ]
+            : [],
+      },
+    }),
+  },
+];
+
+export const History: Story = {
+  render: () => (
+    <CatalogPage
+      state={{ ...DEFAULT_STATE, signal: "catalog", catalogView: "history" }}
+      routes={historyRoutes}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    await within(canvasElement).findByText(/checkout-worker/);
+  },
 };
