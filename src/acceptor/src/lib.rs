@@ -1064,6 +1064,7 @@ pub async fn serve_otlp_http_on(
     // Create Prometheus handler with shared resources
     let prometheus_handler = Arc::new(
         PrometheusHandler::new(config.flight_transport.clone(), config.wal_manager.clone())
+            .with_body_limit(config.max_request_body_bytes)
             .with_retry_dedup(config.retry_dedup.clone())
             .with_rate_limiter(config.rate_limiter.clone())
             .with_storage_quota(config.storage_usage.clone()),
@@ -1134,10 +1135,6 @@ pub async fn serve_otlp_http_on(
             config.rate_limiter.clone(),
             config.storage_usage.clone(),
         ))
-        .merge(prometheus_router(
-            config.authenticator.clone(),
-            prometheus_handler,
-        ))
         .merge(profiles_http_router(
             config.authenticator.clone(),
             profile_handler,
@@ -1150,7 +1147,12 @@ pub async fn serve_otlp_http_on(
         // this crate) simply never sees one.
         .layer(Extension(config.type_snapshots.clone()));
 
-    let app = with_http_transport_limits(app, config.max_request_body_bytes);
+    // The OTLP decompressor rejects Content-Encoding: snappy before the
+    // remote_write handler can decode its block-format protobuf.
+    let remote_write = prometheus_router(config.authenticator.clone(), prometheus_handler).layer(
+        axum::extract::DefaultBodyLimit::max(config.max_request_body_bytes),
+    );
+    let app = with_http_transport_limits(app, config.max_request_body_bytes).merge(remote_write);
 
     // Browser telemetry export is cross-origin (UI on the router, ingest on
     // the acceptor), so CORS is mounted outermost, unconditionally — it must

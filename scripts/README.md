@@ -2,6 +2,19 @@
 
 Utility scripts for development and operations.
 
+## Ingest journeys
+
+Run `scripts/journeys/run.sh target/debug/signaldb` with Python 3.11 or newer,
+`venv` and pip. Leave the monolith's default ports free. The script installs
+the test clients in a temporary environment and starts the binary in a fresh
+directory with SQLite and local storage.
+
+The test provisions two tenants, datasets and API keys over HTTP. It sends
+OTLP logs and metrics over gRPC and HTTP, traces over HTTP and Prometheus
+remote_write samples. Tempo, Loki and Prometheus compatibility queries verify
+the external clients' results and tenant isolation. CI runs it against the
+same release binary as the live Explore suite.
+
 ## Development Scripts
 
 ### `run-dev.sh` - Local Development Runner

@@ -24,6 +24,7 @@ dependencies = [
  "prost",
  "serde",
  "serde_json",
+ "snap",
  "tempfile",
  "tokio",
  "tokio-stream",
