@@ -91,6 +91,7 @@ nav:
           - architecture/decisions/04-router-advertisement.md
           - architecture/decisions/attribute-explorability.md
           - architecture/decisions/compactor-phase3-orphan-cleanup.md
+          - architecture/decisions/iceberg-compatibility.md
           - architecture/decisions/users-tenant-membership.md
   - Contributing:
       - contributing/rust.md
