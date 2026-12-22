@@ -8,6 +8,9 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn test_ingester_operations() {
+    if !common::testing::docker_available().await {
+        return;
+    }
     let container = start_container_with_retry(Postgres::default).await;
 
     let port = container.get_host_port_ipv4(5432).await.unwrap();
@@ -55,6 +58,9 @@ async fn test_ingester_operations() {
 
 #[tokio::test]
 async fn test_shard_operations() {
+    if !common::testing::docker_available().await {
+        return;
+    }
     let container = start_container_with_retry(Postgres::default).await;
 
     let port = container.get_host_port_ipv4(5432).await.unwrap();
@@ -132,6 +138,9 @@ async fn schema_registry_round_trips_on_postgres() {
     use common::schema_registry::{RegistrySource, SchemaResolver};
     use schema_model::RegistryDocument;
 
+    if !common::testing::docker_available().await {
+        return;
+    }
     let container = start_container_with_retry(Postgres::default).await;
     let port = container.get_host_port_ipv4(5432).await.unwrap();
     let dsn = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
@@ -180,6 +189,9 @@ async fn schema_registry_round_trips_on_postgres() {
 /// (change: oidc-login, task 1.1/1.2).
 #[tokio::test]
 async fn users_support_nullable_password_and_oidc_identity_on_postgres() {
+    if !common::testing::docker_available().await {
+        return;
+    }
     let container = start_container_with_retry(Postgres::default).await;
     let port = container.get_host_port_ipv4(5432).await.unwrap();
     let dsn = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
@@ -225,6 +237,9 @@ async fn users_support_nullable_password_and_oidc_identity_on_postgres() {
 /// task 1.3/1.4).
 #[tokio::test]
 async fn tenant_memberships_are_source_aware_on_postgres() {
+    if !common::testing::docker_available().await {
+        return;
+    }
     let container = start_container_with_retry(Postgres::default).await;
     let port = container.get_host_port_ipv4(5432).await.unwrap();
     let dsn = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
@@ -294,6 +309,9 @@ async fn tenant_memberships_are_source_aware_on_postgres() {
 /// (change: oidc-login migration plan).
 #[tokio::test]
 async fn postgres_migration_from_pre_oidc_schema_preserves_data() {
+    if !common::testing::docker_available().await {
+        return;
+    }
     let container = start_container_with_retry(Postgres::default).await;
     let port = container.get_host_port_ipv4(5432).await.unwrap();
     let dsn = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");

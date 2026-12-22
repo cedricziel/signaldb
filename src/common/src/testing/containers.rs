@@ -14,6 +14,25 @@ use testcontainers_modules::testcontainers::{
     ContainerAsync, ContainerRequest, Image, TestcontainersError,
 };
 
+/// Optional local container tests may skip only before starting the image.
+/// In CI, a missing daemon is an infrastructure failure.
+pub async fn docker_available() -> bool {
+    use testcontainers_modules::testcontainers::core::client::docker_client_instance;
+    let reason = match docker_client_instance().await {
+        Ok(client) => match client.ping().await {
+            Ok(_) => return true,
+            Err(error) => error.to_string(),
+        },
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        std::env::var_os("CI").is_none(),
+        "Docker unavailable in CI: {reason}"
+    );
+    eprintln!("Skipping container test: Docker unavailable: {reason}");
+    false
+}
+
 const MAX_ATTEMPTS: u32 = 3;
 
 fn is_retryable(err: &TestcontainersError) -> bool {

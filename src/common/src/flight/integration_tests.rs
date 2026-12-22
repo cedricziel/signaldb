@@ -508,6 +508,9 @@ async fn test_service_discovery_across_transports() {
 
 #[tokio::test]
 async fn test_flight_transport_with_postgres_catalog() {
+    if !crate::testing::docker_available().await {
+        return;
+    }
     let (config, _postgres_container) = create_test_postgres_config().await;
 
     let bootstrap =

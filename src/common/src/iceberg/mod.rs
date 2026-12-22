@@ -647,6 +647,9 @@ mod postgres_catalog_tests {
     /// lazily-connected pool.
     #[tokio::test]
     async fn postgres_catalog_creates_namespace_and_table() {
+        if !crate::testing::docker_available().await {
+            return;
+        }
         let (dsn, _container) = start_postgres_container().await;
 
         let catalog =
@@ -684,6 +687,9 @@ mod postgres_catalog_tests {
     /// backend.
     #[tokio::test]
     async fn concurrent_commit_from_a_second_catalog_reports_conflict_on_postgres() {
+        if !crate::testing::docker_available().await {
+            return;
+        }
         let (dsn, _container) = start_postgres_container().await;
         let object_store = ObjectStoreBuilder::memory();
 

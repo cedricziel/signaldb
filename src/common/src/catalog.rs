@@ -8528,7 +8528,10 @@ mod multi_tenancy_tests {
     #[tokio::test]
     async fn test_api_key_lifecycle() {
         let catalog = Catalog::new("sqlite::memory:").await.unwrap();
+        assert_api_key_lifecycle(&catalog).await;
+    }
 
+    pub(super) async fn assert_api_key_lifecycle(catalog: &Catalog) {
         // Create a tenant first
         catalog
             .upsert_tenant("acme", "Acme Corp", Some("production"), "config")
@@ -9865,13 +9868,38 @@ mod postgres_dataset_ids_tests {
     }
 
     #[tokio::test]
+    async fn oauth_client_round_trips_and_unknown_is_none_on_postgres() {
+        if !crate::testing::docker_available().await {
+            return;
+        }
+        let (catalog, _container) = postgres_catalog().await;
+        super::oauth_storage_tests::assert_oauth_client_round_trips_and_unknown_is_none(&catalog)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_api_key_lifecycle_on_postgres() {
+        if !crate::testing::docker_available().await {
+            return;
+        }
+        let (catalog, _container) = postgres_catalog().await;
+        super::multi_tenancy_tests::assert_api_key_lifecycle(&catalog).await;
+    }
+
+    #[tokio::test]
     async fn revoke_oidc_sessions_matches_issuer_sid_and_subject_on_postgres() {
+        if !crate::testing::docker_available().await {
+            return;
+        }
         let (catalog, _container) = postgres_catalog().await;
         super::user_membership_tests::assert_revoke_oidc_sessions_matrix(&catalog).await;
     }
 
     #[tokio::test]
     async fn postgres_catalog_init_adds_oidc_sid_and_subject_columns_to_populated_user_sessions() {
+        if !crate::testing::docker_available().await {
+            return;
+        }
         let (catalog, _container) = postgres_catalog().await;
         let user = catalog
             .create_user("pg-sid@example.com", None, Some("hash"), false)
@@ -9929,6 +9957,9 @@ mod postgres_dataset_ids_tests {
 
     #[tokio::test]
     async fn multi_element_dataset_ids_round_trip_on_postgres() {
+        if !crate::testing::docker_available().await {
+            return;
+        }
         let (catalog, _container) = postgres_catalog().await;
         catalog
             .upsert_tenant("acme", "Acme", Some("production"), "database")
@@ -9970,6 +10001,9 @@ mod postgres_dataset_ids_tests {
     /// `dataset_id` column on `api_keys`.
     #[tokio::test]
     async fn fresh_postgres_catalog_never_has_legacy_dataset_id_column() {
+        if !crate::testing::docker_available().await {
+            return;
+        }
         let (catalog, _container) = postgres_catalog().await;
         let Catalog::Postgres(pool) = &catalog else {
             panic!("expected a Postgres catalog");
@@ -9985,6 +10019,9 @@ mod postgres_dataset_ids_tests {
     /// already-migrated pool is a no-op: no error, column stays absent.
     #[tokio::test]
     async fn postgres_catalog_init_drops_legacy_dataset_id_column_and_preserves_row_data() {
+        if !crate::testing::docker_available().await {
+            return;
+        }
         let (pool, _container) = raw_postgres_pool().await;
 
         // Seed the pre-this-change schema directly, bypassing
@@ -10076,6 +10113,9 @@ mod postgres_dataset_ids_tests {
     #[tokio::test]
     async fn postgres_catalog_init_backfills_dataset_ids_before_dropping_legacy_column_with_no_intermediate_boot()
      {
+        if !crate::testing::docker_available().await {
+            return;
+        }
         let (pool, _container) = raw_postgres_pool().await;
 
         // Seed the pre-#1475 schema: dataset_id exists, dataset_ids does not.
@@ -10289,6 +10329,9 @@ mod postgres_dataset_ids_tests {
     /// via `ADD COLUMN IF NOT EXISTS`, even against populated tables.
     #[tokio::test]
     async fn postgres_catalog_init_adds_tenant_grants_column_to_populated_oauth_tables() {
+        if !crate::testing::docker_available().await {
+            return;
+        }
         let (pool, _container) = raw_postgres_pool().await;
         seed_pre_migration_oauth_tables_postgres(&pool).await;
 
@@ -10325,6 +10368,9 @@ mod postgres_dataset_ids_tests {
     /// idempotent on Postgres, and every pre-existing row's data survives.
     #[tokio::test]
     async fn postgres_catalog_init_drops_tenant_id_not_null_and_preserves_row_data() {
+        if !crate::testing::docker_available().await {
+            return;
+        }
         let (pool, _container) = raw_postgres_pool().await;
         seed_pre_migration_oauth_tables_postgres(&pool).await;
 
@@ -10368,6 +10414,9 @@ mod postgres_dataset_ids_tests {
     /// (task 1.5/1.6).
     #[tokio::test]
     async fn postgres_catalog_init_backfills_tenant_grants_from_legacy_columns() {
+        if !crate::testing::docker_available().await {
+            return;
+        }
         let (pool, _container) = raw_postgres_pool().await;
         seed_pre_migration_oauth_tables_postgres(&pool).await;
 
@@ -12500,6 +12549,10 @@ mod oauth_storage_tests {
     #[tokio::test]
     async fn oauth_client_round_trips_and_unknown_is_none() {
         let (catalog, _user, _tenant) = catalog_with_principal().await;
+        assert_oauth_client_round_trips_and_unknown_is_none(&catalog).await;
+    }
+
+    pub(super) async fn assert_oauth_client_round_trips_and_unknown_is_none(catalog: &Catalog) {
         let redirects = vec!["https://claude.ai/cb".to_string()];
         let stored = catalog
             .register_oauth_client(
