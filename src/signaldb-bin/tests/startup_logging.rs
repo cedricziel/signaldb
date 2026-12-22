@@ -124,14 +124,27 @@ fn stop_after_startup(
     ready: &str,
     hold: Option<u16>,
 ) -> String {
+    stop_after_startup_with_env(signal, args, config, &[], ready, hold)
+}
+
+/// `{work}` in `config` and `env` values stands for the working directory.
+#[cfg(unix)]
+fn stop_after_startup_with_env(
+    signal: &str,
+    args: &[&str],
+    config: &str,
+    env: &[(&str, &str)],
+    ready: &str,
+    hold: Option<u16>,
+) -> String {
     use std::time::{Duration, Instant};
     // `docker stop` kills the container this long after SIGTERM.
     const DOCKER_GRACE: Duration = Duration::from_secs(10);
     let _ports = reserve_ports();
     let work = tempfile::tempdir().unwrap();
+    let in_work = |value: &str| value.replace("{work}", work.path().to_str().unwrap());
     if !config.is_empty() {
-        let config = config.replace("{work}", work.path().to_str().unwrap());
-        std::fs::write(work.path().join("signaldb.toml"), config).unwrap();
+        std::fs::write(work.path().join("signaldb.toml"), in_work(config)).unwrap();
     }
     let path = work.path().join("startup.log");
     let file = std::fs::File::create(&path).unwrap();
@@ -142,6 +155,7 @@ fn stop_after_startup(
         .envs(std::env::vars_os().filter(|(key, _)| key == "LLVM_PROFILE_FILE"))
         .env("RUST_LOG", "info")
         .env("COMPACTOR_FLIGHT_ADDR", "127.0.0.1:0")
+        .envs(env.iter().map(|(key, value)| (key, in_work(value))))
         .stdout(file.try_clone().unwrap())
         .stderr(file)
         .spawn()
@@ -267,6 +281,39 @@ fn sigterm_stops_every_standalone_service_cleanly() {
         let args: Vec<_> = args.split(' ').collect();
         let output = stop_after_startup("TERM", &args, STANDALONE_CONFIG, ready, None);
         for line in stopped {
+            assert!(
+                output.contains(line),
+                "{args:?} did not log {line:?}: {output}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn compactor_reads_the_environment_without_a_config_file() {
+    let env = [
+        ("SIGNALDB_DATABASE_DSN", "sqlite://registry.db"),
+        ("SIGNALDB_DISCOVERY_DSN", "sqlite://registry.db"),
+        ("SIGNALDB_STORAGE_DSN", "file://{work}/storage"),
+        ("SIGNALDB__SCHEMA__CATALOG_TYPE", "sql"),
+        ("SIGNALDB__SCHEMA__CATALOG_URI", "sqlite://catalog.db"),
+        ("SIGNALDB__COMPACTOR__METRICS_ADDR", ""),
+        ("SIGNALDB__COMPACTOR__TICK_INTERVAL", "7m"),
+        ("SIGNALDB__COMPACTOR__RETENTION__DRY_RUN", "true"),
+    ];
+    // Like the other services, a missing --config file is not an error.
+    for args in [
+        &["compactor"][..],
+        &["compactor", "--config", "missing.toml"],
+    ] {
+        let output =
+            stop_after_startup_with_env("TERM", args, "", &env, "Compactor service running", None);
+        for line in [
+            "tick interval: 420s",
+            "check_interval: 3600s, dry_run: true",
+            "observability HTTP endpoint disabled",
+        ] {
             assert!(
                 output.contains(line),
                 "{args:?} did not log {line:?}: {output}"

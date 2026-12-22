@@ -32,6 +32,8 @@ Compactor lifecycle configuration is located in the `[compactor]` section of `si
 2. `signaldb.toml` configuration file
 3. Default values (lowest priority)
 
+A configuration file is optional. Without one, or when the `--config` path does not exist, the compactor uses the defaults plus environment variables, like the other services. Earlier versions of `signaldb compactor` ignored `SIGNALDB_*` variables in that case and exited at startup. A deployment configured only through the environment therefore starts compaction, 30-day retention, and orphan cleanup when you upgrade. Check the [retention periods](#retention-configuration) first, or set `SIGNALDB__COMPACTOR__RETENTION__DRY_RUN=true` to log what retention would delete.
+
 **Configuration Files:**
 
 - **Production:** `/etc/signaldb/signaldb.toml`

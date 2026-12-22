@@ -9,8 +9,7 @@
 use crate::service::CompactorService;
 use anyhow::{Context, Result};
 use common::catalog_manager::CatalogManager;
-use common::cli::CommonArgs;
-use common::config::Configuration;
+use common::cli::{CommonArgs, utils};
 use common::service_bootstrap::{ServiceBootstrap, ServiceType};
 use common::shutdown::ShutdownSignal;
 use std::sync::Arc;
@@ -19,9 +18,8 @@ use tonic::transport::Server;
 /// Command-line arguments of the `compactor` subcommand (`signaldb compactor`).
 ///
 /// The compactor has no service-specific flags: its configuration comes from
-/// the shared `--config` option (default `signaldb.toml`), listen addresses
-/// from `COMPACTOR_FLIGHT_ADDR`, and everything else from the `[compactor]`
-/// section of the configuration.
+/// the shared `--config` option (default `signaldb.toml`) and `SIGNALDB_*`
+/// environment variables, and its Flight address from `COMPACTOR_FLIGHT_ADDR`.
 #[derive(clap::Args, Debug, Default)]
 pub struct Args {}
 
@@ -35,21 +33,7 @@ pub async fn run(common: &CommonArgs, _args: Args) -> Result<()> {
         )
         .init();
 
-    // Load configuration: the shared --config option, defaulting to
-    // signaldb.toml; a missing file falls back to defaults (env overrides
-    // still apply), as the standalone compactor always did.
-    let config_path = common
-        .config
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("signaldb.toml"));
-    let config = if config_path.exists() {
-        Configuration::load_from_path(&config_path).context("Failed to load configuration")?
-    } else {
-        tracing::info!("Configuration file not found, using defaults");
-        Configuration::default()
-    };
-    // Publish to the process-global for readers without a config handle.
-    let _ = common::config::CONFIG.set(config.clone());
+    let config = utils::load_config(common.config.as_ref())?;
 
     // Standalone services need shared discovery/catalog backends; the
     // in-memory defaults only make sense in monolithic mode (issue #554).
