@@ -1295,6 +1295,12 @@ impl WalProcessor {
         let (already_committed, remaining): (Vec<_>, Vec<_>) = exemplar_entries
             .into_iter()
             .partition(|(id, _)| committed.contains(id));
+        if !already_committed.is_empty() {
+            exemplars_writer
+                .replay_entities(already_committed.iter().map(|(_, b)| b.clone()))
+                .await
+                .map_err(transient)?;
+        }
         if remaining.is_empty() {
             return Ok(());
         }
@@ -1407,6 +1413,7 @@ impl WalProcessor {
                 source: e,
             })?;
         let mut already_committed_ids = Vec::new();
+        let mut replayed = Vec::new();
         let mut fresh = Vec::new();
         for (entry_id, batch) in entries {
             if committed.contains(&entry_id) {
@@ -1421,11 +1428,20 @@ impl WalProcessor {
                     "Skipping re-insert of WAL entry already committed to Iceberg"
                 );
                 already_committed_ids.push(entry_id);
+                replayed.push(batch);
             } else {
                 fresh.push((entry_id, batch));
             }
         }
         if !already_committed_ids.is_empty() {
+            writer
+                .replay_entities(replayed)
+                .await
+                .map_err(|source| CommitFailure {
+                    kind: CommitFailureKind::Transient,
+                    processed: Vec::new(),
+                    source,
+                })?;
             tracing::info!(
                 skipped = already_committed_ids.len(),
                 table_name = %table_name,

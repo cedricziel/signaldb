@@ -241,6 +241,7 @@ impl LabelColumnReconciliation {
 /// race (issue #538), so any commit path that trusts `commit()`'s return
 /// value can silently lose data -- do not add one.
 pub struct IcebergTableWriter {
+    entity_catalog: Option<Arc<common::catalog::Catalog>>,
     trace_index: Option<Identifier>,
     catalog: Arc<dyn IcebergRustCatalog>,
     table: Table,
@@ -306,6 +307,7 @@ impl IcebergTableWriter {
                 )
             });
         Ok(Self {
+            entity_catalog: catalog_manager.tenant_source().cloned(),
             trace_index,
             catalog,
             table,
@@ -323,6 +325,38 @@ impl IcebergTableWriter {
     pub fn with_type_authority(mut self, type_authority: Arc<TypeAuthority>) -> Self {
         self.type_authority = Some(type_authority);
         self
+    }
+
+    /// Rebuild the metadata of an already committed WAL group after a
+    /// crash between the Iceberg commit and the SQL transaction.
+    pub(crate) async fn replay_entities(
+        &self,
+        batches: impl IntoIterator<Item = RecordBatch>,
+    ) -> Result<()> {
+        let Some(catalog) = &self.entity_catalog else {
+            return Ok(());
+        };
+        let mut resources = common::entity_materialization::Resources::default();
+        for batch in batches {
+            if batch.num_rows() == 0 {
+                continue;
+            }
+            let batch = self.apply_schema_transformation_if_needed(batch)?;
+            let Some(attrs) = string_column(&batch, "resource_attributes") else {
+                continue;
+            };
+            collect_resources(&mut resources, &batch, &parse_json_object_rows(attrs));
+        }
+        let rows = resources.resolve(catalog, &self.tenant_id).await?;
+        catalog
+            .record_entities(
+                &self.tenant_id,
+                &self.dataset_id,
+                self.table.identifier().name(),
+                &rows,
+            )
+            .await?;
+        Ok(())
     }
 
     /// Apply schema transformation if the batch has v1 (wire) schema but the
@@ -768,6 +802,7 @@ impl IcebergTableWriter {
             .map(|f| f.name.clone())
             .collect::<Vec<_>>();
         let mut off_type_counts = OffTypeCounts::new();
+        let mut resources = common::entity_materialization::Resources::default();
         let mut transformed = Vec::new();
         for ((id, batch), parsed) in prepared_batches.into_iter().zip(parsed_containers) {
             let prepared = apply_typed_attribute_containers(
@@ -792,6 +827,11 @@ impl IcebergTableWriter {
                         }
                     }
                     committed_ids.push(id);
+                    if self.entity_catalog.is_some()
+                        && let Some(attrs) = parsed.get("resource_attributes")
+                    {
+                        collect_resources(&mut resources, &batch, attrs);
+                    }
                     transformed.push(batch);
                 }
                 Err(e) => rejected.push((id, e)),
@@ -806,6 +846,10 @@ impl IcebergTableWriter {
                 rejected,
             });
         }
+        let entities = match &self.entity_catalog {
+            Some(catalog) => resources.resolve(catalog, &self.tenant_id).await?,
+            None => Vec::new(),
+        };
         let total_rows: usize = transformed.iter().map(|b| b.num_rows()).sum();
 
         let (batches, attest) = self.order_for_write(transformed, &target_schema);
@@ -874,6 +918,13 @@ impl IcebergTableWriter {
                 );
                 if let Some(scope) = &scope {
                     record_off_type_counts(scope, off_type_counts, &resolved_types).await;
+                }
+                // Leave WAL entries pending on failure. Marker replay repairs
+                // the projection before retiring them without another append.
+                if let Some(catalog) = &self.entity_catalog {
+                    catalog
+                        .record_entities(&self.tenant_id, &self.dataset_id, &table_name, &entities)
+                        .await?;
                 }
                 return Ok(CommitOutcome {
                     committed: committed_ids,
@@ -1114,6 +1165,35 @@ type ParsedRows = Vec<Option<serde_json::Map<String, serde_json::Value>>>;
 /// reused for both key collection and placement so a row's JSON is parsed
 /// only once.
 type ParsedContainerRows = HashMap<String, ParsedRows>;
+
+/// Use the pre-placement JSON to preserve typed identity values. The final
+/// Arrow batch supplies the exact event time and resource key stored on disk.
+fn collect_resources(
+    resources: &mut common::entity_materialization::Resources,
+    batch: &RecordBatch,
+    rows: &ParsedRows,
+) {
+    use datafusion::arrow::array::{TimestampMicrosecondArray, TimestampNanosecondArray};
+    let Some(ids) = string_column(batch, "resource_identity") else {
+        return;
+    };
+    let Some(times) = batch.column_by_name("timestamp") else {
+        return;
+    };
+    let times = if let Some(micros) = times.as_any().downcast_ref::<TimestampMicrosecondArray>() {
+        micros.clone()
+    } else if let Some(nanos) = times.as_any().downcast_ref::<TimestampNanosecondArray>() {
+        nanos.iter().map(|t| t.map(|n| n / 1000)).collect()
+    } else {
+        return;
+    };
+    for ((id, time), attrs) in ids.iter().zip(times.iter()).zip(rows) {
+        if let (Some(id), Some(time), Some(attrs)) = (id, time, attrs) {
+            let attrs = common::schema::resource_identity::resource_attributes(attrs);
+            resources.observe(id, attrs, time);
+        }
+    }
+}
 
 /// A typed-attribute key's [`ObservedKind`] and (resource, scope) schema
 /// urls at its first occurrence in a call's batches.
@@ -2128,6 +2208,7 @@ mod tests {
         dataset_id: &str,
     ) -> IcebergTableWriter {
         IcebergTableWriter {
+            entity_catalog: catalog_manager.tenant_source().cloned(),
             trace_index: None,
             catalog: catalog_manager.catalog(),
             table,
@@ -2427,6 +2508,54 @@ mod tests {
                 .contains_key(INDEXED)
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn entity_materialization_publishes_committed_resources_only() {
+        let (authority, catalog) = test_type_authority().await;
+        let manager = create_test_catalog_manager()
+            .await
+            .with_tenant_source(Arc::new(catalog.clone()));
+        let table = create_typed_traces_table(&manager, "typed-tenant", "local", false).await;
+        let mut writer =
+            writer_for(&manager, table, "typed-tenant", "local").with_type_authority(authority);
+        let batch = wire_trace_batch(1, vec![]);
+        let outcome = writer
+            .append_batches_with_marker("entities", vec![(uuid::Uuid::new_v4(), batch)])
+            .await
+            .unwrap();
+        assert_eq!(outcome.committed.len(), 1);
+        let rows = catalog
+            .list_entities("typed-tenant", "local", "traces", Some("service"), 2)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].identity,
+            serde_json::json!({"service.name":"checkout-svc"})
+        );
+        assert_eq!(rows[0].last_seen, 1_700_000_000_000_000);
+        catalog
+            .expire_entities("typed-tenant", "local", "traces", i64::MAX)
+            .await
+            .unwrap();
+        writer
+            .replay_entities([wire_trace_batch(1, vec![])])
+            .await
+            .unwrap();
+        let recovered = catalog
+            .list_entities("typed-tenant", "local", "traces", Some("service"), 2)
+            .await
+            .unwrap();
+        assert_eq!(recovered, rows);
+        let batches = scan_batches(&writer.table).await;
+        assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
+        assert_eq!(
+            rows[0].resource_identity,
+            string_column(&batches[0], "resource_identity")
+                .unwrap()
+                .value(0)
+        );
     }
 
     #[tokio::test]
@@ -2963,8 +3092,10 @@ mod tests {
     /// land with typed list columns and typed attribute containers.
     #[tokio::test]
     async fn wide_metrics_and_exemplars_commit_with_typed_lists_and_attributes() {
-        let catalog_manager = create_test_catalog_manager().await;
-        let (type_authority, _sql_catalog) = test_type_authority().await;
+        let (type_authority, sql_catalog) = test_type_authority().await;
+        let catalog_manager = create_test_catalog_manager()
+            .await
+            .with_tenant_source(Arc::new(sql_catalog.clone()));
         let batch = wire_histogram_metric_batch();
 
         let mut metrics_writer = IcebergTableWriter::new(
@@ -2997,6 +3128,21 @@ mod tests {
             .unwrap();
         assert!(outcome.rejected.is_empty(), "{:?}", outcome.rejected);
 
+        let rows = sql_catalog
+            .list_entities(
+                "wide-metrics-tenant",
+                "local",
+                "metrics",
+                Some("service"),
+                2,
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].identity,
+            serde_json::json!({"service.name":"checkout"})
+        );
         let metrics_batches = scan_batches(&metrics_writer.table).await;
         let metrics_batch = metrics_batches
             .iter()

@@ -863,14 +863,11 @@ pub fn transform_logs_v1_to_iceberg(batch: RecordBatch, labels: &[String]) -> Re
                         }
                         let json_str = str_array.value(i);
                         match serde_json::from_str::<serde_json::Value>(json_str) {
-                            Ok(v) => {
-                                if let Some(attrs) = v.get("attributes") {
-                                    Some(attrs.to_string())
-                                } else {
-                                    Some(json_str.to_string())
-                                }
-                            }
-                            Err(_) => Some(json_str.to_string()),
+                            Ok(serde_json::Value::Object(obj)) => serde_json::to_string(
+                                common::schema::resource_identity::resource_attributes(&obj),
+                            )
+                            .ok(),
+                            Ok(_) | Err(_) => Some(json_str.to_string()),
                         }
                     })
                     .collect();
@@ -1208,11 +1205,8 @@ fn extract_resource_context(resource_json: Option<&str>) -> ResourceContext {
         };
     };
 
-    let resource_attributes = if obj.get("attributes").is_some() {
-        serialize_json(obj.get("attributes"))
-    } else {
-        Some(resource_json.to_string())
-    };
+    let resource_attributes =
+        serde_json::to_string(common::schema::resource_identity::resource_attributes(&obj)).ok();
 
     ResourceContext {
         // Never `None`: the Iceberg `service_name` column is non-nullable and
@@ -3033,6 +3027,32 @@ mod tests {
             assert_eq!(
                 value, expected_value,
                 "key {key} routed to the wrong column"
+            );
+        }
+    }
+
+    #[test]
+    fn entity_materialization_keeps_flat_resources_with_an_attributes_key() {
+        let resource = r#"{"attributes":{"nested":"value"},"service.name":"checkout"}"#;
+        let batch = make_log_flight_batch_with_attrs(
+            &[1],
+            &[1],
+            vec![Some(resource)],
+            vec![None],
+            vec![None],
+        );
+        let logs = transform_logs_v1_to_iceberg(batch, &[]).unwrap();
+        let metrics = transform_metrics_to_wide(metrics_v1_batch(Some(resource)), &[]).unwrap();
+        for batch in [logs, metrics] {
+            let resource_column = batch
+                .column_by_name("resource_attributes")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap();
+            assert_eq!(
+                resource_identity_from_json(resource_column.value(0)),
+                resource_identity_from_json(resource)
             );
         }
     }
