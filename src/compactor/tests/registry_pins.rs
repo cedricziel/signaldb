@@ -27,7 +27,8 @@ fn registry_yaml() -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
-/// Prometheus counter name → the attribute names its registry group declares.
+/// Prometheus counter name → the attribute names its registry group declares,
+/// for the compactor's metrics. The registry also declares other services'.
 ///
 /// Walks each `type: metric` group from its `metric_name:` to the start of the
 /// next group, collecting every `- id:`/`- ref:` under it.
@@ -43,7 +44,9 @@ fn declared_metrics(yaml: &str) -> BTreeMap<String, BTreeSet<String>> {
             metrics.insert(name, attrs);
         }
         if let Some(name) = trimmed.strip_prefix("metric_name: ") {
-            current = Some((prometheus_counter_name(name.trim()), BTreeSet::new()));
+            current = name
+                .starts_with("compactor.")
+                .then(|| (prometheus_counter_name(name.trim()), BTreeSet::new()));
         } else if let Some((_, attrs)) = current.as_mut() {
             for prefix in ["- ref: ", "- id: "] {
                 if let Some(attr) = trimmed.strip_prefix(prefix) {
