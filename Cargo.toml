@@ -260,7 +260,7 @@ dashmap = "6.2"
 rustc-hash = "2.1"
 # Bounded, LRU-evicting cache (change: github-app-source-context, the
 # source-context snippet cache).
-lru = "0.18"
+lru = "0.19"
 
 testcontainers-modules = { version = "0.16", features = ["postgres", "kafka", "minio", "http_wait"] }
 tempfile = "3.20.0"
