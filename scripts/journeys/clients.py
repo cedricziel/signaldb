@@ -5,6 +5,7 @@ import json
 import socket
 import subprocess
 import time
+from contextlib import asynccontextmanager, contextmanager
 
 import httpx
 from mcp import ClientSession
@@ -75,7 +76,8 @@ def check_cli(binary, env, headers, number, trace_id, now):
         )
 
 
-async def check_mcp(port, headers, number, trace_id, now):
+@asynccontextmanager
+async def mcp_session(port, headers):
     async with (
         asyncio.timeout(45),
         httpx.AsyncClient(headers=headers, trust_env=False) as client,
@@ -90,6 +92,11 @@ async def check_mcp(port, headers, number, trace_id, now):
         ClientSession(read, write) as session,
     ):
         await session.initialize()
+        yield session
+
+
+async def check_mcp(port, headers, number, trace_id, now):
+    async with mcp_session(port, headers) as session:
         for language, tool, args in queries(now):
             reply = await session.call_tool(
                 tool,
@@ -104,8 +111,8 @@ async def check_mcp(port, headers, number, trace_id, now):
             verify(language, json.loads(reply.content[0].text), number, trace_id)
 
 
-def check_clients(binary, work, env, client, now):
-    check_cli(binary, env, *client, now)
+@contextmanager
+def mcp_sidecar(binary, work, env):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -121,6 +128,12 @@ def check_clients(binary, work, env, client, now):
                         break
                 except ConnectionRefusedError:
                     time.sleep(0.1)
-            asyncio.run(check_mcp(port, *client, now))
+            yield port
         finally:
             sidecar.terminate()
+
+
+def check_clients(binary, work, env, client, now):
+    check_cli(binary, env, *client, now)
+    with mcp_sidecar(binary, work, env) as port:
+        asyncio.run(check_mcp(port, *client, now))
