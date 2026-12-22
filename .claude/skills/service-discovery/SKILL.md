@@ -14,7 +14,7 @@ sources:
 Read `docs/architecture/service-discovery.md` for the full design:
 capability-based routing table, the `ingesters`/`shards`/`shard_owners`
 catalog schema (plus the multi-tenancy, user-identity, `attribute_stats`,
-`attribute_value_stats`, `attribute_types`, and `schema_registries` tables
+`attribute_value_stats`, `attribute_types`, `entity_instances`, and `schema_registries` tables
 sharing the same database), the ServiceBootstrap registration/heartbeat/reaper
 sequence, on-disk SQLite pool sizing and busy retries, and the
 connection-pooling + round-robin discovery mechanics (the acceptor→writer

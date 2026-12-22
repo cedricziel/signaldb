@@ -9,6 +9,7 @@ pub mod config;
 pub mod datafusion_runtime;
 pub mod discovery;
 pub mod endpoints;
+pub mod entity_materialization;
 pub mod error;
 pub mod eval_sets;
 pub mod evals;

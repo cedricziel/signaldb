@@ -149,6 +149,33 @@ The resolution chain in `Configuration::get_dataset_storage_config()` (`src/comm
 
 The Querier registers per-dataset object stores with DataFusion's runtime environment so it can read Parquet files from whichever backend each dataset uses.
 
+## Entity history
+
+The SQL catalog stores `entity_instances` in SQLite or PostgreSQL. The
+primary key scopes a registry entity type and a canonical digest of its
+identifying attributes to a tenant, dataset and physical source. Keeping
+sources separate lets the router enforce signal read grants and the
+compactor apply each table's retention cutoff independently. The table
+stores the typed identity and description as JSON. It never combines
+independent per-key statistics to invent an instance.
+
+Writers reduce each commit by resource digest, then by complete identity.
+They use the tenant's preferred registry definition for each name. Missing,
+null or empty identifying values and types without declared identifiers
+produce no instance. A resource can describe multiple entities. The
+`resource_identity` on an instance identifies its latest resource snapshot.
+Telemetry keeps its typed resource maps for historical queries.
+
+The writer verifies the Iceberg WAL marker before publishing history. A
+failed SQL transaction leaves the WAL pending. Replay of a marked entry
+repairs the projection before retiring the entry, without duplicating
+telemetry. An upsert takes the earliest and latest event times and chooses
+the description at the latest time, breaking ties by resource digest.
+Retention removes a source's row once its last observation precedes the
+cutoff. First seen remains the original time while an instance is active.
+Dry runs preserve all rows. See [Entity history](../users/querying-ir.md#entity-history)
+for the metadata read.
+
 ## Iceberg Catalog
 
 ### Catalog Configuration

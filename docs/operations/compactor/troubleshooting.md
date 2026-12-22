@@ -89,6 +89,12 @@ the snapshot chain. Expect the next pass to seed coverage again. A
 
 ## Retention Issues
 
+If a retired entity remains visible in History, check its last sighting
+on each signal and the corresponding retention policy. The time picker
+does not narrow history. A table error containing `Failed to expire entity
+history` means the SQL cleanup failed. Check catalog connectivity and
+the next retention run. A successful partition drop can precede this error.
+
 ### Issue 1: No Partitions Being Dropped
 
 **Symptoms:**

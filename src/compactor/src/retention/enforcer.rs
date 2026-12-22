@@ -347,7 +347,7 @@ impl RetentionEnforcer {
             self.metrics.record_bytes_reclaimed(bytes_reclaimed);
         }
 
-        Ok(build_table_retention_result(
+        let mut result = build_table_retention_result(
             tenant_id,
             dataset_id,
             table_name,
@@ -357,7 +357,23 @@ impl RetentionEnforcer {
             bytes_reclaimed,
             duration_ms,
             snapshot_expiry,
-        ))
+        );
+        if !self.config.dry_run
+            && let Some(catalog) = self.catalog_manager.tenant_source()
+            && let Err(error) = catalog
+                .expire_entities(
+                    tenant_id,
+                    dataset_id,
+                    table_name,
+                    cutoff.cutoff_timestamp.timestamp_micros(),
+                )
+                .await
+        {
+            result
+                .errors
+                .push(format!("Failed to expire entity history: {error}"));
+        }
+        Ok(result)
     }
 
     /// Drop expired partitions based on retention cutoff
@@ -1072,6 +1088,43 @@ mod tests {
             "expected no errors, got {:?}",
             table_result.errors
         );
+    }
+
+    #[tokio::test]
+    async fn entity_materialization_expires_inactive_instances_only_outside_dry_run() {
+        let catalog = Arc::new(common::catalog::Catalog::new_in_memory().await.unwrap());
+        let manager = Arc::new(
+            CatalogManager::new_in_memory()
+                .await
+                .unwrap()
+                .with_tenant_source(catalog.clone()),
+        );
+        manager.ensure_table("t", "d", "logs").await.unwrap();
+        let mut resources = common::entity_materialization::Resources::default();
+        let attrs = serde_json::json!({"service.name":"checkout"});
+        resources.observe("digest", attrs.as_object().unwrap(), 1);
+        let rows = resources.resolve(&catalog, "t").await.unwrap();
+        catalog
+            .record_entities("t", "d", "logs", &rows)
+            .await
+            .unwrap();
+        for dry_run in [true, false] {
+            let mut config = create_test_config();
+            config.dry_run = dry_run;
+            let enforcer =
+                RetentionEnforcer::new(manager.clone(), config, RetentionMetrics::new_mock())
+                    .unwrap();
+            let result = enforcer.enforce_retention("t", "d").await.unwrap();
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+            assert_eq!(
+                catalog
+                    .list_entities("t", "d", "logs", None, 2)
+                    .await
+                    .unwrap()
+                    .len(),
+                usize::from(dry_run)
+            );
+        }
     }
 
     #[tokio::test]

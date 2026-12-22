@@ -2353,6 +2353,29 @@ fn check_describe(doc: &Document) -> Result<Option<&Describe>, IrError> {
             reason,
         });
     }
+    if describe.target == DescribeTarget::Entities {
+        let min = OperatorRegistry::feature_min_version(Feature::Entities);
+        if doc.ir_version < min {
+            return Err(IrError::Invalid(format!(
+                "describe entities requires irVersion {min}"
+            )));
+        }
+        if describe.sample
+            || describe.field.is_some()
+            || describe
+                .entity_type
+                .as_deref()
+                .is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(IrError::Invalid(
+                "describe entities accepts only a nonempty entity_type and limit as options".into(),
+            ));
+        }
+    } else if describe.entity_type.is_some() {
+        return Err(IrError::Invalid(
+            "entity_type requires describe entities".into(),
+        ));
+    }
     match describe.target {
         DescribeTarget::Fields if describe.field.is_some() => {
             return Err(IrError::Invalid(
@@ -3733,13 +3756,13 @@ mod tests {
 
     #[test]
     fn an_unsupported_version_still_reports_the_range() {
-        let err = validate_json(describe_doc(17, json!({ "target": "fields" }))).unwrap_err();
+        let err = validate_json(describe_doc(18, json!({ "target": "fields" }))).unwrap_err();
         assert!(
             matches!(
                 err,
                 IrError::UnsupportedVersion {
-                    found: 17,
-                    max: 16,
+                    found: 18,
+                    max: 17,
                     ..
                 }
             ),

@@ -95,6 +95,10 @@ querier). For each materialized label, the compactor consumes pending hits
 and updates `demote_streak` in one statement. A hit or pin resets the streak.
 Typed promotion tracks demand separately in `attribute_level_stats`.
 
+The writer maintains [entity history](storage-layout.md#entity-history)
+in `entity_instances` in the same SQL database. The router reads that
+table for the authenticated tenant, dataset and signal.
+
 The catalog also holds the
 `attribute_value_stats` table (a bounded per-key sketch of the most frequent
 values with their counts, written by the same analyzer pass and replaced

@@ -28,6 +28,11 @@ JSON bodies, authenticated) — see
 [OTLP/HTTP support](#otlphttp-support) below. Port 4318 also serves
 [Prometheus remote_write](prometheus-remote-write.md).
 
+To populate [entity history](querying-ir.md#entity-history), send all
+identifying attributes together on the OTLP resource. For example, a process
+needs both `process.pid` and `process.creation.time`. Sending them on separate
+log records cannot establish a process identity.
+
 ## Prerequisites
 
 In monolithic mode, wait for `All services started successfully` before sending exports. Ctrl+C gives in-flight OTLP requests up to ten seconds to finish while the writer is still running.

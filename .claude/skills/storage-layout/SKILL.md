@@ -26,6 +26,10 @@ and compression, the WAL directory/segment layout, and live-table schema
 evolution (including why the legacy → typed hop is a drop-and-recreate, not an
 evolution).
 
+For entity history, read the Entity history section before changing writer
+commit ordering. A WAL replay with a committed Iceberg marker still owes
+the idempotent SQL projection before retirement.
+
 Keep the monolith WAL flush runtime alive until both listener groups stop
 and the final flush completes.
 

@@ -9384,6 +9384,13 @@
           "target"
         ],
         "properties": {
+          "entity_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional registry name for the entities target (irVersion 17)."
+          },
           "field": {
             "type": [
               "string",
@@ -9414,6 +9421,7 @@
         "type": "string",
         "description": "What a `describe` stage introspects.",
         "enum": [
+          "entities",
           "fields",
           "values"
         ]
@@ -11152,6 +11160,7 @@
         "type": "string",
         "description": "What a discovery answer is about.",
         "enum": [
+          "entities",
           "sources",
           "fields",
           "values"
@@ -11169,6 +11178,12 @@
           "cost": {
             "$ref": "#/components/schemas/DiscoveryCost",
             "description": "Which tier answered, and how far the answer can be trusted."
+          },
+          "entities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Observation"
+            }
           },
           "fields": {
             "type": "array",
@@ -11398,6 +11413,36 @@
             "type": "string",
             "description": "Always `\"series\"` — a formula document has no other shape.",
             "example": "series"
+          }
+        }
+      },
+      "Observation": {
+        "type": "object",
+        "required": [
+          "entity_type",
+          "identity",
+          "descriptive",
+          "resource_identity",
+          "first_seen",
+          "last_seen"
+        ],
+        "properties": {
+          "descriptive": {},
+          "entity_type": {
+            "type": "string"
+          },
+          "first_seen": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Inclusive event times in Unix microseconds, as stored by Iceberg."
+          },
+          "identity": {},
+          "last_seen": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "resource_identity": {
+            "type": "string"
           }
         }
       },
