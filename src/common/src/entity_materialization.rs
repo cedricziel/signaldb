@@ -151,8 +151,14 @@ macro_rules! with_pool {
 
 impl Catalog {
     pub(crate) async fn init_entities(&self) -> Result<(), sqlx::Error> {
+        // Existing SQLite tables make the DDL read-only. Reserve the WAL
+        // writer before reading so seeding cannot upgrade a stale snapshot.
+        let begin = match self {
+            Catalog::Sqlite(_) => "BEGIN IMMEDIATE",
+            Catalog::Postgres(_) => "BEGIN",
+        };
         with_pool!(self, pool, {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(begin).await?;
             sqlx::query(CREATE).execute(&mut *tx).await?;
             sqlx::query(EXPIRY_INDEX).execute(&mut *tx).await?;
             sqlx::query(CREATE_LINKS).execute(&mut *tx).await?;
@@ -333,6 +339,35 @@ impl Catalog {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn concurrent_entity_initialization_waits_for_sqlite_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let dsn = format!("sqlite://{}", dir.path().join("catalog.db").display());
+        let catalog = Catalog::new(&dsn).await.unwrap();
+        let Catalog::Sqlite(pool) = &catalog else {
+            unreachable!()
+        };
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO entity_instances VALUES ('t','d','logs','service','key','{}','{}','latest',1,10)")
+            .execute(&mut *writer).await.unwrap();
+
+        // On an existing schema, deferred transactions can read the old
+        // snapshot while another connection holds the WAL write lock.
+        let mut init = Box::pin(catalog.init_entities());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut init)
+                .await
+                .is_err()
+        );
+        writer.commit().await.unwrap();
+        init.await.unwrap();
+        let rows = catalog
+            .lookup_entities("t", "d", "logs", None, Some("latest"), 1)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+    }
 
     #[tokio::test]
     async fn materializes_distinct_resources_into_one_history_per_tuple() {
