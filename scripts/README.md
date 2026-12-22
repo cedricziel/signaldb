@@ -25,6 +25,20 @@ closed hour. The test checks the dry-run plan, file counts, lease release and
 unchanged log rows. It then uses Query IR to find the ingest request's own
 trace under `_system` in the `_monitoring` dataset.
 
+## Compose deployment journey
+
+The **OTLP to Tempo through Compose** CI job builds the four service images
+from the release artifacts. It starts PostgreSQL, MinIO, the writer, querier,
+router and acceptor under a unique Compose project. The CI override uses
+temporary WAL mounts and sets an admin key for the router.
+
+`python3 scripts/journeys/deployment.py` creates a tenant named `deployment`
+and a dataset and API key on the router at port 3001 using
+`JOURNEY_ADMIN_KEY`. It sends a unique OTLP span to the acceptor on port
+4318 and waits for that span through Tempo. The job also checks for Parquet
+objects in MinIO. Run this only on a fresh, disposable stack. The workflow
+removes its own project and volumes on exit.
+
 ## Development Scripts
 
 ### `run-dev.sh` - Local Development Runner
