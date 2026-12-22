@@ -41,6 +41,7 @@ sources:
 - The monolith reserves all enabled sockets before starting the first heartbeat. An occupied port prevents registration. During shutdown, shared Flight transports explicitly stop their heartbeat and reaper and remove their own rows.
 
 - The monolith opens one `Catalog` on the router. Each call to `register_peer` shares its pool and starts a separate registration and heartbeat. This keeps tenant records, keys and service discovery visible across services even with in-memory SQLite.
+- On PostgreSQL, each process holds a transaction-scoped advisory lock while it creates and migrates the catalog schema, so services can start together against an empty database. The others wait for their turn.
 - Standalone processes open independent pools against a shared database. An on-disk SQLite catalog caps its pool at `SQLITE_CATALOG_MAX_CONNECTIONS` (8) and retries `SQLITE_BUSY`/`SQLITE_LOCKED` with short backoff (`retry_on_sqlite_busy`) on the heartbeat, reap, and compaction-lease renew/expire writes, on top of the `journal_mode = wal` + `busy_timeout = 10s` already set on every connection; a failure logs at WARN and escalates to ERROR only once it has persisted past the registration/lease TTL (issue #1495)
 
 **Current Service Registry Schema** (PostgreSQL flavor; SQLite uses TEXT columns):

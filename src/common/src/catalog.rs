@@ -671,6 +671,11 @@ where
     }
 }
 
+/// Advisory lock key held while [`Catalog::init`] creates and migrates the
+/// PostgreSQL schema. Arbitrary, but every SignalDB version must use the same
+/// value for the lock to exclude anything.
+const POSTGRES_SCHEMA_LOCK_KEY: i64 = 0x5369_676e_616c_4442;
+
 /// Catalog provides an interface to the catalog database (PostgreSQL or SQLite).
 #[derive(Clone)]
 pub enum Catalog {
@@ -797,6 +802,21 @@ impl Catalog {
 
     /// Initialize catalog tables if they do not exist.
     async fn init(&self) -> Result<(), sqlx::Error> {
+        // `IF NOT EXISTS` does not protect against a concurrent creator, so
+        // services starting together on PostgreSQL take turns (#2501). The
+        // lock is transaction-scoped: any early return below releases it.
+        let schema_lock = match self {
+            Catalog::Sqlite(_) => None,
+            Catalog::Postgres(pool) => {
+                let mut tx = pool.begin().await?;
+                query("SELECT pg_advisory_xact_lock($1)")
+                    .bind(POSTGRES_SCHEMA_LOCK_KEY)
+                    .execute(&mut *tx)
+                    .await?;
+                Some(tx)
+            }
+        };
+
         self.init_entities().await?;
         match self {
             Catalog::Sqlite(pool) => {
@@ -2021,6 +2041,9 @@ impl Catalog {
             }
         }
 
+        if let Some(lock) = schema_lock {
+            lock.commit().await?;
+        }
         Ok(())
     }
 
