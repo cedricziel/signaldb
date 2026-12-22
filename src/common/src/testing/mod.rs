@@ -26,6 +26,7 @@
 mod config_builder;
 #[cfg(any(test, feature = "testing-containers"))]
 mod containers;
+pub mod failing_store;
 mod flush;
 mod github_config;
 mod github_pem;

@@ -824,21 +824,40 @@ mod tests {
     /// on the same budget conflicts already had, instead of being discarded.
     #[tokio::test]
     async fn transient_failures_are_retried_until_they_succeed() {
-        let executor = test_executor(no_backoff()).await;
+        use common::testing::failing_store::{FailingObjectStore, Operation};
+        use object_store::{ObjectStoreExt, memory::InMemory, path::Path};
+        let executor = test_executor(ExecutorConfig {
+            base_delay_ms: 5,
+            ..Default::default()
+        })
+        .await;
         let job = test_job();
-
+        let store = FailingObjectStore::new(std::sync::Arc::new(InMemory::new()));
+        let path = Path::from("output.parquet");
+        for call in [1, 2] {
+            store.fail_on(
+                Operation::Put,
+                &path,
+                call,
+                object_store::Error::Generic {
+                    store: "test",
+                    source: "503".into(),
+                },
+            );
+        }
+        let start = tokio::time::Instant::now();
         let result = executor
-            .run_with_retry(&job, |attempt| async move {
-                if attempt < 3 {
-                    Err(anyhow::anyhow!("connection reset by peer")
-                        .context("Failed to commit compaction"))
-                } else {
-                    Ok(succeeded(&test_job()))
-                }
+            .run_with_retry(&job, |_| async {
+                store.put(&path, "rewritten".into()).await?;
+                Ok(succeeded(&job))
             })
             .await
             .unwrap();
-
+        assert!(start.elapsed() >= Duration::from_millis(15));
+        assert_eq!(
+            store.get(&path).await.unwrap().bytes().await.unwrap(),
+            "rewritten"
+        );
         assert_eq!(result.status, CompactionStatus::Success);
         assert_eq!(executor.metrics().retries_attempted(), 2);
         assert_eq!(executor.metrics().conflicts_detected(), 0);
