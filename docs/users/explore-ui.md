@@ -61,8 +61,9 @@ The log filter picker excludes known retrieval-only fields.
   the selected window. See [The overview](#the-overview).
 - **Catalog** — a service/infrastructure catalog discovered by querying the
   ingested telemetry for OTel semantic-convention resource attributes, not
-  from a fixed inventory. The service entity type offers a **List | Map**
-  switch, the Map drawing the tenant's whole service graph; a service's own
+  from a fixed inventory. Choose **History** for retained instances
+  or **List** for windowed metrics. The service **Map** draws the tenant's
+  whole service graph and a service's own
   page carries a one-hop neighbourhood map next to its dependency breakdown.
   See [The catalog](#the-catalog).
 - **Logs** — filter chips compiled to a Query IR `where` predicate tree, a
@@ -492,6 +493,18 @@ each page reads it is in [Evaluating AI agents](evaluations.md).
   reference from the set the runs replayed.
 
 ### The catalog
+
+Choose **History** to list retained resource entities across signals without
+scanning telemetry. Each row shows one complete registry identity on one
+signal, its first and last sightings, and the latest descriptive attributes.
+Enter an exact registry type such as `process` or `k8s.pod` and choose
+**Apply** to narrow the results. Each signal returns up to 1,000 instances.
+The page flags truncated lists and unavailable signals separately.
+
+History ignores the time picker. It begins with data committed by a writer
+that supports [entity history](querying-ir.md#entity-history). Choose
+**List** for the selected time window, historical telemetry, rates and
+latency, or to explore resources with incomplete registry identities.
 
 The catalog answers "what's actually sending telemetry" by discovery, not
 configuration. The entity types it can find come from your

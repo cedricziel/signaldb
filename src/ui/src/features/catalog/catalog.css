@@ -497,3 +497,14 @@
     grid-template-columns: 1fr;
   }
 }
+
+.trace-table.entity-history tbody tr {
+  cursor: default;
+}
+
+.trace-table.entity-history td:nth-child(2),
+.trace-table.entity-history td:last-child {
+  min-width: 16rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
