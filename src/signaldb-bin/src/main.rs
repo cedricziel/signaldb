@@ -571,34 +571,33 @@ async fn main() -> Result<()> {
     )
     .await;
 
-    // Shutdown compactor first (if it was running)
-    if let Some((lifecycle, compactor_bootstrap)) = compactor_handle {
-        tracing::info!("Stopping compactor tasks");
-        lifecycle.abort();
-        let _ = lifecycle.await;
-
-        if let Err(e) = compactor_bootstrap.shutdown().await {
-            tracing::error!("Failed to shutdown compactor service bootstrap: {e}");
+    // Concurrent, so a stalled catalog costs one deregistration time limit
+    // rather than one per service.
+    let (compactor, router, writer, querier, acceptor) = tokio::join!(
+        async {
+            if let Some((lifecycle, bootstrap)) = compactor_handle {
+                tracing::info!("Stopping compactor tasks");
+                lifecycle.abort();
+                let _ = lifecycle.await;
+                bootstrap.shutdown().await?;
+            }
+            Ok(())
+        },
+        router_bootstrap.shutdown(),
+        writer_bootstrap.shutdown(),
+        querier_flight_transport.stop_registration(),
+        acceptor_resources.flight_transport.stop_registration(),
+    );
+    for (service, result) in [
+        ("compactor", compactor),
+        ("router", router),
+        ("writer", writer),
+        ("querier", querier),
+        ("acceptor", acceptor),
+    ] {
+        if let Err(e) = result {
+            tracing::error!(service, error = %e, "Failed to deregister service");
         }
-    }
-
-    // Graceful deregistration using service bootstrap
-    if let Err(e) = router_bootstrap.shutdown().await {
-        tracing::error!("Failed to shutdown router service bootstrap: {e}");
-    }
-    if let Err(e) = writer_bootstrap.shutdown().await {
-        tracing::error!("Failed to shutdown writer service bootstrap: {e}");
-    }
-
-    if let Err(e) = querier_flight_transport.stop_registration().await {
-        tracing::error!("Failed to unregister querier: {e}");
-    }
-    if let Err(e) = acceptor_resources
-        .flight_transport
-        .stop_registration()
-        .await
-    {
-        tracing::error!("Failed to unregister acceptor: {e}");
     }
 
     // Stop background WAL processing task to release Arc<Wal> reference
