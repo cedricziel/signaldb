@@ -246,6 +246,10 @@ async fn recent_first_limit_reverses_rows_and_stops_before_older_files() -> Resu
     // Keep several files per partition even on high-core-count CI hosts.
     ctx.sql("SET datafusion.execution.target_partitions = 2")
         .await?;
+    // RecentFirst requires whole-file row counts. Timestamp-dependent Parquet
+    // sizes can otherwise make DataFusion split files into byte ranges.
+    ctx.sql("SET datafusion.optimizer.repartition_file_scans = false")
+        .await?;
     let mut keys = trace_sort_keys(
         &ctx.sql("SELECT timestamp, trace_id FROM traces")
             .await?
