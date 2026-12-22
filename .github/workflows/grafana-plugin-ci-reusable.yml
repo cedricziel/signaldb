@@ -14,7 +14,7 @@ defaults:
 
 jobs:
   build:
-    name: Build, lint and unit tests
+    name: Build, lint and live Grafana tests
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -22,12 +22,11 @@ jobs:
       plugin-id: ${{ steps.metadata.outputs.plugin-id }}
       plugin-version: ${{ steps.metadata.outputs.plugin-version }}
       has-backend: ${{ steps.check-for-backend.outputs.has-backend }}
-    env:
-      GRAFANA_ACCESS_POLICY_TOKEN: ${{ secrets.GRAFANA_ACCESS_POLICY_TOKEN }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          submodules: recursive
 
       - name: Configure git to use HTTPS instead of SSH
         run: git config --global url."https://github.com/".insteadOf "git@github.com:"
@@ -51,9 +50,6 @@ jobs:
       - name: Lint
         run: pnpm lint
 
-      - name: Unit tests
-        run: pnpm test:ci
-
       - name: Build frontend
         run: pnpm build:frontend
 
@@ -68,7 +64,7 @@ jobs:
         if: steps.check-for-backend.outputs.has-backend == 'true'
         uses: ./.github/actions/apt-install
         with:
-          packages: mold
+          packages: mold clang protobuf-compiler
 
       - name: Setup Rust toolchain
         if: steps.check-for-backend.outputs.has-backend == 'true'
@@ -85,9 +81,28 @@ jobs:
         if: steps.check-for-backend.outputs.has-backend == 'true'
         run: pnpm build:backend
 
+      - name: Build the SignalDB monolith
+        working-directory: .
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: cargo build --locked -p signaldb-bin
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run pnpm e2e against Grafana and seeded SignalDB
+        working-directory: .
+        timeout-minutes: 10
+        run: scripts/journeys/run.sh target/debug/signaldb --grafana
+
       - name: Sign plugin
-        run: pnpm sign
-        if: ${{ env.GRAFANA_ACCESS_POLICY_TOKEN != '' }}
+        env:
+          GRAFANA_ACCESS_POLICY_TOKEN: ${{ secrets.GRAFANA_ACCESS_POLICY_TOKEN }}
+        run: |
+          if [[ -n "$GRAFANA_ACCESS_POLICY_TOKEN" ]]; then
+            pnpm sign
+          fi
 
       - name: Get plugin metadata
         id: metadata

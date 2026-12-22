@@ -15,8 +15,8 @@
 use opentelemetry::logs::Severity;
 use opentelemetry::trace::{SpanKind, TraceContextExt};
 use opentelemetry::{Context, KeyValue};
+use rand::Rng;
 use rand::RngExt;
-use rand::rngs::ThreadRng;
 
 use crate::emit::{self, Clock};
 use crate::fleet::{Fleet, ServiceTelemetry};
@@ -31,7 +31,7 @@ const MAX_TIMELINE_MS: f64 = 640.0;
 /// Per-invocation simulation state passed down through a scenario.
 pub struct Sim<'a> {
     fleet: &'a Fleet,
-    rng: &'a mut ThreadRng,
+    rng: &'a mut dyn Rng,
     clock: Clock,
     /// Multiplies every timeline offset so traces vary in overall latency.
     scale: f64,
@@ -63,7 +63,7 @@ impl<'a> Sim<'a> {
 
 /// Runs one scenario for `namespace`, chosen at random with a realistic mix
 /// (checkouts/rides are rarer than browsing/pings).
-pub fn run(fleet: &Fleet, rng: &mut ThreadRng, namespace: &str) {
+pub fn run(fleet: &Fleet, rng: &mut dyn Rng, namespace: &str) {
     let scale = rng.random_range(0.55..1.9);
     // Age the clock past the whole scaled timeline so every span — including
     // the root, which closes last — ends in the past rather than the future.
@@ -1336,18 +1336,20 @@ mod tests {
     use opentelemetry::trace::{SpanId, SpanKind, TraceId};
     use opentelemetry_sdk::trace::SpanData;
 
+    use rand::{SeedableRng, rngs::StdRng};
+
     use super::run;
     use crate::fleet::Fleet;
     use crate::topology;
 
     /// Runs every estate's scenarios repeatedly against in-memory exporters
-    /// and returns all finished spans. Scenario choice and timing scale are
-    /// random, so the assertions below must hold for every possible draw.
+    /// and returns all finished spans. Replay the same mix of successes and
+    /// failures so coverage does not depend on a rare random decline.
     fn produce_spans() -> Vec<SpanData> {
         let estates = topology::estates("all");
         let (fleet, exporter) = Fleet::build_in_memory(&estates);
-        let mut rng = rand::rng();
-        for _ in 0..25 {
+        let mut rng = StdRng::seed_from_u64(1490);
+        for _ in 0..256 {
             for estate in &estates {
                 run(&fleet, &mut rng, estate.namespace);
             }
@@ -1361,6 +1363,27 @@ mod tests {
         span.end_time
             .duration_since(span.start_time)
             .unwrap_or_else(|_| panic!("span '{}' ends before it starts", span.name))
+    }
+
+    #[test]
+    fn seeded_scenarios_emit_each_failure_type() {
+        let spans = produce_spans();
+        let failures: std::collections::HashSet<_> = spans
+            .iter()
+            .flat_map(|span| span.events.iter())
+            .filter(|event| event.name == "exception")
+            .flat_map(|event| &event.attributes)
+            .filter(|attr| attr.key.as_str() == "exception.type")
+            .map(|attr| attr.value.as_str())
+            .collect();
+        for expected in [
+            "NoDriversAvailable",
+            "RedisTimeout",
+            "OutOfStock",
+            "CardDeclined",
+        ] {
+            assert!(failures.contains(expected), "missing {expected}");
+        }
     }
 
     #[test]

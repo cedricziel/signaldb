@@ -1,12 +1,7 @@
 import { test, expect } from '@grafana/plugin-e2e';
 import { SignalDBDataSourceOptions, SignalDBSecureJsonData } from '../src/types';
 
-// Field labels below must match src/components/ConfigEditor.tsx exactly
-// (Router URL / Timeout (seconds) / Tenant ID / Dataset ID / API Key) — the
-// plugin does not have a "Path" field, that was leftover
-// @grafana/create-plugin scaffold boilerplate.
-
-test('"Save & test" should be successful when configuration is valid', async ({
+test('save the Flight connection and encrypted API key', async ({
   createDataSourceConfigPage,
   readProvisionedDataSource,
   page,
@@ -15,14 +10,16 @@ test('"Save & test" should be successful when configuration is valid', async ({
     fileName: 'datasources.yml',
   });
   const configPage = await createDataSourceConfigPage({ type: ds.type });
-  await page.getByRole('textbox', { name: 'Router URL' }).fill(ds.jsonData.routerUrl ?? '');
-  await page.getByRole('textbox', { name: 'API Key' }).fill(ds.secureJsonData?.apiKey ?? '');
-  await expect(configPage.saveAndTest()).toBeOK();
+  await page.locator('#config-editor-router-url').fill(ds.jsonData.routerUrl ?? '');
+  await page.locator('#config-editor-tenant-id').fill(ds.jsonData.tenantId ?? '');
+  await page.locator('#config-editor-dataset-id').fill(ds.jsonData.datasetId ?? '');
+  await page.getByPlaceholder('Optional API key').fill(ds.secureJsonData?.apiKey ?? '');
+  // The backend has no CheckHealth service. Verify the persisted settings on save.
+  const path = `/api/datasources/uid/${configPage.datasource.uid}`;
+  const saved = await configPage.saveAndTest({ path });
+  await expect(saved).toBeOK();
+  expect((await saved.json()).datasource).toMatchObject({
+    jsonData: ds.jsonData,
+    secureJsonFields: { apiKey: true },
+  });
 });
-
-// Note: there is no test for an "invalid configuration" rejection here. The
-// Rust backend (src/grafana-plugin/backend/src/main.rs) does not implement
-// `backend::CheckHealth` at all, so "Save & test" has no real validation
-// path to exercise — a prior version of this test asserted a specific
-// error message ("API key is missing") that no code in this plugin ever
-// produces. Add that scenario back once CheckHealth validation exists.

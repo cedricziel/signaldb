@@ -204,7 +204,10 @@ impl backend::DataService for SignalDBDataSource {
                     let auth = auth.clone();
                     async move {
                         let ref_id = query.ref_id.clone();
-                        match ds.handle_query(&query.query, auth.as_ref()).await {
+                        match ds
+                            .handle_query(&query.query, &query.time_range, auth.as_ref())
+                            .await
+                        {
                             Ok(frame) => match frame.check() {
                                 Ok(validated_frame) => {
                                     Ok(backend::DataResponse::new(ref_id, vec![validated_frame]))
@@ -238,6 +241,7 @@ impl SignalDBDataSource {
     async fn handle_query(
         &self,
         query: &SignalDBQuery,
+        range: &backend::TimeRange,
         auth: Option<&AuthContext>,
     ) -> anyhow::Result<data::Frame> {
         tracing::debug!(
@@ -247,7 +251,7 @@ impl SignalDBDataSource {
         );
 
         match query.signal_type.as_str() {
-            "traces" => self.query_traces(query, auth).await,
+            "traces" => self.query_traces(query, range, auth).await,
             "metrics" => self.query_metrics(query, auth).await,
             "logs" => self.query_logs(query, auth).await,
             "profiles" => self.query_profiles(query, auth).await,
@@ -292,17 +296,24 @@ impl SignalDBDataSource {
     async fn query_traces(
         &self,
         query: &SignalDBQuery,
+        range: &backend::TimeRange,
         auth: Option<&AuthContext>,
     ) -> anyhow::Result<data::Frame> {
-        // Build the Flight ticket
-        // Format: "traces" for listing, "trace_by_id?id=<trace_id>" for specific trace
-        let ticket = if query.query_text.is_empty() {
-            "traces".to_string()
-        } else {
-            // If query_text contains a trace ID, use trace_by_id format
-            format!("trace_by_id?id={}", query.query_text)
+        let (tenant, dataset) = match auth {
+            Some(AuthContext {
+                tenant_id: Some(tenant),
+                dataset_id: Some(dataset),
+                ..
+            }) => (tenant.as_str(), dataset.as_str()),
+            _ => anyhow::bail!("Trace queries require tenant and dataset on the datasource"),
         };
-        let ticket = append_limit_param(ticket, query.limit);
+        let params = serde_json::json!({
+            "q": query.query_text,
+            "limit": query.limit,
+            "start": range.from.timestamp(),
+            "end": range.to.timestamp(),
+        });
+        let ticket = format!("search_traces:{tenant}:{dataset}:{params}");
 
         self.execute_signal_query(
             ticket,

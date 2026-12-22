@@ -1,7 +1,7 @@
 import { DataSourceInstanceSettings, CoreApp, ScopedVars } from '@grafana/data';
 import { DataSourceWithBackend, getTemplateSrv } from '@grafana/runtime';
 
-import { SignalDBQuery, SignalDBDataSourceOptions, DEFAULT_QUERY } from './types';
+import { SignalDBQuery, SignalDBDataSourceOptions, DEFAULT_QUERY, SignalType } from './types';
 
 export class DataSource extends DataSourceWithBackend<SignalDBQuery, SignalDBDataSourceOptions> {
   constructor(instanceSettings: DataSourceInstanceSettings<SignalDBDataSourceOptions>) {
@@ -15,6 +15,7 @@ export class DataSource extends DataSourceWithBackend<SignalDBQuery, SignalDBDat
   applyTemplateVariables(query: SignalDBQuery, scopedVars: ScopedVars) {
     return {
       ...query,
+      signalType: query.signalType ?? SignalType.Traces,
       queryText: getTemplateSrv().replace(query.queryText, scopedVars),
     };
   }

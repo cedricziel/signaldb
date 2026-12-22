@@ -1,0 +1,50 @@
+apiVersion: 1
+datasources:
+  - name: signaldb-datasource
+    type: signaldb-signaldb-datasource
+    access: proxy
+    jsonData:
+      routerUrl: http://127.0.0.1:50053
+      tenantId: alpha
+      datasetId: production
+    secureJsonData:
+      apiKey: $JOURNEY_KEY
+  - name: journey-tempo
+    uid: journey-tempo
+    type: tempo
+    access: proxy
+    url: http://127.0.0.1:3000/tempo
+    jsonData:
+      httpHeaderName1: Authorization
+      httpHeaderName2: X-Tenant-ID
+      httpHeaderName3: X-Dataset-ID
+    secureJsonData:
+      httpHeaderValue1: Bearer $JOURNEY_KEY
+      httpHeaderValue2: alpha
+      httpHeaderValue3: production
+  - name: journey-loki
+    uid: journey-loki
+    type: loki
+    access: proxy
+    url: http://127.0.0.1:3000
+    jsonData:
+      httpHeaderName1: Authorization
+      httpHeaderName2: X-Tenant-ID
+      httpHeaderName3: X-Dataset-ID
+    secureJsonData:
+      httpHeaderValue1: Bearer $JOURNEY_KEY
+      httpHeaderValue2: alpha
+      httpHeaderValue3: production
+  - name: journey-prometheus
+    uid: journey-prometheus
+    type: prometheus
+    access: proxy
+    url: http://127.0.0.1:3000/prometheus
+    jsonData:
+      httpHeaderName1: Authorization
+      httpHeaderName2: X-Tenant-ID
+      httpHeaderName3: X-Dataset-ID
+    secureJsonData:
+      httpHeaderValue1: Bearer $JOURNEY_KEY
+      httpHeaderValue2: alpha
+      httpHeaderValue3: production
