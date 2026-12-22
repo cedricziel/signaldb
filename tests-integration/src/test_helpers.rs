@@ -36,6 +36,7 @@ impl MinioTestContext {
         reqwest::Client::new()
             .put(url)
             .header(reqwest::header::CONTENT_LENGTH, 0)
+            .timeout(std::time::Duration::from_secs(30))
             .send()
             .await?
             .error_for_status()?;
