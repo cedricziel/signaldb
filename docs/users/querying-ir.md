@@ -61,7 +61,7 @@ body. The response is the declared result envelope (see
 
 ```jsonc
 {
-  "irVersion": 1, // 1 to 17; declare the lowest version that carries every feature you use (see Pipeline stages)
+  "irVersion": 1, // 1 to 18; declare the lowest version that carries every feature you use (see Pipeline stages)
   "from": "logs", // a registered source: "logs", "traces", "profiles", "metrics", or "exemplars"
   "range": { "from": "now-1h", "to": "now" },
   "result": "series", // v1: rows | series | table; v2 adds heatmap; flamegraph is profiles-only
@@ -136,7 +136,7 @@ joins on matching timestamps. Samples after the last instant are not
 counted. On every other source, `step` buckets are epoch-aligned
 `[t, t + step)` and labelled by their start `t`.
 
-What each `irVersion` unlocks (the server supports 1 to 17; the source of
+What each `irVersion` unlocks (the server supports 1 to 18; the source of
 truth is `src/query-ir/src/version.rs`):
 
 | Version | Adds |
@@ -158,6 +158,7 @@ truth is `src/query-ir/src/version.rs`):
 | 15 | document-level `tail` ([Live tail](#live-tail-ir-v15)) |
 | 16 | `histogram_avg`, `histogram_stddev`, `histogram_stdvar` ([details](#histogram_avg-histogram_stddev-and-histogram_stdvar-ir-v16)) |
 | 17 | [Materialized entity history](#entity-history) through `describe` |
+| 18 | [Resolve a retained resource digest](#resolve-a-retained-resource-digest) with `describe entities` |
 
 Every earlier document keeps its exact meaning; a document using a feature
 while declaring a lower version is rejected naming the version it needs, never
@@ -2440,6 +2441,37 @@ range does not narrow the list. Use `last_seen` to find inactive instances.
 Use a signal query for activity within a window, rates or latency. History
 starts when a writer with entity support commits telemetry. Older files
 are not backfilled.
+
+#### Resolve a retained resource digest
+
+Copy a telemetry row's `resource.identity` into `resource_identity` and use
+the same tenant, dataset and signal source. For example, this stage finds
+every entity recorded for one resource on a log row.
+
+```json
+{
+  "irVersion": 18,
+  "from": "logs",
+  "range": { "from": "now-1h", "to": "now" },
+  "result": "metadata",
+  "pipeline": [
+    { "describe": { "target": "entities", "resource_identity": "0123456789abcdef0123456789abcdef" } }
+  ]
+}
+```
+
+The digest is 32 lowercase hexadecimal characters. Add `entity_type` to
+restrict the result to one registry type. A digest may match several
+entities, such as a service and a process. After a deployment, the old
+digest still finds the service. Its returned description and digest are
+the latest observed for that tuple. Use the original telemetry row for
+the description at the time of the event.
+
+A link expires when its last observation on that source precedes the
+retention cutoff. Upgrade preserves the latest digest already stored for
+each instance. Older overwritten digests, rows without a digest and data
+written by older writers may have no link. An empty result cannot rule
+out historical activity.
 
 ### Which fields can I filter on?
 

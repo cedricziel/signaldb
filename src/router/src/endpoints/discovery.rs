@@ -235,11 +235,12 @@ async fn entities(
     let limit = bounded(describe.limit, DEFAULT_FIELD_LIMIT);
     let mut entities = state
         .catalog()
-        .list_entities(
+        .lookup_entities(
             &ctx.tenant_id,
             &ctx.dataset_id,
             table,
             describe.entity_type.as_deref(),
+            describe.resource_identity.as_deref(),
             limit as i64 + 1,
         )
         .await
@@ -711,7 +712,16 @@ mod tests {
         ] {
             let attrs = serde_json::json!({"service.name":name});
             let mut resources = common::entity_materialization::Resources::default();
-            resources.observe("digest", attrs.as_object().unwrap(), 42);
+            resources.observe(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                attrs.as_object().unwrap(),
+                41,
+            );
+            resources.observe(
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                attrs.as_object().unwrap(),
+                42,
+            );
             let rows = resources.resolve(&catalog, tenant).await.unwrap();
             catalog
                 .record_entities(tenant, dataset, source, &rows)
@@ -736,6 +746,15 @@ mod tests {
         assert_eq!(m["entities"].as_array().unwrap().len(), 1);
         assert_eq!(m["entities"][0]["identity"]["service.name"], "visible");
         assert_eq!(m["entities"][0]["last_seen"], 42);
+        doc["pipeline"][0]["describe"]["resource_identity"] = "a".repeat(32).into();
+        assert_eq!(post(&app, doc.clone()).await.0, StatusCode::BAD_REQUEST);
+        doc["irVersion"] = 18.into();
+        let (status, historical) = post(&app, doc.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{historical}");
+        assert_eq!(historical["metadata"]["entities"], m["entities"]);
+        doc["pipeline"][0]["describe"]["resource_identity"] = "bad".into();
+        assert_eq!(post(&app, doc.clone()).await.0, StatusCode::BAD_REQUEST);
+        doc["pipeline"][0]["describe"]["resource_identity"] = "a".repeat(32).into();
         doc["from"] = "traces".into();
         assert_eq!(post(&app, doc).await.0, StatusCode::FORBIDDEN);
     }

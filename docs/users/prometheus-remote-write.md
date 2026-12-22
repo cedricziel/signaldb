@@ -19,8 +19,13 @@ The acceptor's HTTP server exposes a Prometheus remote_write endpoint:
 POST http://<acceptor-host>:4318/api/v1/write
 ```
 
-It accepts snappy-compressed protobuf (block format, not framed) with
-`Content-Type: application/x-protobuf`, remote_write protocol v1 and v2
+Send block-format Snappy protobuf with `Content-Encoding: snappy` and
+`Content-Type: application/x-protobuf`. The acceptor checks both the wire
+size and the decoded protobuf size against `[acceptor].max_request_body_bytes`
+(default 64 MiB). A batch over either limit returns HTTP 413. Reduce the
+batch size before retrying.
+
+The endpoint supports remote_write protocol v1 and v2
 (v2 adds native histograms and metadata). Incoming samples are converted
 to OpenTelemetry metrics and stored in the same `metrics` table as OTLP
 metrics, distinguished by `metric_type` (gauge/sum/histogram). Native

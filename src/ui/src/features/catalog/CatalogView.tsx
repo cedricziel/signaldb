@@ -26,6 +26,7 @@ import {
 } from "../../lib/time";
 import type { ExploreState, UpdateFn } from "../../lib/urlState";
 import { CatalogServiceMap } from "./CatalogServiceMap";
+import { EntityHistory } from "./EntityHistory";
 import { EntityDetail } from "./EntityDetail";
 import { redDuration, redErrorClass, redErrorRate, redRate } from "./red";
 import {
@@ -77,7 +78,26 @@ export function resolveEntityType(
   return types.find((e) => e.id === id) ?? entityType(id);
 }
 
-export function CatalogView({ state, update }: Props) {
+export function CatalogView(props: Props) {
+  const { state, update } = props;
+  if (state.catalogView === "history" && !state.catalogPrimary) {
+    return (
+      <EntityHistory
+        state={state}
+        viewSwitch={
+          <CatalogViewSwitch
+            view="history"
+            update={update}
+            showMap={state.catalogEntity === DEFAULT_ENTITY_TYPE}
+          />
+        }
+      />
+    );
+  }
+  return <WindowedCatalog {...props} />;
+}
+
+function WindowedCatalog({ state, update }: Props) {
   const range = resolveRange(state.range, Date.now());
   const rangeKey = rangeScopeKey(state);
   // Called before the detail branch below: an early return above a hook
@@ -163,9 +183,11 @@ export function CatalogView({ state, update }: Props) {
                 update({ catalogPrimary: compositeKey(values) }, { push: true })
               }
               viewSwitch={
-                selected.id === "service" && (
-                  <CatalogViewSwitch view={state.catalogView} update={update} />
-                )
+                <CatalogViewSwitch
+                  view={selected.id === "service" ? state.catalogView : "list"}
+                  update={update}
+                  showMap={selected.id === "service"}
+                />
               }
             />
           )}
@@ -175,14 +197,13 @@ export function CatalogView({ state, update }: Props) {
   );
 }
 
-/** The service entity type's List | Map switch — compact, sitting inline
- * next to whichever view's own title ("Services", either from `EntityTable`
- * or `CatalogServiceMap`), same as the service map's own Map | Table
- * switch. Never a full-width row of its own. */
+/** History is dataset-wide. Only the service list offers a map. */
 function CatalogViewSwitch({
+  showMap = true,
   view,
   update,
 }: {
+  showMap?: boolean;
   view: ExploreState["catalogView"];
   update: UpdateFn;
 }) {
@@ -195,12 +216,21 @@ function CatalogViewSwitch({
       >
         List
       </button>
+      {showMap && (
+        <button
+          type="button"
+          aria-pressed={view === "map"}
+          onClick={() => update({ catalogView: "map" })}
+        >
+          Map
+        </button>
+      )}
       <button
         type="button"
-        aria-pressed={view === "map"}
-        onClick={() => update({ catalogView: "map" })}
+        aria-pressed={view === "history"}
+        onClick={() => update({ catalogView: "history" })}
       >
-        Map
+        History
       </button>
     </div>
   );

@@ -41,6 +41,9 @@ Edit `LogicalSchema::core()` in `src/common/src/schema/logical.rs`:
   type and filterability everywhere it appears.
 - Resource identity: `LogicalField::signaldb_resource_identity(source)` when
   the signal carries the `resource_identity` digest (flagged `non_native`).
+- The five standard typed resource columns participate in optional
+  resource packing. Exercise a mixed-file query through `ResourceTable`
+  when adding a separate scan path for a signal.
 - Attribute levels: `LogicalField::attribute(source, AttributeLevel, name, ..)`
   for the resource and scope fields the signal exposes.
 
@@ -141,6 +144,8 @@ dataset, table)` destination. Both `do_put` and the WAL processor call it, so
 - For entity history, carry `resource_identity`, the typed resource container
   and event `timestamp`. Check the IR source-to-table mapping in router
   discovery and exercise marker replay and retention for that table.
+  Verify that two versions of one resource in a commit both resolve by
+  digest through IR 18 even when they share an entity tuple.
 - Typed attributes: `src/writer/src/storage/iceberg.rs` splits each container
   into the typed layout. It resolves each distinct key once per batch with
   `SignalScope::canonical` and places each value with `place()`. A value of the

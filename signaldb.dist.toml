@@ -545,6 +545,10 @@ sort_spill_reservation_mb = 10
 # probe_concurrency = 16
 
 [writer]
+# Upgrade all readers and compactors before enabling resource packing.
+# External Iceberg readers need SignalDB's resource decoder.
+resource_dictionary = false
+
 # Writer commit-coalescing policy — how the writer batches ingested data
 # into Iceberg commits. Coalescing caps the Iceberg snapshot (and catalog
 # metadata) write rate per (tenant, dataset, table), independent of how

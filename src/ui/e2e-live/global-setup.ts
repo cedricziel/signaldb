@@ -81,6 +81,7 @@ catalog_uri = "sqlite://${dir}/iceberg_catalog.db"
 # producer emits become queryable within the test's poll window instead of
 # the 30s production default.
 [wal]
+wal_dir = "${dir}/wal"
 flush_interval = "1s"
 
 [auth]

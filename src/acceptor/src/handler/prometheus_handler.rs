@@ -63,6 +63,7 @@ pub struct PrometheusHandler {
     rate_limiter: Option<Arc<TenantRateLimiter>>,
     /// Per-tenant storage quota enforcement (no quotas when unset)
     storage_quota: Option<Arc<StorageUsageTracker>>,
+    max_decoded_bytes: usize,
 }
 
 impl PrometheusHandler {
@@ -77,7 +78,14 @@ impl PrometheusHandler {
             retry_dedup: Arc::new(RetryDedup::default()),
             rate_limiter: None,
             storage_quota: None,
+            max_decoded_bytes: common::config::AcceptorConfig::default().max_request_body_bytes
+                as usize,
         }
+    }
+
+    pub(crate) fn with_body_limit(mut self, bytes: usize) -> Self {
+        self.max_decoded_bytes = bytes;
+        self
     }
 
     /// Share one resend-dedup cache (`[acceptor].retry_dedup_window`) with
@@ -150,7 +158,13 @@ impl PrometheusHandler {
             "Handling Prometheus remote_write request"
         );
 
-        // Decode the Prometheus remote_write request (snappy + protobuf)
+        // Check the block header before decompress_vec allocates the output.
+        let decoded_bytes = snap::raw::decompress_len(&body)
+            .map_err(|error| PrometheusError::DecodeError(error.to_string()))?;
+        if decoded_bytes > self.max_decoded_bytes {
+            return Err(PrometheusError::PayloadTooLarge);
+        }
+
         let prom_request = decode_prometheus_remote_write(&body).map_err(|e| {
             tracing::error!(error = ?e, "Failed to decode Prometheus remote_write");
             PrometheusError::DecodeError(e.to_string())
@@ -330,6 +344,7 @@ impl PrometheusHandler {
 /// Errors that can occur during Prometheus remote_write handling
 #[derive(Debug)]
 pub enum PrometheusError {
+    PayloadTooLarge,
     DecodeError(String),
     ConversionError(String),
     SerializationError(String),
@@ -344,6 +359,9 @@ pub enum PrometheusError {
 impl std::fmt::Display for PrometheusError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::PayloadTooLarge => {
+                write!(f, "Decoded remote_write request exceeds the body limit")
+            }
             Self::DecodeError(msg) => write!(f, "Decode error: {msg}"),
             Self::ConversionError(msg) => write!(f, "Conversion error: {msg}"),
             Self::SerializationError(msg) => write!(f, "Serialization error: {msg}"),
@@ -359,6 +377,7 @@ impl std::error::Error for PrometheusError {}
 impl IntoResponse for PrometheusError {
     fn into_response(self) -> axum::response::Response {
         let status = match &self {
+            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             // A conversion failure is deterministic: the same bytes will
             // fail again, so this is a client error (400), not a 500
             // (finding M3) — a remote_write client backing off and

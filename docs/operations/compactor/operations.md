@@ -72,6 +72,20 @@ target_partitions` (default `1`): the sorters share the one budget, so
 >
 > **Default behavior:** The compactor and retention enforcement are **enabled by default** with `dry_run = false` and a 30-day retention period for traces, logs, metrics, and profiles. A default deployment deletes data older than 30 days. To keep data indefinitely, set `[compactor.retention].enabled = false`; to keep it longer, raise the per-signal durations. Orphan cleanup is also **enabled by default** with `dry_run = false` and physically reclaims files no retained snapshot references — data Parquet and unreferenced metadata files (old metadata.json versions, expired snapshots' manifests) alike; set `[compactor.orphan_cleanup].enabled = false` to opt out or `dry_run = true` to observe first.
 
+## Reading packed resources
+
+Upgrade every compactor and querier before enabling
+[resource dictionaries](../../architecture/storage-layout.md#optional-resource-dictionaries).
+Compaction restores the original typed maps before computing statistics,
+promoting attributes or rewriting rows. Set `[writer].resource_dictionary`
+in the compactor's configuration to repack eligible batches on marked tables.
+With the option off, rewritten files use inline maps.
+
+Disabling packing stops new packed writes. Keep the table property and
+upgraded readers until every packed file has been rewritten or expired,
+including files reachable through retained snapshots. A configuration
+change alone cannot make older readers safe.
+
 ## Trace index maintenance
 
 When `[trace_index].enabled` is true, each compaction cycle takes a
@@ -101,7 +115,10 @@ A large number of future-dated spans can increase the first pass cost.
 
 Each table's retention pass also expires SQL entity history for that
 source when an instance's last sighting precedes the effective cutoff.
-An active instance keeps its original first sighting. Dry runs leave
+An active instance keeps its original first sighting. Each resource
+digest link expires independently using its own last sighting and the
+same source cutoff. Deleting a dataset or tenant also removes its links.
+Dry runs leave
 entity history unchanged.
 
 ### Step 1: Plan Your Retention Policies

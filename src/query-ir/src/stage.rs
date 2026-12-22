@@ -438,6 +438,9 @@ pub struct Describe {
     /// Optional registry name for the entities target (irVersion 17).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity_type: Option<String>,
+    /// Retained resource digest to resolve to entities (irVersion 18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_identity: Option<String>,
     /// The logical field whose values to suggest. Required by `values`,
     /// rejected by `fields`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

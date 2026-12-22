@@ -120,10 +120,8 @@ export interface ExploreState {
    * type has a `breakdown`; encodes that single dimension's value.
    */
   catalogSecondary: string;
-  /** List | Map switch on the catalog's service list ("Catalog Map view" —
-   * only the service entity type offers Map). Kept in the URL so a link
-   * reopens the map. */
-  catalogView: "list" | "map";
+  /** The windowed list, service map, or dataset-wide retained history. */
+  catalogView: "list" | "map" | "history";
   /** The Overview page's `deployment.environment` scope — "" means every
    * environment. Only the Overview reads it; it isn't carried to other
    * pages (see `crossSignalSearch`). */
@@ -428,7 +426,7 @@ export function parseExploreState(search: string): ExploreState {
 function catalogViewFromParam(
   value: string | null,
 ): ExploreState["catalogView"] {
-  return value === "map" ? "map" : "list";
+  return value === "map" || value === "history" ? value : "list";
 }
 
 /** An unknown grain degrades to the default rather than rejecting the URL. */

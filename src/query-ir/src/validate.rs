@@ -2360,6 +2360,23 @@ fn check_describe(doc: &Document) -> Result<Option<&Describe>, IrError> {
                 "describe entities requires irVersion {min}"
             )));
         }
+        if let Some(digest) = &describe.resource_identity {
+            let min = OperatorRegistry::feature_min_version(Feature::EntityResourceLookup);
+            if doc.ir_version < min {
+                return Err(IrError::Invalid(format!(
+                    "resource_identity requires irVersion {min}"
+                )));
+            }
+            if digest.len() != 32
+                || !digest
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return Err(IrError::Invalid(
+                    "resource_identity requires 32 lowercase hex digits".into(),
+                ));
+            }
+        }
         if describe.sample
             || describe.field.is_some()
             || describe
@@ -2368,12 +2385,12 @@ fn check_describe(doc: &Document) -> Result<Option<&Describe>, IrError> {
                 .is_some_and(|s| s.trim().is_empty())
         {
             return Err(IrError::Invalid(
-                "describe entities accepts only a nonempty entity_type and limit as options".into(),
+                "describe entities accepts only a nonempty entity_type, resource_identity and limit as options".into(),
             ));
         }
-    } else if describe.entity_type.is_some() {
+    } else if describe.entity_type.is_some() || describe.resource_identity.is_some() {
         return Err(IrError::Invalid(
-            "entity_type requires describe entities".into(),
+            "entity_type and resource_identity require describe entities".into(),
         ));
     }
     match describe.target {
@@ -3756,13 +3773,13 @@ mod tests {
 
     #[test]
     fn an_unsupported_version_still_reports_the_range() {
-        let err = validate_json(describe_doc(18, json!({ "target": "fields" }))).unwrap_err();
+        let err = validate_json(describe_doc(19, json!({ "target": "fields" }))).unwrap_err();
         assert!(
             matches!(
                 err,
                 IrError::UnsupportedVersion {
-                    found: 18,
-                    max: 17,
+                    found: 19,
+                    max: 18,
                     ..
                 }
             ),

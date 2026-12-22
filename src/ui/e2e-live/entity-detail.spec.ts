@@ -24,6 +24,12 @@ test("entity detail page renders data for a seeded service", async ({
   });
   await expect(page.getByText("Slowest traces", { exact: true })).toBeVisible();
   // KPIs and the operations table load from the seeded spans.
+  for (const label of ["Rate", "Errors", "Duration"]) {
+    const card = page
+      .locator(".kpi-card")
+      .filter({ has: page.getByText(label, { exact: true }) });
+    await expect(card.locator(".kpi-value")).toHaveText(/\d/);
+  }
   await expect(page.locator(".entity-last-seen")).toBeVisible({
     timeout: 15_000,
   });

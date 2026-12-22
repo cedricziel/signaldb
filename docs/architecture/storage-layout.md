@@ -4,11 +4,13 @@ type: explanation
 status: living
 sources:
   - src/common/src/storage.rs
+  - src/common/src/entity_materialization.rs
   - src/common/src/wal/**
   - src/common/src/catalog_manager.rs
   - src/common/src/iceberg/**
   - schemas.toml
   - src/common/src/attrs/warm_index.rs
+  - src/common/src/attrs/resource_dictionary.rs
   - src/common/src/config/mod.rs
   - src/writer/src/storage/iceberg.rs
   - src/writer/src/schema_transform.rs
@@ -159,12 +161,21 @@ compactor apply each table's retention cutoff independently. The table
 stores the typed identity and description as JSON. It never combines
 independent per-key statistics to invent an instance.
 
-Writers reduce each commit by resource digest, then by complete identity.
+Writers group each commit by resource digest. They persist every observed
+digest-to-tuple pair in `entity_resource_links` and update each distinct
+instance once in the same SQL transaction. Links carry the source and
+tenant/dataset scope of the instance. One digest can refer to multiple
+types and multiple versions of a resource can identify the same tuple.
+Only the latest description lives on the instance.
 They use the tenant's preferred registry definition for each name. Missing,
 null or empty identifying values and types without declared identifiers
 produce no instance. A resource can describe multiple entities. The
 `resource_identity` on an instance identifies its latest resource snapshot.
-Telemetry keeps its typed resource maps for historical queries.
+The digest lookup joins on the full scoped tuple key. Historical queries
+can still read the original resource maps from telemetry. On upgrade the
+catalog seeds an empty link table from the latest digest per instance.
+Upgrade all writers to retain subsequent changes. Earlier overwritten
+digests require telemetry replay and are not recovered at startup.
 
 The writer verifies the Iceberg WAL marker before publishing history. A
 failed SQL transaction leaves the WAL pending. Replay of a marked entry
@@ -175,6 +186,33 @@ Retention removes a source's row once its last observation precedes the
 cutoff. First seen remains the original time while an instance is active.
 Dry runs preserve all rows. See [Entity history](../users/querying-ir.md#entity-history)
 for the metadata read.
+
+### Optional resource dictionaries
+
+Set `[writer].resource_dictionary = true` only after upgrading all queriers
+and compactors. The default is false. Leave it off when external Iceberg
+clients read typed resource columns directly. They would see null maps
+and tagged binary residue on packed rows. The writer commits the Iceberg
+property `signaldb.resource_dictionary=v1` with the WAL marker so that a
+reader of the new snapshot knows to decode it.
+
+Traces, logs, metrics and profiles keep their original `resource_identity`.
+A packed row references a row-group dictionary entry for the complete
+typed resource and its original residue. The entry uses the binary
+`resource_attributes_residue` column with prefix `ff 53 44 42 52 01` and
+a CBOR pair of the scalar map and optional residue bytes. The leading
+byte distinguishes this format from legacy CBOR maps. A dictionary
+belongs to one Parquet row group. Parquet may fall back to plain pages
+when a dictionary fills. The SQL catalog can expire or update its latest
+description without changing the attributes returned by historical scans.
+
+Packing skips batches with fewer than 16 rows, null maps, more than one
+distinct snapshot per four rows, over 512 KiB of distinct payloads or
+over 64 MiB of encoded data. Measure both size and query latency before
+enabling this option. The warm index can prune files using resource tokens captured before packing.
+Exact resource filters run after reconstruction, which
+can require reading all five resource columns. Queries that only select
+the digest or unrelated columns skip reconstruction.
 
 ## Iceberg Catalog
 

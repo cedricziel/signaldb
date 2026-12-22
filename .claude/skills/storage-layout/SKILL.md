@@ -28,7 +28,8 @@ evolution).
 
 For entity history, read the Entity history section before changing writer
 commit ordering. A WAL replay with a committed Iceberg marker still owes
-the idempotent SQL projection before retirement.
+the idempotent SQL projection before retirement. Preserve every digest
+until `record_entities` has built the links as well as the latest instances.
 
 Keep the monolith WAL flush runtime alive until both listener groups stop
 and the final flush completes.
@@ -42,6 +43,10 @@ and backpressure, whole-segment reclamation, the instance cap,
 and deployment sizing/capacity planning.
 
 ## Gotchas not fully covered by the docs
+
+- A table marked `signaldb.resource_dictionary` needs `ResourceTable`
+  inside any warm-index wrapper. Keep resource predicates above decoding
+  and unwrap both layers when pinning trace index coverage.
 
 - For trace index coverage, verify the pinned traces snapshot against
   a subsequently loaded companion with `trace_index::covers`. The time

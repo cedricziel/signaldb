@@ -390,12 +390,13 @@ describe("the Catalog Map view", () => {
     ).toBeInTheDocument();
   });
 
-  it("hides the switch for a non-service entity type", async () => {
+  it("offers history but hides the map for a non-service entity type", async () => {
     renderView({ catalogEntity: "database" });
     await screen.findByRole("complementary", { name: "Entity types" });
     expect(
-      screen.queryByRole("group", { name: "Catalog view" }),
+      screen.queryByRole("button", { name: "Map" }),
     ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "History" })).toBeInTheDocument();
   });
 
   it("switches to the map, recording it in the URL, and back to the list", async () => {
