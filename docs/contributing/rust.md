@@ -309,9 +309,11 @@ For deterministic store failures, use `common::testing::failing_store`.
 Each fault counts calls to one operation on one exact key, starting at 1.
 
 GitHub Actions measures Rust workspace line coverage on both the base
-commit and the proposed merge. The Code Coverage job fails on any decrease
-or when fewer than 85% of changed executable Rust lines run. On main it
-compares against the previous push. Both LCOV reports are available as
+commit and the proposed merge. When a change touches Rust files, the Code
+Coverage job fails on any decrease or when fewer than 85% of changed
+executable Rust lines run. Other changes only report the totals, because
+timing-dependent branches vary between runs. On main it compares against
+the previous push. Both LCOV reports are available as
 artifacts for seven days. Repositories connected to Codecov can also set
 the `CODECOV_ENABLED` variable to `true` and configure `CODECOV_TOKEN` to
 publish the head report.

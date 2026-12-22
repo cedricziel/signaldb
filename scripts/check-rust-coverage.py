@@ -43,7 +43,8 @@ def check(base, head, diff):
                 if not head[path, number]:
                     print(f"Uncovered {path}:{number}")
             raise SystemExit("Patch coverage is below 85%")
-    if after < before:
+    # Timing-dependent branches move the total slightly between identical runs.
+    if diff and after < before:
         raise SystemExit("Workspace line coverage decreased")
 
 

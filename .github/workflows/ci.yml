@@ -1328,7 +1328,9 @@ jobs:
       - name: Check project and patch coverage
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 scripts/check-rust-coverage.py "$BASE_SHA"
+        run: |
+          python3 scripts/test-rust-coverage.py
+          python3 scripts/check-rust-coverage.py "$BASE_SHA"
 
       - name: Publish to Codecov when configured
         if: vars.CODECOV_ENABLED == 'true'
