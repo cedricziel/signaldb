@@ -172,7 +172,11 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
         warn_unsigned_cursors();
     }
     let flight_service = create_flight_service(state);
+    let (flight_shutdown_tx, flight_shutdown_rx) = oneshot::channel::<()>();
     let flight_handle = tokio::spawn(async move {
+        let shutdown = async {
+            let _ = flight_shutdown_rx.await;
+        };
         tracing::info!(address = %flight_addr, "Starting Flight service");
 
         let serve = match flight_auth {
@@ -182,13 +186,13 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
                         flight_service,
                         move |req| interceptor.intercept(req),
                     ))
-                    .serve(flight_addr)
+                    .serve_with_shutdown(flight_addr, shutdown)
                     .await
             }
             None => {
                 Server::builder()
                     .add_service(common::flight::flight_service_server(flight_service))
-                    .serve(flight_addr)
+                    .serve_with_shutdown(flight_addr, shutdown)
                     .await
             }
         };
@@ -214,8 +218,8 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
         tracing::error!(error = %e, "Failed to shutdown router service bootstrap");
     }
 
-    // Signal HTTP router to shutdown gracefully
     let _ = http_shutdown_tx.send(());
+    let _ = flight_shutdown_tx.send(());
 
     // Wait for servers to stop
     let _ = http_handle.await;

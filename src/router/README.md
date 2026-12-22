@@ -18,20 +18,23 @@ stubs, lives in
 ## Running
 
 ```bash
-cargo run --bin signaldb-router
+cargo run --bin signaldb -- router
 
 # Custom ports
-cargo run --bin signaldb-router -- --http-port 3000 --flight-port 50053
+cargo run --bin signaldb -- router --http-port 3000 --flight-port 50053
 ```
 
 Configuration comes from `signaldb.toml` / `SIGNALDB_*` environment variables
 (see `signaldb.dist.toml`). The router is stateless and scales horizontally;
-it needs a shared catalog (`[discovery]`) to find queriers.
+it needs a shared catalog (`[discovery]`) to find queriers. Configure the
+same discovery DSN and SQL Iceberg catalog URI on all services. Ctrl+C
+deregisters the standalone router and shuts down both HTTP and Flight.
 
 ## Testing
 
 ```bash
 cargo test -p router
+cargo test -p signaldb-bin --test startup_logging standalone_router
 
 # Unauthenticated smoke test against a running instance
 curl http://localhost:3000/health

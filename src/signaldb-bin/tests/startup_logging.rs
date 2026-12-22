@@ -114,16 +114,20 @@ fn occupied_writer_port_fails_before_catalog_registration() {
 }
 
 #[cfg(unix)]
-#[test]
-fn ctrl_c_drains_both_otlp_servers_and_flushes_wals() {
+fn interrupt_after_startup(args: &[&str], config: &str, ready: &str) -> String {
     use std::time::{Duration, Instant};
     let _ports = reserve_ports();
     let work = tempfile::tempdir().unwrap();
+    if !config.is_empty() {
+        std::fs::write(work.path().join("signaldb.toml"), config).unwrap();
+    }
     let path = work.path().join("startup.log");
     let file = std::fs::File::create(&path).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_signaldb"))
+        .args(args)
         .current_dir(work.path())
         .env_clear()
+        .envs(std::env::vars_os().filter(|(key, _)| key == "LLVM_PROFILE_FILE"))
         .env("RUST_LOG", "info")
         .stdout(file.try_clone().unwrap())
         .stderr(file)
@@ -134,15 +138,19 @@ fn ctrl_c_drains_both_otlp_servers_and_flushes_wals() {
     let mut sent = false;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            assert!(sent && status.success(), "monolith exited with {status}");
+            assert!(
+                sent && status.success(),
+                "{args:?} exited with {status}: {}",
+                logs()
+            );
             break;
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("monolith timed out, SIGINT sent = {sent}");
+            panic!("{args:?} timed out, SIGINT sent = {sent}");
         }
-        if !sent && logs().contains("All services started successfully") {
+        if !sent && logs().contains(ready) {
             sent = Command::new("kill")
                 .arg("-INT")
                 .arg(child.id().to_string())
@@ -151,13 +159,48 @@ fn ctrl_c_drains_both_otlp_servers_and_flushes_wals() {
             if !sent {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("Failed to signal monolith");
+                panic!("Failed to signal {args:?}");
             }
             deadline = Instant::now() + Duration::from_secs(10);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let output = logs();
+    logs()
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_stops_standalone_router_and_deregisters_it() {
+    let output = interrupt_after_startup(
+        &[
+            "router",
+            "--bind",
+            "127.0.0.1",
+            "--http-port",
+            "0",
+            "--flight-port",
+            "0",
+        ],
+        r#"
+[database]
+dsn = "sqlite://registry.db"
+[discovery]
+dsn = "sqlite://registry.db"
+[schema]
+catalog_type = "sql"
+catalog_uri = "sqlite://catalog.db"
+"#,
+        "Router service started successfully",
+    );
+    assert!(output.contains("Service deregistered successfully"));
+    assert!(output.contains("Flight service stopped"));
+    assert!(output.contains("Router service stopped gracefully"));
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_drains_both_otlp_servers_and_flushes_wals() {
+    let output = interrupt_after_startup(&[], "", "All services started successfully");
     let flush = output.find("Flushed acceptor and writer WALs").unwrap();
     for protocol in ["gRPC", "HTTP"] {
         assert!(output[..flush].contains(&format!("Shutting down OTLP/{protocol} acceptor")));
