@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.3.0](https://github.com/cedricziel/signaldb/compare/mcp-server-v0.2.2...mcp-server-v0.3.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **traceql:** `Condition` has a new public `op` field, so code that constructs one must set it.
+* **mcp-server:** discover_attributes and discover_metrics return the Query IR metadata envelope (logical dotted names, levels, cost) instead of a Tempo tag list, a Loki/Prometheus {status,data} array, or Pyroscope {names}. scope narrows by attribute level rather than routing to the Tempo v2 endpoints, and tag values need a declared set, a statistics sketch, or sample: true.
+
+### Features
+
+* **auth:** delegate management of named datasets within a tenant ([#2472](https://github.com/cedricziel/signaldb/issues/2472)) ([4a372f1](https://github.com/cedricziel/signaldb/commit/4a372f14cfccb814c722cf34143c9756cd24f0d5))
+* **cli,mcp:** follow a Query IR live tail through the IR endpoint ([#2150](https://github.com/cedricziel/signaldb/issues/2150)) ([1219d9d](https://github.com/cedricziel/signaldb/commit/1219d9d971107f485ffb7a4737bda901eceaedc0))
+* **cli,mcp:** page Query IR results through the IR endpoint ([#2144](https://github.com/cedricziel/signaldb/issues/2144)) ([9fc147d](https://github.com/cedricziel/signaldb/commit/9fc147d416a5329a31040af566424f40db3e5f6c))
+* **mcp-server:** discover attributes and metrics through the Query IR ([#2077](https://github.com/cedricziel/signaldb/issues/2077)) ([37d58ea](https://github.com/cedricziel/signaldb/commit/37d58eac6e5ac2b3766b324e494f0c4901812a5a))
+* **mcp:** add a list_services tool ([#2180](https://github.com/cedricziel/signaldb/issues/2180)) ([1e048d5](https://github.com/cedricziel/signaldb/commit/1e048d5a2da962559256a17d5311bdcf26760450)), refs [#2172](https://github.com/cedricziel/signaldb/issues/2172)
+* **mcp:** serve the query-ir reference as fetchable sections ([#2179](https://github.com/cedricziel/signaldb/issues/2179)) ([afc4ff2](https://github.com/cedricziel/signaldb/commit/afc4ff28e47bd8b69c227fc35cb8a556e8482527)), refs [#2173](https://github.com/cedricziel/signaldb/issues/2173)
+* **query-ir:** fetch one trace by ID without a range ([#2473](https://github.com/cedricziel/signaldb/issues/2473)) ([eaeaee8](https://github.com/cedricziel/signaldb/commit/eaeaee8366f55544a133fe2f4f5e9fee52d298c0))
+* **router:** list discovery fields with their canonical authority type ([#2075](https://github.com/cedricziel/signaldb/issues/2075)) ([621aa46](https://github.com/cedricziel/signaldb/commit/621aa4674399a628470b73810e033963288a3866))
+* **router:** publish UI login/logout and the full whoami response in OpenAPI ([#2110](https://github.com/cedricziel/signaldb/issues/2110)) ([664c8fe](https://github.com/cedricziel/signaldb/commit/664c8fe52a51505ef5fc46a63293e1e35a1a1913))
+* **router:** symbolicate browser exceptions with tenant source maps ([#2471](https://github.com/cedricziel/signaldb/issues/2471)) ([0c2c5b6](https://github.com/cedricziel/signaldb/commit/0c2c5b619fc80b6c48aefa13db403c4a68a23ee3))
+* **router:** type the Query IR request pipeline as IrStage ([#2095](https://github.com/cedricziel/signaldb/issues/2095)) ([414ed92](https://github.com/cedricziel/signaldb/commit/414ed92b136367e2650b1c8de8f0cd12250cce5b))
+* show span links in the Query IR, MCP get_trace and the trace view ([#2177](https://github.com/cedricziel/signaldb/issues/2177)) ([b873eab](https://github.com/cedricziel/signaldb/commit/b873eabee7f7e4e836a530a3fc75fe5261cafb49))
+* **traceql:** support !=, =~ and !~ and surface search errors over MCP ([#2178](https://github.com/cedricziel/signaldb/issues/2178)) ([ce929f5](https://github.com/cedricziel/signaldb/commit/ce929f5f321e5d826e2ba43edc67d7e26de67659))
+
+
+### Bug Fixes
+
+* **cli:** preserve linked span details in trace ID lookups ([#2469](https://github.com/cedricziel/signaldb/issues/2469)) ([30eb944](https://github.com/cedricziel/signaldb/commit/30eb944302a1f03b34c98de7eef87489a57868cf)), refs [#2421](https://github.com/cedricziel/signaldb/issues/2421)
+* **mcp:** report profiles_for_trace durations and cover the tool end to end ([#2131](https://github.com/cedricziel/signaldb/issues/2131)) ([760bcbb](https://github.com/cedricziel/signaldb/commit/760bcbbe5c251560e4b3928d8949157ad942bded))
+* **mcp:** serve sessionless requests from clients that skip initialize ([#2198](https://github.com/cedricziel/signaldb/issues/2198)) ([b6387f5](https://github.com/cedricziel/signaldb/commit/b6387f58f4f8c9036f99a9bdfaf68d32351b76fc))
+* **query-ir:** resolve trace.id/span.id on traces and logs, name bad predicates over MCP ([#2206](https://github.com/cedricziel/signaldb/issues/2206)) ([b462073](https://github.com/cedricziel/signaldb/commit/b462073340a278c6ac5f4335afe4f18b5398ebce))
+* **router:** read data for sample:true and flag partial discovery statistics ([#2176](https://github.com/cedricziel/signaldb/issues/2176)) ([ab5dcf7](https://github.com/cedricziel/signaldb/commit/ab5dcf78f47567a6e2a8f8a10dcf5dfd06cdfed5))
+* shut down gracefully on SIGTERM ([#2503](https://github.com/cedricziel/signaldb/issues/2503)) ([d99e759](https://github.com/cedricziel/signaldb/commit/d99e75958a5165977dfd2b6f934fac18e55346ef))
+
+
+### Code Refactoring
+
+* **mcp-server:** compare profiles through the Query IR baseline ([#2103](https://github.com/cedricziel/signaldb/issues/2103)) ([153704e](https://github.com/cedricziel/signaldb/commit/153704eb82aa6955f197ec354f9abcb5bc0b3d7e))
+* **mcp-server:** complete prompt arguments through the Query IR ([#2097](https://github.com/cedricziel/signaldb/issues/2097)) ([3ab363d](https://github.com/cedricziel/signaldb/commit/3ab363d67579e4d75cb3bb551f5325ae270938bc))
+* **mcp-server:** discover profile types through the Query IR ([#2101](https://github.com/cedricziel/signaldb/issues/2101)) ([b6ff25a](https://github.com/cedricziel/signaldb/commit/b6ff25a19b4e4d0578231c9ceeec249d88237d35))
+* **mcp-server:** list a trace's profiles through the Query IR ([#2104](https://github.com/cedricziel/signaldb/issues/2104)) ([a351006](https://github.com/cedricziel/signaldb/commit/a351006e33b8cdba9c06c319c1fa5e53c26b6428))
+* **mcp-server:** search profiles through the Query IR flamegraph ([#2102](https://github.com/cedricziel/signaldb/issues/2102)) ([26db597](https://github.com/cedricziel/signaldb/commit/26db597571d076b420eb4011510e5189f3e2cfb8))
+
+
+### Build System
+
+* **deps:** bump object from 0.37.3 to 0.39.1 ([#2203](https://github.com/cedricziel/signaldb/issues/2203)) ([b6de77a](https://github.com/cedricziel/signaldb/commit/b6de77a4378388901382c517ed72e7a93c309c48))
+* **deps:** bump rmcp from 3.10.0 to 3.16.0 ([#2391](https://github.com/cedricziel/signaldb/issues/2391)) ([0cc42a9](https://github.com/cedricziel/signaldb/commit/0cc42a9a67ad9212c8217374dcab55d2d836b614))
+* **deps:** clear cargo-audit advisories (zstd, arrow, pulldown-cmark, sqlx 0.9, quinn, rustix, rmcp) ([#2329](https://github.com/cedricziel/signaldb/issues/2329)) ([711ef27](https://github.com/cedricziel/signaldb/commit/711ef2772547b8e034b12f4a54701b18b07390ac))
+* fix the beta test leg for cargo's unused-dependency lints ([#2047](https://github.com/cedricziel/signaldb/issues/2047)) ([6867d69](https://github.com/cedricziel/signaldb/commit/6867d69dceb26f2e55ccfac31e60ae42aad76418))
+
 ## [0.2.2](https://github.com/cedricziel/signaldb/compare/mcp-server-v0.2.1...mcp-server-v0.2.2) (2026-09-23)
 
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.4](https://github.com/cedricziel/signaldb/compare/loki-api-v0.1.3...loki-api-v0.1.4) (2026-12-22)
+
+
+### Features
+
+* **logql:** report scan statistics in Loki query responses ([#2438](https://github.com/cedricziel/signaldb/issues/2438)) ([14028a9](https://github.com/cedricziel/signaldb/commit/14028a9b3918efa90e801f9c44bbce4b57f52772))
+* **logql:** resolve underscore labels through dataset metadata ([#2461](https://github.com/cedricziel/signaldb/issues/2461)) ([9bb6207](https://github.com/cedricziel/signaldb/commit/9bb620787b409cdb1b92e4afeaa73c409402d0c5))
+
+
+### Build System
+
+* **deps:** bump object from 0.37.3 to 0.39.1 ([#2203](https://github.com/cedricziel/signaldb/issues/2203)) ([b6de77a](https://github.com/cedricziel/signaldb/commit/b6de77a4378388901382c517ed72e7a93c309c48))
+* fix the beta test leg for cargo's unused-dependency lints ([#2047](https://github.com/cedricziel/signaldb/issues/2047)) ([6867d69](https://github.com/cedricziel/signaldb/commit/6867d69dceb26f2e55ccfac31e60ae42aad76418))
+
 ## [0.1.3](https://github.com/cedricziel/signaldb/compare/loki-api-v0.1.2...loki-api-v0.1.3) (2026-09-12)
 
 

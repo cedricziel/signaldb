@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.5.0](https://github.com/cedricziel/signaldb/compare/acceptor-v0.4.1...acceptor-v0.5.0) (2026-12-22)
+
+
+### Features
+
+* **acceptor:** cap attributes per record at ingest ([#2185](https://github.com/cedricziel/signaldb/issues/2185)) ([56cc1f0](https://github.com/cedricziel/signaldb/commit/56cc1f0cad0aef215eb54639f187f55cd8055af5)), refs [#821](https://github.com/cedricziel/signaldb/issues/821)
+* **acceptor:** override attribute limits per tenant ([#2186](https://github.com/cedricziel/signaldb/issues/2186)) ([6f8d408](https://github.com/cedricziel/signaldb/commit/6f8d408c823bc1fbd95533cadfb8cd6d1f24791b)), refs [#821](https://github.com/cedricziel/signaldb/issues/821)
+
+
+### Bug Fixes
+
+* **acceptor:** route Snappy remote writes to the Prometheus decoder ([#2489](https://github.com/cedricziel/signaldb/issues/2489)) ([0aa50af](https://github.com/cedricziel/signaldb/commit/0aa50af38c3987fd54979a7b08c3d2e79d1dfd65))
+* **compactor:** advertise COMPACTOR_ADVERTISE_ADDR instead of the bind address ([#2107](https://github.com/cedricziel/signaldb/issues/2107)) ([2b8adb7](https://github.com/cedricziel/signaldb/commit/2b8adb7f23df02ee44a7d7f72dde53bcdd436254)), refs [#1844](https://github.com/cedricziel/signaldb/issues/1844)
+* **monolith:** share the service catalog across registrations ([#2439](https://github.com/cedricziel/signaldb/issues/2439)) ([ba76d09](https://github.com/cedricziel/signaldb/commit/ba76d09ceee12888a5534be57925aaa5c430f490))
+* **monolith:** supervise listeners and drain OTLP before writer shutdown ([#2463](https://github.com/cedricziel/signaldb/issues/2463)) ([132fb41](https://github.com/cedricziel/signaldb/commit/132fb41def4812f0daa8eb1f2c36e5bbc8ae43f0))
+* shut down gracefully on SIGTERM ([#2503](https://github.com/cedricziel/signaldb/issues/2503)) ([d99e759](https://github.com/cedricziel/signaldb/commit/d99e75958a5165977dfd2b6f934fac18e55346ef))
+* **wal:** keep entries pending across storage read failures ([#2434](https://github.com/cedricziel/signaldb/issues/2434)) ([b9b2a10](https://github.com/cedricziel/signaldb/commit/b9b2a10038e4902ea0040327943ca4d8136493e3))
+* **wal:** keep partially processed segments intact during cleanup ([#2425](https://github.com/cedricziel/signaldb/issues/2425)) ([b983914](https://github.com/cedricziel/signaldb/commit/b98391476840e24139c5cb81ac2c922e70c36bab))
+
+
+### Performance Improvements
+
+* **acceptor:** send WAL IPC bytes to the writer without re-encoding ([#2192](https://github.com/cedricziel/signaldb/issues/2192)) ([be7e5ee](https://github.com/cedricziel/signaldb/commit/be7e5ee93f9f539ed86adf476e03fe044ee00768)), refs [#942](https://github.com/cedricziel/signaldb/issues/942)
+
+
+### Code Refactoring
+
+* **acceptor:** share OTLP export and WAL forwarding paths ([#2474](https://github.com/cedricziel/signaldb/issues/2474)) ([c05a876](https://github.com/cedricziel/signaldb/commit/c05a8766bc6373939d737f8120591a4114767da6))
+* **common:** let ServiceBootstrap resolve the advertised address ([#2121](https://github.com/cedricziel/signaldb/issues/2121)) ([6bef83b](https://github.com/cedricziel/signaldb/commit/6bef83b68b873ea7407d0f92981665a2b4cb420e))
+
+
+### Tests
+
+* wait for the SQLite worker before reading DB spans ([#2509](https://github.com/cedricziel/signaldb/issues/2509)) ([a34e4c0](https://github.com/cedricziel/signaldb/commit/a34e4c0e0049e082c7ab53262a572c4246dcb663)), refs [#2507](https://github.com/cedricziel/signaldb/issues/2507)
+
+
+### Build System
+
+* **deps:** bump object from 0.37.3 to 0.39.1 ([#2203](https://github.com/cedricziel/signaldb/issues/2203)) ([b6de77a](https://github.com/cedricziel/signaldb/commit/b6de77a4378388901382c517ed72e7a93c309c48))
+* fix the beta test leg for cargo's unused-dependency lints ([#2047](https://github.com/cedricziel/signaldb/issues/2047)) ([6867d69](https://github.com/cedricziel/signaldb/commit/6867d69dceb26f2e55ccfac31e60ae42aad76418))
+
 ## [0.4.1](https://github.com/cedricziel/signaldb/compare/acceptor-v0.4.0...acceptor-v0.4.1) (2026-09-23)
 
 
