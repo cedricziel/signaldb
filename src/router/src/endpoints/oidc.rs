@@ -4491,7 +4491,7 @@ bjkNcKEJskeng2DMpy0SXaOVUOc6sU5cxc7F6vtWUDblAWQmMg0Y/g==\n\
 
         fn sign_hs256(secret: &str, claims: &serde_json::Value) -> String {
             let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
-            let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes());
+            let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap();
             jsonwebtoken::encode(&header, claims, &key).unwrap()
         }
 
