@@ -104,8 +104,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_key_lookups_stay_tenant_scoped_across_two_waves() -> Result<()> {
+        check_concurrent_key_lookups(64).await
+    }
+
+    #[tokio::test]
     #[ignore = "extended catalog load sweep in the nightly backend matrix"]
     async fn catalog_load_keeps_concurrent_key_lookups_tenant_scoped() -> Result<()> {
+        check_concurrent_key_lookups(4096).await
+    }
+
+    async fn check_concurrent_key_lookups(requests: usize) -> Result<()> {
         use futures::{StreamExt, TryStreamExt, stream};
         let ctx = CatalogTestContext::with_source(true).await?;
         let catalog = ctx.catalog_manager.tenant_source().unwrap();
@@ -121,7 +130,7 @@ mod tests {
             [("first", "one"), ("second", "two")]
                 .into_iter()
                 .cycle()
-                .take(4096),
+                .take(requests),
         )
         .map(|(key, tenant)| async move {
             let record = catalog.validate_api_key(key).await?.unwrap();
