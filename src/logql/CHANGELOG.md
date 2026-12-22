@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.6](https://github.com/cedricziel/signaldb/compare/logql-parser-v0.1.5...logql-parser-v0.1.6) (2026-12-22)
+
+
+### Tests
+
+* verify LogQL diagnostics and SDK discovery requests ([#2422](https://github.com/cedricziel/signaldb/issues/2422)) ([f2db4a6](https://github.com/cedricziel/signaldb/commit/f2db4a603fea0cf31410ba67fa4154f9127d56fa))
+
 ## [0.1.5](https://github.com/cedricziel/signaldb/compare/logql-parser-v0.1.4...logql-parser-v0.1.5) (2026-10-12)
 
 
