@@ -1,3 +1,12 @@
+# Every service that opens or creates tables needs the same object storage.
+x-storage-env: &storage-env
+  SIGNALDB_STORAGE_DSN: "s3://minio:9000/signaldb"
+  AWS_ENDPOINT_URL: "http://minio:9000"
+  AWS_ACCESS_KEY_ID: "minioadmin"
+  AWS_SECRET_ACCESS_KEY: "minioadmin"
+  AWS_REGION: "us-east-1"
+  AWS_ALLOW_HTTP: "true"
+
 services:
   grafana:
     image: grafana/grafana:latest
@@ -49,13 +58,7 @@ services:
       WRITER_ADVERTISE_ADDR: "signaldb-writer:50051"
       # WAL persistence configuration - mounted to persistent volume
       WRITER_WAL_DIR: "/data/wal"
-      # S3/MinIO storage configuration
-      SIGNALDB_STORAGE_DSN: "s3://minio:9000/signaldb"
-      AWS_ENDPOINT_URL: "http://minio:9000"
-      AWS_ACCESS_KEY_ID: "minioadmin"
-      AWS_SECRET_ACCESS_KEY: "minioadmin"
-      AWS_REGION: "us-east-1"
-      AWS_ALLOW_HTTP: "true"
+      <<: *storage-env
     volumes:
       # Persistent WAL storage to survive container restarts
       - writer-wal:/data/wal
@@ -118,13 +121,7 @@ services:
       SIGNALDB__SCHEMA__CATALOG_TYPE: "sql"
       SIGNALDB__SCHEMA__CATALOG_URI: "postgres://signaldb:password@postgres:5432/signaldb"
       QUERIER_ADVERTISE_ADDR: "signaldb-querier:50054"
-      # S3/MinIO storage configuration
-      SIGNALDB_STORAGE_DSN: "s3://minio:9000/signaldb"
-      AWS_ENDPOINT_URL: "http://minio:9000"
-      AWS_ACCESS_KEY_ID: "minioadmin"
-      AWS_SECRET_ACCESS_KEY: "minioadmin"
-      AWS_REGION: "us-east-1"
-      AWS_ALLOW_HTTP: "true"
+      <<: *storage-env
     ports:
       - "50054:50054"
     depends_on:
@@ -146,12 +143,7 @@ services:
       SIGNALDB__SCHEMA__CATALOG_TYPE: "sql"
       SIGNALDB__SCHEMA__CATALOG_URI: "postgres://signaldb:password@postgres:5432/signaldb"
       # The router creates tables for new datasets, so it needs the same storage.
-      SIGNALDB_STORAGE_DSN: "s3://minio:9000/signaldb"
-      AWS_ENDPOINT_URL: "http://minio:9000"
-      AWS_ACCESS_KEY_ID: "minioadmin"
-      AWS_SECRET_ACCESS_KEY: "minioadmin"
-      AWS_REGION: "us-east-1"
-      AWS_ALLOW_HTTP: "true"
+      <<: *storage-env
     ports:
       - "50053:50053"  # Flight
       - "3001:3001"    # HTTP API
@@ -177,13 +169,7 @@ services:
       SIGNALDB__COMPACTOR__TICK_INTERVAL: "5m"
       SIGNALDB__COMPACTOR__TARGET_FILE_SIZE_MB: "128"
       SIGNALDB__COMPACTOR__FILE_COUNT_THRESHOLD: "10"
-      # S3/MinIO storage configuration
-      SIGNALDB_STORAGE_DSN: "s3://minio:9000/signaldb"
-      AWS_ENDPOINT_URL: "http://minio:9000"
-      AWS_ACCESS_KEY_ID: "minioadmin"
-      AWS_SECRET_ACCESS_KEY: "minioadmin"
-      AWS_REGION: "us-east-1"
-      AWS_ALLOW_HTTP: "true"
+      <<: *storage-env
       RUST_LOG: "info,compactor=debug"
     depends_on:
       postgres:
