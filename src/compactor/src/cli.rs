@@ -190,10 +190,9 @@ pub async fn run(common: &CommonArgs, _args: Args) -> Result<()> {
     }
 
     // Graceful shutdown
-    bootstrap
-        .shutdown()
-        .await
-        .context("Failed to shutdown service bootstrap")?;
+    if let Err(e) = bootstrap.shutdown().await {
+        tracing::error!(error = %e, "Failed to deregister compactor service");
+    }
 
     tracing::info!("Compactor service stopped");
 
