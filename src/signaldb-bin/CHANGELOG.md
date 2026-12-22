@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.5.0](https://github.com/cedricziel/signaldb/compare/signaldb-bin-v0.4.1...signaldb-bin-v0.5.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **common:** the acceptor, router, writer, querier and compactor no longer start as standalone services when [storage].dsn is unset or uses memory://, or when a dataset override uses memory://. Set the same SIGNALDB_STORAGE_DSN on all of them before upgrading.
+* **querier:** a standalone querier with no `memory_limit_mb` is now bounded (set 0 to opt out), and a tenant running more than 8 concurrent queries gets RESOURCE_EXHAUSTED unless `max_concurrent_queries_per_tenant` is raised (0 = unlimited).
+
+### Features
+
+* **acceptor:** cap attributes per record at ingest ([#2185](https://github.com/cedricziel/signaldb/issues/2185)) ([56cc1f0](https://github.com/cedricziel/signaldb/commit/56cc1f0cad0aef215eb54639f187f55cd8055af5)), refs [#821](https://github.com/cedricziel/signaldb/issues/821)
+* **querier:** bound memory and per-tenant concurrency by default ([#2161](https://github.com/cedricziel/signaldb/issues/2161)) ([93dc0d9](https://github.com/cedricziel/signaldb/commit/93dc0d9e60c84ddfc6fb876b09e40be4e7b305cc))
+* **router:** paginate Query IR rows and trace results (IR v14) ([#2142](https://github.com/cedricziel/signaldb/issues/2142)) ([67023cc](https://github.com/cedricziel/signaldb/commit/67023cc0f71ab345f23d6278f9a917ee3d349941))
+
+
+### Bug Fixes
+
+* **common:** refuse in-memory object storage in standalone services ([#2502](https://github.com/cedricziel/signaldb/issues/2502)) ([162fe9b](https://github.com/cedricziel/signaldb/commit/162fe9b042d9677e6f1b9cb90fc7105795f74a3b)), refs [#2499](https://github.com/cedricziel/signaldb/issues/2499)
+* **compactor:** read SIGNALDB_* variables without a config file ([#2510](https://github.com/cedricziel/signaldb/issues/2510)) ([d5d68b8](https://github.com/cedricziel/signaldb/commit/d5d68b880d166098cfdba78ff64361134e6181b6))
+* **config:** keep connection credentials out of startup logs ([#2457](https://github.com/cedricziel/signaldb/issues/2457)) ([3215101](https://github.com/cedricziel/signaldb/commit/321510171c765eb050eb41a58cae846918be4b0f))
+* **flight:** keep writer routing stable across re-registration ([#2448](https://github.com/cedricziel/signaldb/issues/2448)) ([b92977e](https://github.com/cedricziel/signaldb/commit/b92977e1f1cde846f38df79cb357bac7797ca04c)), refs [#2414](https://github.com/cedricziel/signaldb/issues/2414)
+* **monolith:** share the service catalog across registrations ([#2439](https://github.com/cedricziel/signaldb/issues/2439)) ([ba76d09](https://github.com/cedricziel/signaldb/commit/ba76d09ceee12888a5534be57925aaa5c430f490))
+* **monolith:** supervise listeners and drain OTLP before writer shutdown ([#2463](https://github.com/cedricziel/signaldb/issues/2463)) ([132fb41](https://github.com/cedricziel/signaldb/commit/132fb41def4812f0daa8eb1f2c36e5bbc8ae43f0))
+* **router:** connect standalone queries to discovered Flight services ([#2493](https://github.com/cedricziel/signaldb/issues/2493)) ([4410c5a](https://github.com/cedricziel/signaldb/commit/4410c5a45b6438c5aa867a630198740c22058a65))
+* shut down gracefully on SIGTERM ([#2503](https://github.com/cedricziel/signaldb/issues/2503)) ([d99e759](https://github.com/cedricziel/signaldb/commit/d99e75958a5165977dfd2b6f934fac18e55346ef))
+* **signaldb-bin:** honour the *_ADVERTISE_ADDR overrides in the monolith ([#2109](https://github.com/cedricziel/signaldb/issues/2109)) ([de5de92](https://github.com/cedricziel/signaldb/commit/de5de922ee7ae88d5ee82f9fded3dac0caf38976)), refs [#1843](https://github.com/cedricziel/signaldb/issues/1843)
+
+
+### Code Refactoring
+
+* **common:** let ServiceBootstrap resolve the advertised address ([#2121](https://github.com/cedricziel/signaldb/issues/2121)) ([6bef83b](https://github.com/cedricziel/signaldb/commit/6bef83b68b873ea7407d0f92981665a2b4cb420e))
+
+
+### Build System
+
+* **deps:** bump object from 0.37.3 to 0.39.1 ([#2203](https://github.com/cedricziel/signaldb/issues/2203)) ([b6de77a](https://github.com/cedricziel/signaldb/commit/b6de77a4378388901382c517ed72e7a93c309c48))
+* fix the beta test leg for cargo's unused-dependency lints ([#2047](https://github.com/cedricziel/signaldb/issues/2047)) ([6867d69](https://github.com/cedricziel/signaldb/commit/6867d69dceb26f2e55ccfac31e60ae42aad76418))
+
 ## [0.4.1](https://github.com/cedricziel/signaldb/compare/signaldb-bin-v0.4.0...signaldb-bin-v0.4.1) (2026-09-23)
 
 

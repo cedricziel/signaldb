@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.5.0](https://github.com/cedricziel/signaldb/compare/writer-v0.4.1...writer-v0.5.0) (2026-12-22)
+
+
+### Features
+
+* **catalog:** materialize resource entity history on ingest ([#2482](https://github.com/cedricziel/signaldb/issues/2482)) ([c3f5900](https://github.com/cedricziel/signaldb/commit/c3f59000d3e9d688173b90b9d17162cc84a1e88f))
+* **catalog:** resolve retained resource digests to entity history ([#2487](https://github.com/cedricziel/signaldb/issues/2487)) ([a80ba97](https://github.com/cedricziel/signaldb/commit/a80ba978838b7b37086909d042598a94658aa84d))
+* **storage:** dictionary-encode repeated resource snapshots in typed signal files ([#2485](https://github.com/cedricziel/signaldb/issues/2485)) ([8cb30c6](https://github.com/cedricziel/signaldb/commit/8cb30c653f00fbc7e334de2adcb78ff9153081a2))
+* **writer:** verify trace index postings before publishing spans ([#2475](https://github.com/cedricziel/signaldb/issues/2475)) ([f13d53c](https://github.com/cedricziel/signaldb/commit/f13d53c1105e57a49b87277156995d4c57d38eb8))
+
+
+### Bug Fixes
+
+* **compactor:** advertise COMPACTOR_ADVERTISE_ADDR instead of the bind address ([#2107](https://github.com/cedricziel/signaldb/issues/2107)) ([2b8adb7](https://github.com/cedricziel/signaldb/commit/2b8adb7f23df02ee44a7d7f72dde53bcdd436254)), refs [#1844](https://github.com/cedricziel/signaldb/issues/1844)
+* **config:** merge a tenant's schema block over the global [schema] ([#2086](https://github.com/cedricziel/signaldb/issues/2086)) ([0832345](https://github.com/cedricziel/signaldb/commit/0832345521808cf865d627580dc1a0621692adcc))
+* **deps:** repair main after the DataFusion 56 / arrow 60 dependabot merges ([#2363](https://github.com/cedricziel/signaldb/issues/2363)) ([0f65fa9](https://github.com/cedricziel/signaldb/commit/0f65fa9dcafdb3a27a25d835e904363b4e925fcf))
+* **flight:** keep writer routing stable across re-registration ([#2448](https://github.com/cedricziel/signaldb/issues/2448)) ([b92977e](https://github.com/cedricziel/signaldb/commit/b92977e1f1cde846f38df79cb357bac7797ca04c)), refs [#2414](https://github.com/cedricziel/signaldb/issues/2414)
+* **querier:** resolve label columns by their origin-key doc ([#2183](https://github.com/cedricziel/signaldb/issues/2183)) ([73768e9](https://github.com/cedricziel/signaldb/commit/73768e96e645b50157c04864dac913637f2d1068))
+* shut down gracefully on SIGTERM ([#2503](https://github.com/cedricziel/signaldb/issues/2503)) ([d99e759](https://github.com/cedricziel/signaldb/commit/d99e75958a5165977dfd2b6f934fac18e55346ef))
+* **wal:** keep entries pending across storage read failures ([#2434](https://github.com/cedricziel/signaldb/issues/2434)) ([b9b2a10](https://github.com/cedricziel/signaldb/commit/b9b2a10038e4902ea0040327943ca4d8136493e3))
+* **wal:** keep partially processed segments intact during cleanup ([#2425](https://github.com/cedricziel/signaldb/issues/2425)) ([b983914](https://github.com/cedricziel/signaldb/commit/b98391476840e24139c5cb81ac2c922e70c36bab))
+* **wal:** publish processed-entry checkpoints atomically ([#2436](https://github.com/cedricziel/signaldb/issues/2436)) ([65cc83c](https://github.com/cedricziel/signaldb/commit/65cc83c8f4a303893f0b070847908c28fa7bf406))
+* **writer:** deduplicate retries before WAL replay ([#2460](https://github.com/cedricziel/signaldb/issues/2460)) ([93a5bbc](https://github.com/cedricziel/signaldb/commit/93a5bbc96176ec57b8b69922559d5c73d5975fc8))
+
+
+### Performance Improvements
+
+* **acceptor:** send WAL IPC bytes to the writer without re-encoding ([#2192](https://github.com/cedricziel/signaldb/issues/2192)) ([be7e5ee](https://github.com/cedricziel/signaldb/commit/be7e5ee93f9f539ed86adf476e03fe044ee00768)), refs [#942](https://github.com/cedricziel/signaldb/issues/942)
+* **querier:** prune sparse promoted attributes safely ([#2458](https://github.com/cedricziel/signaldb/issues/2458)) ([6365181](https://github.com/cedricziel/signaldb/commit/6365181b8b17bc56ce05a05143b78aa1ea09b5b7))
+
+
+### Code Refactoring
+
+* **common:** let ServiceBootstrap resolve the advertised address ([#2121](https://github.com/cedricziel/signaldb/issues/2121)) ([6bef83b](https://github.com/cedricziel/signaldb/commit/6bef83b68b873ea7407d0f92981665a2b4cb420e))
+
+
+### Tests
+
+* **core:** consolidate redundant checks and verify Grafana query limits ([#2404](https://github.com/cedricziel/signaldb/issues/2404)) ([96857a0](https://github.com/cedricziel/signaldb/commit/96857a01d7f65af119be798ad97ad7bc41326cd2))
+
+
+### Build System
+
+* **deps:** bump object from 0.37.3 to 0.39.1 ([#2203](https://github.com/cedricziel/signaldb/issues/2203)) ([b6de77a](https://github.com/cedricziel/signaldb/commit/b6de77a4378388901382c517ed72e7a93c309c48))
+* fix the beta test leg for cargo's unused-dependency lints ([#2047](https://github.com/cedricziel/signaldb/issues/2047)) ([6867d69](https://github.com/cedricziel/signaldb/commit/6867d69dceb26f2e55ccfac31e60ae42aad76418))
+
+
+### Continuous Integration
+
+* run every Criterion bench once on core PRs ([#2167](https://github.com/cedricziel/signaldb/issues/2167)) ([918f9c5](https://github.com/cedricziel/signaldb/commit/918f9c558ab655cc4b71071ce981d9ba5ed6ec8a))
+
 ## [0.4.1](https://github.com/cedricziel/signaldb/compare/writer-v0.4.0...writer-v0.4.1) (2026-09-23)
 
 

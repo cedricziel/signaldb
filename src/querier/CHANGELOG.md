@@ -1,5 +1,126 @@
 # Changelog
 
+## [0.5.0](https://github.com/cedricziel/signaldb/compare/querier-v0.4.1...querier-v0.5.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **traceql:** `Condition` has a new public `op` field, so code that constructs one must set it.
+* **querier:** a standalone querier with no `memory_limit_mb` is now bounded (set 0 to opt out), and a tenant running more than 8 concurrent queries gets RESOURCE_EXHAUSTED unless `max_concurrent_queries_per_tenant` is raised (0 = unlimited).
+
+### Features
+
+* **cli:** use Query IR in the TUI and share panel state ([#2477](https://github.com/cedricziel/signaldb/issues/2477)) ([e9f1979](https://github.com/cedricziel/signaldb/commit/e9f1979aada2a7fc5bf27fcbaafe2930fc4b1014))
+* **common:** source-aware attribute qualifier shared with the planner ([#2073](https://github.com/cedricziel/signaldb/issues/2073)) ([a0ec69f](https://github.com/cedricziel/signaldb/commit/a0ec69ff596d0033ce7064e9cedbb6dd8ef6790e))
+* **logql:** report scan statistics in Loki query responses ([#2438](https://github.com/cedricziel/signaldb/issues/2438)) ([14028a9](https://github.com/cedricziel/signaldb/commit/14028a9b3918efa90e801f9c44bbce4b57f52772))
+* **logql:** resolve underscore labels through dataset metadata ([#2461](https://github.com/cedricziel/signaldb/issues/2461)) ([9bb6207](https://github.com/cedricziel/signaldb/commit/9bb620787b409cdb1b92e4afeaa73c409402d0c5))
+* **logql:** return instant vectors for metric queries ([#2427](https://github.com/cedricziel/signaldb/issues/2427)) ([15afb01](https://github.com/cedricziel/signaldb/commit/15afb0158bf61d0c181c29be636d22706d8a8b4b))
+* **promql:** return timestamped string literals for instant queries ([#2424](https://github.com/cedricziel/signaldb/issues/2424)) ([8c82be4](https://github.com/cedricziel/signaldb/commit/8c82be45c17afd4e4f0640d016d7ae65f305de42))
+* **pyroscope:** populate render timelines and profile metadata ([#2435](https://github.com/cedricziel/signaldb/issues/2435)) ([cd36dd1](https://github.com/cedricziel/signaldb/commit/cd36dd118b7d9ae07165ac4d6d2e06d08126245e))
+* **querier:** add histogram_avg, histogram_stddev and histogram_stdvar ([#2187](https://github.com/cedricziel/signaldb/issues/2187)) ([626a417](https://github.com/cedricziel/signaldb/commit/626a41777f5393eb364a00b9fa211cd674f2eb09))
+* **querier:** bound a Query IR page to a live-tail window ([#2146](https://github.com/cedricziel/signaldb/issues/2146)) ([10421b0](https://github.com/cedricziel/signaldb/commit/10421b0ec2a787b62f515ba61b8e193787e5940b))
+* **querier:** bound memory and per-tenant concurrency by default ([#2161](https://github.com/cedricziel/signaldb/issues/2161)) ([93dc0d9](https://github.com/cedricziel/signaldb/commit/93dc0d9e60c84ddfc6fb876b09e40be4e7b305cc))
+* **querier:** correlate to another signal with inner and left joins ([#2053](https://github.com/cedricziel/signaldb/issues/2053)) ([e25f6da](https://github.com/cedricziel/signaldb/commit/e25f6da0ad24aa0b8e35c54a3e13dbf3126b0e8c))
+* **querier:** count match traces cut by the query range ([#2091](https://github.com/cedricziel/signaldb/issues/2091)) ([932817d](https://github.com/cedricziel/signaldb/commit/932817d7f0c657e006233b50d78ac4dc21fa9b3f))
+* **querier:** cut a page off a sorted Query IR result ([#2138](https://github.com/cedricziel/signaldb/issues/2138)) ([3dfe244](https://github.com/cedricziel/signaldb/commit/3dfe24454916835dad0025181660e13b78096303))
+* **querier:** execute a Query IR ticket's page ([#2139](https://github.com/cedricziel/signaldb/issues/2139)) ([32a3f27](https://github.com/cedricziel/signaldb/commit/32a3f271e3e737a26587f702a217d4c7b69ae323))
+* **querier:** execute per_series on the IR histogram stages ([#2039](https://github.com/cedricziel/signaldb/issues/2039)) ([da055a7](https://github.com/cedricziel/signaldb/commit/da055a712a9413c65a44375b9a2a89864d2a9851))
+* **querier:** execute the IR absent and over_time stages ([#2025](https://github.com/cedricziel/signaldb/issues/2025)) ([154ef0a](https://github.com/cedricziel/signaldb/commit/154ef0af783447c1a8d725e811494d53aa88d129))
+* **querier:** execute the IR binop stage with a number operand ([#2026](https://github.com/cedricziel/signaldb/issues/2026)) ([30899f5](https://github.com/cedricziel/signaldb/commit/30899f54e71f889a10f067d17c4c51e51e0179ed))
+* **querier:** execute the IR binop stage with a sub-document operand ([#2027](https://github.com/cedricziel/signaldb/issues/2027)) ([d74af7b](https://github.com/cedricziel/signaldb/commit/d74af7bd2eccdce2cab81dc610dfb04eff0bba28))
+* **querier:** execute the IR histogram_fraction stage ([#2030](https://github.com/cedricziel/signaldb/issues/2030)) ([1e20520](https://github.com/cedricziel/signaldb/commit/1e205201efaf805380885ffc315eb8da104e66b7))
+* **querier:** execute the IR labels stage over metric Series ([#2021](https://github.com/cedricziel/signaldb/issues/2021)) ([d866522](https://github.com/cedricziel/signaldb/commit/d86652211b4757176834381aedcc486ac0e59785))
+* **querier:** execute the IR map and filter stages over metric Series ([#2022](https://github.com/cedricziel/signaldb/issues/2022)) ([6bf0b4e](https://github.com/cedricziel/signaldb/commit/6bf0b4edab8867de1206ead1f9b127b77145e811))
+* **querier:** execute the IR reduce stage over metric Series ([#2024](https://github.com/cedricziel/signaldb/issues/2024)) ([4ee0463](https://github.com/cedricziel/signaldb/commit/4ee0463d2888d49e9635e725f2cdda79b249f4d9))
+* **querier:** execute the IR sort stage over metric Series ([#2023](https://github.com/cedricziel/signaldb/issues/2023)) ([61bd207](https://github.com/cedricziel/signaldb/commit/61bd207af93016b215bdbb5a49c90d91ae213600))
+* **querier:** fetch one row past a Query IR page and bound trace pages ([#2140](https://github.com/cedricziel/signaldb/issues/2140)) ([5152fa4](https://github.com/cedricziel/signaldb/commit/5152fa479d4ca715f0be0eb6144c4950180648c2))
+* **querier:** IR histogram_quantile honours an instant-mode lookback ([#2016](https://github.com/cedricziel/signaldb/issues/2016)) ([a7f4e6e](https://github.com/cedricziel/signaldb/commit/a7f4e6e88dd1fd9e01e4e53ed1e485deb6823750))
+* **querier:** merge explicit histograms with different bounds on their union ([#2014](https://github.com/cedricziel/signaldb/issues/2014)) ([06a4425](https://github.com/cedricziel/signaldb/commit/06a4425733859ebdc71bc323fd8baedd45a990fe))
+* **querier:** prune covered hours for bare trace ID lookups ([#2480](https://github.com/cedricziel/signaldb/issues/2480)) ([1dc5c17](https://github.com/cedricziel/signaldb/commit/1dc5c17548aa348e68ccf13fc649b86a1423673a))
+* **querier:** trace Parquet scan time and reads per partition ([#2462](https://github.com/cedricziel/signaldb/issues/2462)) ([e40bb90](https://github.com/cedricziel/signaldb/commit/e40bb90272b447dfd3c7d11348467434f59e88f4))
+* **query-ir:** add document-level page and tail with their validation ([#2133](https://github.com/cedricziel/signaldb/issues/2133)) ([32732f4](https://github.com/cedricziel/signaldb/commit/32732f49d64d32e1e42929ee9836e2e2b4cd3ab3))
+* **query-ir:** correlate to another signal with semi and anti joins (irVersion 11) ([#2052](https://github.com/cedricziel/signaldb/issues/2052)) ([ad0cd64](https://github.com/cedricziel/signaldb/commit/ad0cd644101af8f140dd7ae89fdc09f94dab9ca2))
+* **query-ir:** differential flamegraph over a baseline window (irVersion 13) ([#2100](https://github.com/cedricziel/signaldb/issues/2100)) ([5e36ddb](https://github.com/cedricziel/signaldb/commit/5e36ddbea6b114c7c2077eca2ee28b9b0fa8089f))
+* **query-ir:** fetch one trace by ID without a range ([#2473](https://github.com/cedricziel/signaldb/issues/2473)) ([eaeaee8](https://github.com/cedricziel/signaldb/commit/eaeaee8366f55544a133fe2f4f5e9fee52d298c0))
+* **query-ir:** filter trace spans on their events and links ([#2062](https://github.com/cedricziel/signaldb/issues/2062)) ([db966c5](https://github.com/cedricziel/signaldb/commit/db966c593dc3cb1d0e244a579f81c781c19e5d78))
+* **query-ir:** structural match stage over traces (irVersion 12) ([#2065](https://github.com/cedricziel/signaldb/issues/2065)) ([c34ee37](https://github.com/cedricziel/signaldb/commit/c34ee3789ae0b695f0e2a052e5af28adb1d2e284))
+* **router:** list discovery fields with their canonical authority type ([#2075](https://github.com/cedricziel/signaldb/issues/2075)) ([621aa46](https://github.com/cedricziel/signaldb/commit/621aa4674399a628470b73810e033963288a3866))
+* **router:** warn match_incomplete_trace from the query report trailer ([#2090](https://github.com/cedricziel/signaldb/issues/2090)) ([7ee6f46](https://github.com/cedricziel/signaldb/commit/7ee6f464d3512df3a2c4fddc06f90302c3c55b16))
+* show span links in the Query IR, MCP get_trace and the trace view ([#2177](https://github.com/cedricziel/signaldb/issues/2177)) ([b873eab](https://github.com/cedricziel/signaldb/commit/b873eabee7f7e4e836a530a3fc75fe5261cafb49))
+* **storage:** dictionary-encode repeated resource snapshots in typed signal files ([#2485](https://github.com/cedricziel/signaldb/issues/2485)) ([8cb30c6](https://github.com/cedricziel/signaldb/commit/8cb30c653f00fbc7e334de2adcb78ff9153081a2))
+* **traceql:** support !=, =~ and !~ and surface search errors over MCP ([#2178](https://github.com/cedricziel/signaldb/issues/2178)) ([ce929f5](https://github.com/cedricziel/signaldb/commit/ce929f5f321e5d826e2ba43edc67d7e26de67659))
+
+
+### Bug Fixes
+
+* **compactor:** advertise COMPACTOR_ADVERTISE_ADDR instead of the bind address ([#2107](https://github.com/cedricziel/signaldb/issues/2107)) ([2b8adb7](https://github.com/cedricziel/signaldb/commit/2b8adb7f23df02ee44a7d7f72dde53bcdd436254)), refs [#1844](https://github.com/cedricziel/signaldb/issues/1844)
+* correlate follow-ups from layer 9 (version error, target attribute demand) ([#2061](https://github.com/cedricziel/signaldb/issues/2061)) ([cf31200](https://github.com/cedricziel/signaldb/commit/cf3120059404ad3f6c00beb1321c06ce31648d4b))
+* **deps:** repair main after the DataFusion 56 / arrow 60 dependabot merges ([#2363](https://github.com/cedricziel/signaldb/issues/2363)) ([0f65fa9](https://github.com/cedricziel/signaldb/commit/0f65fa9dcafdb3a27a25d835e904363b4e925fcf))
+* **querier:** address metric Series review findings ([#2003](https://github.com/cedricziel/signaldb/issues/2003)) ([e8a13d1](https://github.com/cedricziel/signaldb/commit/e8a13d12226e7a63162a6e2539cd4b7ee7b9785d))
+* **querier:** bound stepped metrics aggregates on the bare timestamp column ([#2129](https://github.com/cedricziel/signaldb/issues/2129)) ([596c5b3](https://github.com/cedricziel/signaldb/commit/596c5b322c3bd4af45da9fd4213250172c80eea3))
+* **querier:** correlate target attribute demand and typed resolution on a missing target ([#2071](https://github.com/cedricziel/signaldb/issues/2071)) ([15e8cdc](https://github.com/cedricziel/signaldb/commit/15e8cdcd6cb83a3590809f61c24aabebf9ec1667))
+* **querier:** count cut traces missing a span-set in match_incomplete_trace ([#2130](https://github.com/cedricziel/signaldb/issues/2130)) ([6ddc7a3](https://github.com/cedricziel/signaldb/commit/6ddc7a35491ff36c2a1f3ca21cf4cbe09626a5a8))
+* **querier:** derive a series identity where series_id is missing ([#2015](https://github.com/cedricziel/signaldb/issues/2015)) ([5a578e4](https://github.com/cedricziel/signaldb/commit/5a578e42024b7d25d27bdfd598624a220584f992))
+* **querier:** erase the DoGet body type to bound Send checking ([#2495](https://github.com/cedricziel/signaldb/issues/2495)) ([bf2542e](https://github.com/cedricziel/signaldb/commit/bf2542e67326dcfb5aa41c9972cab3afcc90b92e))
+* **querier:** histogram statistics skip unreadable rows and read histograms only ([#2013](https://github.com/cedricziel/signaldb/issues/2013)) ([0233f48](https://github.com/cedricziel/signaldb/commit/0233f48b850c65ef6d7a290dc0b31c1e734e2388))
+* **querier:** histogram_fraction parity with Prometheus ([#2038](https://github.com/cedricziel/signaldb/issues/2038)) ([8cd9ccb](https://github.com/cedricziel/signaldb/commit/8cd9ccbc5771212327a9992e4089841c95b68722))
+* **querier:** honor PromQL matchers in metric metadata queries ([#2399](https://github.com/cedricziel/signaldb/issues/2399)) ([6aef0ac](https://github.com/cedricziel/signaldb/commit/6aef0aca706cc3815c81a6b913c4de5956f89b84))
+* **querier:** keep any QuerierError raised inside execution ([#2064](https://github.com/cedricziel/signaldb/issues/2064)) ([bd6d43d](https://github.com/cedricziel/signaldb/commit/bd6d43d49084c18d701b92f371b2202292534b9c))
+* **querier:** keep the correlate trailer compatible across adjacent releases ([#2051](https://github.com/cedricziel/signaldb/issues/2051)) ([706f25e](https://github.com/cedricziel/signaldb/commit/706f25ed1c9d01b5d08ea6b368ff31cd5fc199f7))
+* **querier:** missing-table and subquery-instant fixes for IR Series ([#2032](https://github.com/cedricziel/signaldb/issues/2032)) ([926d644](https://github.com/cedricziel/signaldb/commit/926d644b59347021fa65b6605a4b78512fec8af1))
+* **querier:** pointwise temporality and value-drop resets in range math ([#2012](https://github.com/cedricziel/signaldb/issues/2012)) ([b1775e5](https://github.com/cedricziel/signaldb/commit/b1775e566a0ffbe5bb75c172ed39cebda6d97e85))
+* **querier:** prevent late table loads from reverting cached snapshots ([#2455](https://github.com/cedricziel/signaldb/issues/2455)) ([83a3ff6](https://github.com/cedricziel/signaldb/commit/83a3ff66a951a5866f110bef8aeef1a6d422ee71)), refs [#2415](https://github.com/cedricziel/signaldb/issues/2415)
+* **querier:** Prometheus parity for quantile, absent, topk and the step limit ([#2035](https://github.com/cedricziel/signaldb/issues/2035)) ([0cdcf28](https://github.com/cedricziel/signaldb/commit/0cdcf28237122e6db38db5a392bce9c3ddb8668f))
+* **querier:** PromQL histogram values on the step buckets, with @ and a 5m lookback ([#2017](https://github.com/cedricziel/signaldb/issues/2017)) ([11d1b58](https://github.com/cedricziel/signaldb/commit/11d1b58d116f578c6120910e2ee2c7856b5b416c))
+* **querier:** read the partition hour a sample window opens in ([#2028](https://github.com/cedricziel/signaldb/issues/2028)) ([4691ad7](https://github.com/cedricziel/signaldb/commit/4691ad79db7795fa40dd6d30aa4ef0d2a7966489))
+* **querier:** reject histogram_quantile over Summary metrics ([#2072](https://github.com/cedricziel/signaldb/issues/2072)) ([aa3cb05](https://github.com/cedricziel/signaldb/commit/aa3cb05087419b8a58e0160a3cf542f789be739e))
+* **querier:** reject Series that collapse to one labelset ([#2033](https://github.com/cedricziel/signaldb/issues/2033)) ([1db9ca0](https://github.com/cedricziel/signaldb/commit/1db9ca0e771b4a1f9def2091737ef8c99877d850))
+* **querier:** resolve each table once per query ([#2175](https://github.com/cedricziel/signaldb/issues/2175)) ([a2c24ee](https://github.com/cedricziel/signaldb/commit/a2c24eea5f6a5024afe0dde74079c878b11bd90d)), refs [#949](https://github.com/cedricziel/signaldb/issues/949)
+* **querier:** resolve label columns by their origin-key doc ([#2183](https://github.com/cedricziel/signaldb/issues/2183)) ([73768e9](https://github.com/cedricziel/signaldb/commit/73768e96e645b50157c04864dac913637f2d1068))
+* **querier:** return complete Prometheus metadata label sets ([#2400](https://github.com/cedricziel/signaldb/issues/2400)) ([13a0dea](https://github.com/cedricziel/signaldb/commit/13a0dea71c226bdd2d02427dc21c038d54ef953b))
+* **querier:** run Series stages over a histogram_quantile ([#2034](https://github.com/cedricziel/signaldb/issues/2034)) ([f8badb4](https://github.com/cedricziel/signaldb/commit/f8badb4790055f1811e49244a4345ef3e7b1adab))
+* **querier:** use full exponential buckets for quantiles ([#2395](https://github.com/cedricziel/signaldb/issues/2395)) ([0245331](https://github.com/cedricziel/signaldb/commit/0245331f71c6ac035be84b69276668a80d9281a3))
+* **query-ir:** keep the newest flamegraph profiles and reject inverted windows ([#2098](https://github.com/cedricziel/signaldb/issues/2098)) ([dda9bad](https://github.com/cedricziel/signaldb/commit/dda9bad2c86140ee9be861ee0e4cd5f2788cf8a9))
+* **query-ir:** resolve trace.id/span.id on traces and logs, name bad predicates over MCP ([#2206](https://github.com/cedricziel/signaldb/issues/2206)) ([b462073](https://github.com/cedricziel/signaldb/commit/b462073340a278c6ac5f4335afe4f18b5398ebce))
+* **router:** honor repeated match[] selectors on Prometheus metadata endpoints ([#2396](https://github.com/cedricziel/signaldb/issues/2396)) ([8411f20](https://github.com/cedricziel/signaldb/commit/8411f20c25e5c6d664f523c91ff21119fc4ba3b9))
+* **router:** read data for sample:true and flag partial discovery statistics ([#2176](https://github.com/cedricziel/signaldb/issues/2176)) ([ab5dcf7](https://github.com/cedricziel/signaldb/commit/ab5dcf78f47567a6e2a8f8a10dcf5dfd06cdfed5))
+* shut down gracefully on SIGTERM ([#2503](https://github.com/cedricziel/signaldb/issues/2503)) ([d99e759](https://github.com/cedricziel/signaldb/commit/d99e75958a5165977dfd2b6f934fac18e55346ef))
+* **tempo:** preserve colons in tag-value Flight tickets ([#2466](https://github.com/cedricziel/signaldb/issues/2466)) ([388d830](https://github.com/cedricziel/signaldb/commit/388d830a43afabfea0c1fcc6dc9a4a574790045d)), refs [#2420](https://github.com/cedricziel/signaldb/issues/2420)
+
+
+### Performance Improvements
+
+* **querier:** prune sparse promoted attributes safely ([#2458](https://github.com/cedricziel/signaldb/issues/2458)) ([6365181](https://github.com/cedricziel/signaldb/commit/6365181b8b17bc56ce05a05143b78aa1ea09b5b7))
+* **querier:** reuse resolved Iceberg tables for a short TTL ([#2162](https://github.com/cedricziel/signaldb/issues/2162)) ([a3ef245](https://github.com/cedricziel/signaldb/commit/a3ef245e5a9e4860367d0b832ec53bf68128c202))
+* **querier:** reverse ordered scan tails for descending timestamp limits ([#2468](https://github.com/cedricziel/signaldb/issues/2468)) ([8887349](https://github.com/cedricziel/signaldb/commit/88873498a0e271e41ffc5aa5282c207c79b9ba62))
+* **querier:** stream do_get results instead of buffering them ([#2164](https://github.com/cedricziel/signaldb/issues/2164)) ([e3d3087](https://github.com/cedricziel/signaldb/commit/e3d308782ab637f57fd4ac9dc79588aa0cee9a04))
+
+
+### Documentation
+
+* describe PromQL execution through the Query IR ([#2042](https://github.com/cedricziel/signaldb/issues/2042)) ([3375b34](https://github.com/cedricziel/signaldb/commit/3375b344ff68b1c6f1b546bf36f7de00dd508357))
+* **openspec:** explore materialized ancestry for structural matching (for review) ([#2092](https://github.com/cedricziel/signaldb/issues/2092)) ([282a19c](https://github.com/cedricziel/signaldb/commit/282a19c6a7414328b0de982e930991002bfc6f56))
+
+
+### Code Refactoring
+
+* **common:** let ServiceBootstrap resolve the advertised address ([#2121](https://github.com/cedricziel/signaldb/issues/2121)) ([6bef83b](https://github.com/cedricziel/signaldb/commit/6bef83b68b873ea7407d0f92981665a2b4cb420e))
+* **querier:** drop the legacy PromQL evaluator ([#2044](https://github.com/cedricziel/signaldb/issues/2044)) ([7b0c7fb](https://github.com/cedricziel/signaldb/commit/7b0c7fbde50d51c352c03e08be30cb3e55c74cc4))
+* **querier:** report correlate bounds as a structured Flight trailer ([#2050](https://github.com/cedricziel/signaldb/issues/2050)) ([d538baf](https://github.com/cedricziel/signaldb/commit/d538baf416f8710b922b3c275a65873edd4cdd86))
+* **querier:** serve metric metadata from MetricMetadataService ([#2043](https://github.com/cedricziel/signaldb/issues/2043)) ([98111fb](https://github.com/cedricziel/signaldb/commit/98111fb8674db6e24cd719e0bb3cd235ac54d3a2))
+
+
+### Tests
+
+* **core:** consolidate redundant checks and verify Grafana query limits ([#2404](https://github.com/cedricziel/signaldb/issues/2404)) ([96857a0](https://github.com/cedricziel/signaldb/commit/96857a01d7f65af119be798ad97ad7bc41326cd2))
+* **querier:** discriminating hive regression fixtures ([#2018](https://github.com/cedricziel/signaldb/issues/2018)) ([799940b](https://github.com/cedricziel/signaldb/commit/799940bfd84421a892a73bac32d91e2c4ae9824b))
+
+
+### Build System
+
+* **deps:** bump object from 0.37.3 to 0.39.1 ([#2203](https://github.com/cedricziel/signaldb/issues/2203)) ([b6de77a](https://github.com/cedricziel/signaldb/commit/b6de77a4378388901382c517ed72e7a93c309c48))
+* fix the beta test leg for cargo's unused-dependency lints ([#2047](https://github.com/cedricziel/signaldb/issues/2047)) ([6867d69](https://github.com/cedricziel/signaldb/commit/6867d69dceb26f2e55ccfac31e60ae42aad76418))
+
 ## [0.4.1](https://github.com/cedricziel/signaldb/compare/querier-v0.4.0...querier-v0.4.1) (2026-09-23)
 
 

@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.5.0](https://github.com/cedricziel/signaldb/compare/signaldb-cli-v0.4.1...signaldb-cli-v0.5.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **mcp-server:** discover_attributes and discover_metrics return the Query IR metadata envelope (logical dotted names, levels, cost) instead of a Tempo tag list, a Loki/Prometheus {status,data} array, or Pyroscope {names}. scope narrows by attribute level rather than routing to the Tempo v2 endpoints, and tag values need a declared set, a statistics sketch, or sample: true.
+* **signaldb-cli:** discover attributes and discover metrics print the Query IR metadata envelope (logical dotted names, levels, cost) instead of a Tempo tag list, a Loki/Prometheus {status,data} array, or the PromQL __name__ values. --scope narrows by attribute level rather than routing to the Tempo v2 endpoints, and tag values need a declared set, a statistics sketch, or --sample.
+
+### Features
+
+* **auth:** delegate management of named datasets within a tenant ([#2472](https://github.com/cedricziel/signaldb/issues/2472)) ([4a372f1](https://github.com/cedricziel/signaldb/commit/4a372f14cfccb814c722cf34143c9756cd24f0d5))
+* **cli,mcp:** follow a Query IR live tail through the IR endpoint ([#2150](https://github.com/cedricziel/signaldb/issues/2150)) ([1219d9d](https://github.com/cedricziel/signaldb/commit/1219d9d971107f485ffb7a4737bda901eceaedc0))
+* **cli,mcp:** page Query IR results through the IR endpoint ([#2144](https://github.com/cedricziel/signaldb/issues/2144)) ([9fc147d](https://github.com/cedricziel/signaldb/commit/9fc147d416a5329a31040af566424f40db3e5f6c))
+* **cli:** use Query IR in the TUI and share panel state ([#2477](https://github.com/cedricziel/signaldb/issues/2477)) ([e9f1979](https://github.com/cedricziel/signaldb/commit/e9f1979aada2a7fc5bf27fcbaafe2930fc4b1014))
+* **mcp-server:** discover attributes and metrics through the Query IR ([#2077](https://github.com/cedricziel/signaldb/issues/2077)) ([37d58ea](https://github.com/cedricziel/signaldb/commit/37d58eac6e5ac2b3766b324e494f0c4901812a5a))
+* **query-ir:** differential flamegraph over a baseline window (irVersion 13) ([#2100](https://github.com/cedricziel/signaldb/issues/2100)) ([5e36ddb](https://github.com/cedricziel/signaldb/commit/5e36ddbea6b114c7c2077eca2ee28b9b0fa8089f))
+* **query-ir:** fetch one trace by ID without a range ([#2473](https://github.com/cedricziel/signaldb/issues/2473)) ([eaeaee8](https://github.com/cedricziel/signaldb/commit/eaeaee8366f55544a133fe2f4f5e9fee52d298c0))
+* **query-ir:** trace result envelope (irVersion 12) ([#2063](https://github.com/cedricziel/signaldb/issues/2063)) ([934b6bc](https://github.com/cedricziel/signaldb/commit/934b6bccf5d5fdb12595c07191804091664ae145))
+* **router:** live-tail Query IR rows and trace results (IR v15) ([#2148](https://github.com/cedricziel/signaldb/issues/2148)) ([57ac3c7](https://github.com/cedricziel/signaldb/commit/57ac3c74646037f2198b86f787da3b7a161d6ffd))
+* **router:** paginate Query IR rows and trace results (IR v14) ([#2142](https://github.com/cedricziel/signaldb/issues/2142)) ([67023cc](https://github.com/cedricziel/signaldb/commit/67023cc0f71ab345f23d6278f9a917ee3d349941))
+* **router:** report the oldest data a query's source holds ([#2191](https://github.com/cedricziel/signaldb/issues/2191)) ([7911eb5](https://github.com/cedricziel/signaldb/commit/7911eb512868a40075187e47fdce0303cf1507a0))
+* **router:** report the retention that applies to a query ([#2182](https://github.com/cedricziel/signaldb/issues/2182)) ([91ca14d](https://github.com/cedricziel/signaldb/commit/91ca14dfc6f4478155ef9095c1b84e4078a6da90))
+* **router:** symbolicate browser exceptions with tenant source maps ([#2471](https://github.com/cedricziel/signaldb/issues/2471)) ([0c2c5b6](https://github.com/cedricziel/signaldb/commit/0c2c5b619fc80b6c48aefa13db403c4a68a23ee3))
+* **signaldb-cli:** discover attributes and metrics through the Query IR ([#2076](https://github.com/cedricziel/signaldb/issues/2076)) ([f398305](https://github.com/cedricziel/signaldb/commit/f398305ed42d5833150e2e19c5f0c7bb90d411d5))
+
+
+### Bug Fixes
+
+* **cli:** preserve linked span details in trace ID lookups ([#2469](https://github.com/cedricziel/signaldb/issues/2469)) ([30eb944](https://github.com/cedricziel/signaldb/commit/30eb944302a1f03b34c98de7eef87489a57868cf)), refs [#2421](https://github.com/cedricziel/signaldb/issues/2421)
+* **router:** read data for sample:true and flag partial discovery statistics ([#2176](https://github.com/cedricziel/signaldb/issues/2176)) ([ab5dcf7](https://github.com/cedricziel/signaldb/commit/ab5dcf78f47567a6e2a8f8a10dcf5dfd06cdfed5))
+
+
+### Tests
+
+* **core:** consolidate redundant checks and verify Grafana query limits ([#2404](https://github.com/cedricziel/signaldb/issues/2404)) ([96857a0](https://github.com/cedricziel/signaldb/commit/96857a01d7f65af119be798ad97ad7bc41326cd2))
+
+
+### Build System
+
+* **deps:** bump object from 0.37.3 to 0.39.1 ([#2203](https://github.com/cedricziel/signaldb/issues/2203)) ([b6de77a](https://github.com/cedricziel/signaldb/commit/b6de77a4378388901382c517ed72e7a93c309c48))
+* fix the beta test leg for cargo's unused-dependency lints ([#2047](https://github.com/cedricziel/signaldb/issues/2047)) ([6867d69](https://github.com/cedricziel/signaldb/commit/6867d69dceb26f2e55ccfac31e60ae42aad76418))
+
 ## [0.4.1](https://github.com/cedricziel/signaldb/compare/signaldb-cli-v0.4.0...signaldb-cli-v0.4.1) (2026-09-23)
 
 

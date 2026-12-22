@@ -5,6 +5,53 @@ All notable changes to the SignalDB Compactor Service will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0](https://github.com/cedricziel/signaldb/compare/compactor-v0.4.1...compactor-v0.5.0) (2026-12-22)
+
+
+### Features
+
+* **catalog:** materialize resource entity history on ingest ([#2482](https://github.com/cedricziel/signaldb/issues/2482)) ([c3f5900](https://github.com/cedricziel/signaldb/commit/c3f59000d3e9d688173b90b9d17162cc84a1e88f))
+* **compactor:** backfill and compact trace ID postings by dataset ([#2478](https://github.com/cedricziel/signaldb/issues/2478)) ([1234631](https://github.com/cedricziel/signaldb/commit/12346310c3d4d698574a6e4e85c79d022a5bae3c))
+* **compactor:** demote legacy labels after consecutive quiet rewrites ([#2467](https://github.com/cedricziel/signaldb/issues/2467)) ([7a39509](https://github.com/cedricziel/signaldb/commit/7a395095453c068cae894c4f1c24940bbd2be9d3))
+* **compactor:** resolve promotion budgets per tenant and dataset ([#2464](https://github.com/cedricziel/signaldb/issues/2464)) ([3b87260](https://github.com/cedricziel/signaldb/commit/3b872606023c04aa05a8deaf98f0250d8df6201f))
+* **router:** report the retention that applies to a query ([#2182](https://github.com/cedricziel/signaldb/issues/2182)) ([91ca14d](https://github.com/cedricziel/signaldb/commit/91ca14dfc6f4478155ef9095c1b84e4078a6da90))
+* **storage:** dictionary-encode repeated resource snapshots in typed signal files ([#2485](https://github.com/cedricziel/signaldb/issues/2485)) ([8cb30c6](https://github.com/cedricziel/signaldb/commit/8cb30c653f00fbc7e334de2adcb78ff9153081a2))
+
+
+### Bug Fixes
+
+* **common:** clear attribute statistics when a table is recreated ([#2169](https://github.com/cedricziel/signaldb/issues/2169)) ([63e5286](https://github.com/cedricziel/signaldb/commit/63e5286c7d6c5b41b493d0bf98d10c1bed9a8738))
+* **compactor:** advertise COMPACTOR_ADVERTISE_ADDR instead of the bind address ([#2107](https://github.com/cedricziel/signaldb/issues/2107)) ([2b8adb7](https://github.com/cedricziel/signaldb/commit/2b8adb7f23df02ee44a7d7f72dde53bcdd436254)), refs [#1844](https://github.com/cedricziel/signaldb/issues/1844)
+* **compactor:** read SIGNALDB_* variables without a config file ([#2510](https://github.com/cedricziel/signaldb/issues/2510)) ([d5d68b8](https://github.com/cedricziel/signaldb/commit/d5d68b880d166098cfdba78ff64361134e6181b6))
+* **deps:** repair main after the DataFusion 56 / arrow 60 dependabot merges ([#2363](https://github.com/cedricziel/signaldb/issues/2363)) ([0f65fa9](https://github.com/cedricziel/signaldb/commit/0f65fa9dcafdb3a27a25d835e904363b4e925fcf))
+* **discovery:** keep statistics coverage honest about what it bounds ([#2184](https://github.com/cedricziel/signaldb/issues/2184)) ([211cce5](https://github.com/cedricziel/signaldb/commit/211cce55e7d11d533d929f728b903004f605b03d))
+* **router:** read data for sample:true and flag partial discovery statistics ([#2176](https://github.com/cedricziel/signaldb/issues/2176)) ([ab5dcf7](https://github.com/cedricziel/signaldb/commit/ab5dcf78f47567a6e2a8f8a10dcf5dfd06cdfed5))
+* shut down gracefully on SIGTERM ([#2503](https://github.com/cedricziel/signaldb/issues/2503)) ([d99e759](https://github.com/cedricziel/signaldb/commit/d99e75958a5165977dfd2b6f934fac18e55346ef))
+
+
+### Performance Improvements
+
+* **compactor:** size the compaction scan batch from bytes per row ([#2181](https://github.com/cedricziel/signaldb/issues/2181)) ([96bf899](https://github.com/cedricziel/signaldb/commit/96bf8994075bd0c01a533b12114c835e03b8fbf5)), refs [#1358](https://github.com/cedricziel/signaldb/issues/1358)
+* **querier:** prune sparse promoted attributes safely ([#2458](https://github.com/cedricziel/signaldb/issues/2458)) ([6365181](https://github.com/cedricziel/signaldb/commit/6365181b8b17bc56ce05a05143b78aa1ea09b5b7))
+
+
+### Code Refactoring
+
+* **common:** let ServiceBootstrap resolve the advertised address ([#2121](https://github.com/cedricziel/signaldb/issues/2121)) ([6bef83b](https://github.com/cedricziel/signaldb/commit/6bef83b68b873ea7407d0f92981665a2b4cb420e))
+
+
+### Tests
+
+* **core:** consolidate redundant checks and verify Grafana query limits ([#2404](https://github.com/cedricziel/signaldb/issues/2404)) ([96857a0](https://github.com/cedricziel/signaldb/commit/96857a01d7f65af119be798ad97ad7bc41326cd2))
+* **integration:** run the backend matrix and enforce Rust coverage ([#2486](https://github.com/cedricziel/signaldb/issues/2486)) ([e292ce6](https://github.com/cedricziel/signaldb/commit/e292ce61c71903418cc00d63208f1ef59393668c))
+* **integration:** verify persisted retention and Flight responses ([#2405](https://github.com/cedricziel/signaldb/issues/2405)) ([d18db7e](https://github.com/cedricziel/signaldb/commit/d18db7e0edf4fef75e5fc63bf2e942a89f170825))
+
+
+### Build System
+
+* **deps:** bump object from 0.37.3 to 0.39.1 ([#2203](https://github.com/cedricziel/signaldb/issues/2203)) ([b6de77a](https://github.com/cedricziel/signaldb/commit/b6de77a4378388901382c517ed72e7a93c309c48))
+* fix the beta test leg for cargo's unused-dependency lints ([#2047](https://github.com/cedricziel/signaldb/issues/2047)) ([6867d69](https://github.com/cedricziel/signaldb/commit/6867d69dceb26f2e55ccfac31e60ae42aad76418))
+
 ## [0.4.1](https://github.com/cedricziel/signaldb/compare/compactor-v0.4.0...compactor-v0.4.1) (2026-09-23)
 
 

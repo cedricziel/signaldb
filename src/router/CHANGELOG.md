@@ -1,5 +1,113 @@
 # Changelog
 
+## [0.5.0](https://github.com/cedricziel/signaldb/compare/router-v0.4.1...router-v0.5.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **traceql:** `Condition` has a new public `op` field, so code that constructs one must set it.
+
+### Features
+
+* **auth:** delegate management of named datasets within a tenant ([#2472](https://github.com/cedricziel/signaldb/issues/2472)) ([4a372f1](https://github.com/cedricziel/signaldb/commit/4a372f14cfccb814c722cf34143c9756cd24f0d5))
+* **auth:** optionally apply allowed_email_domains to OIDC account linking ([#2403](https://github.com/cedricziel/signaldb/issues/2403)) ([ca2aa98](https://github.com/cedricziel/signaldb/commit/ca2aa989ca6a784c8c19032d128853a3b0fe5fda))
+* **catalog:** materialize resource entity history on ingest ([#2482](https://github.com/cedricziel/signaldb/issues/2482)) ([c3f5900](https://github.com/cedricziel/signaldb/commit/c3f59000d3e9d688173b90b9d17162cc84a1e88f))
+* **catalog:** record how each UI session was created ([#2382](https://github.com/cedricziel/signaldb/issues/2382)) ([37c6db3](https://github.com/cedricziel/signaldb/commit/37c6db30896408708e5a9e8bc2ce9a2dae69b441))
+* **catalog:** record the OIDC sid and subject on SSO sessions ([#2451](https://github.com/cedricziel/signaldb/issues/2451)) ([c92a52c](https://github.com/cedricziel/signaldb/commit/c92a52c85ad30f822ab0adb05ab8675bddf5f1a1))
+* **catalog:** resolve retained resource digests to entity history ([#2487](https://github.com/cedricziel/signaldb/issues/2487)) ([a80ba97](https://github.com/cedricziel/signaldb/commit/a80ba978838b7b37086909d042598a94658aa84d))
+* **common:** merge discovery fields with the type authority's canonical types ([#2074](https://github.com/cedricziel/signaldb/issues/2074)) ([36b7266](https://github.com/cedricziel/signaldb/commit/36b7266ec9442a10aaec8b7eb45d654b6cb27ec7))
+* **config:** accept a list of OIDC providers ([#2429](https://github.com/cedricziel/signaldb/issues/2429)) ([f45edab](https://github.com/cedricziel/signaldb/commit/f45edab93281eaa9d6fbef1cb72cc8c64ac2c38c))
+* **logql:** report scan statistics in Loki query responses ([#2438](https://github.com/cedricziel/signaldb/issues/2438)) ([14028a9](https://github.com/cedricziel/signaldb/commit/14028a9b3918efa90e801f9c44bbce4b57f52772))
+* **logql:** resolve underscore labels through dataset metadata ([#2461](https://github.com/cedricziel/signaldb/issues/2461)) ([9bb6207](https://github.com/cedricziel/signaldb/commit/9bb620787b409cdb1b92e4afeaa73c409402d0c5))
+* **logql:** return instant vectors for metric queries ([#2427](https://github.com/cedricziel/signaldb/issues/2427)) ([15afb01](https://github.com/cedricziel/signaldb/commit/15afb0158bf61d0c181c29be636d22706d8a8b4b))
+* **promql:** return timestamped string literals for instant queries ([#2424](https://github.com/cedricziel/signaldb/issues/2424)) ([8c82be4](https://github.com/cedricziel/signaldb/commit/8c82be45c17afd4e4f0640d016d7ae65f305de42))
+* **pyroscope:** populate render timelines and profile metadata ([#2435](https://github.com/cedricziel/signaldb/issues/2435)) ([cd36dd1](https://github.com/cedricziel/signaldb/commit/cd36dd118b7d9ae07165ac4d6d2e06d08126245e))
+* **querier:** add histogram_avg, histogram_stddev and histogram_stdvar ([#2187](https://github.com/cedricziel/signaldb/issues/2187)) ([626a417](https://github.com/cedricziel/signaldb/commit/626a41777f5393eb364a00b9fa211cd674f2eb09))
+* **querier:** bound a Query IR page to a live-tail window ([#2146](https://github.com/cedricziel/signaldb/issues/2146)) ([10421b0](https://github.com/cedricziel/signaldb/commit/10421b0ec2a787b62f515ba61b8e193787e5940b))
+* **query-ir:** add document-level page and tail with their validation ([#2133](https://github.com/cedricziel/signaldb/issues/2133)) ([32732f4](https://github.com/cedricziel/signaldb/commit/32732f49d64d32e1e42929ee9836e2e2b4cd3ab3))
+* **query-ir:** correlate to another signal with semi and anti joins (irVersion 11) ([#2052](https://github.com/cedricziel/signaldb/issues/2052)) ([ad0cd64](https://github.com/cedricziel/signaldb/commit/ad0cd644101af8f140dd7ae89fdc09f94dab9ca2))
+* **query-ir:** differential flamegraph over a baseline window (irVersion 13) ([#2100](https://github.com/cedricziel/signaldb/issues/2100)) ([5e36ddb](https://github.com/cedricziel/signaldb/commit/5e36ddbea6b114c7c2077eca2ee28b9b0fa8089f))
+* **query-ir:** fetch one trace by ID without a range ([#2473](https://github.com/cedricziel/signaldb/issues/2473)) ([eaeaee8](https://github.com/cedricziel/signaldb/commit/eaeaee8366f55544a133fe2f4f5e9fee52d298c0))
+* **query-ir:** trace result envelope (irVersion 12) ([#2063](https://github.com/cedricziel/signaldb/issues/2063)) ([934b6bc](https://github.com/cedricziel/signaldb/commit/934b6bccf5d5fdb12595c07191804091664ae145))
+* **router:** accept OIDC back-channel logout tokens ([#2452](https://github.com/cedricziel/signaldb/issues/2452)) ([83430bb](https://github.com/cedricziel/signaldb/commit/83430bb93c8cc71e7afb75711466e8d471d165ff))
+* **router:** end the provider session on SSO sign-out ([#2383](https://github.com/cedricziel/signaldb/issues/2383)) ([493938c](https://github.com/cedricziel/signaldb/commit/493938c563da4d481259942358ad6e7a1be84787))
+* **router:** list discovery fields with their canonical authority type ([#2075](https://github.com/cedricziel/signaldb/issues/2075)) ([621aa46](https://github.com/cedricziel/signaldb/commit/621aa4674399a628470b73810e033963288a3866))
+* **router:** live-tail Query IR rows and trace results (IR v15) ([#2148](https://github.com/cedricziel/signaldb/issues/2148)) ([57ac3c7](https://github.com/cedricziel/signaldb/commit/57ac3c74646037f2198b86f787da3b7a161d6ffd))
+* **router:** paginate Query IR rows and trace results (IR v14) ([#2142](https://github.com/cedricziel/signaldb/issues/2142)) ([67023cc](https://github.com/cedricziel/signaldb/commit/67023cc0f71ab345f23d6278f9a917ee3d349941))
+* **router:** plan a Query IR live-tail call from its cursor ([#2147](https://github.com/cedricziel/signaldb/issues/2147)) ([52a4eb9](https://github.com/cedricziel/signaldb/commit/52a4eb95c72a27aaa687a9c87822fcc4247a513b))
+* **router:** plan a Query IR page from its cursor ([#2141](https://github.com/cedricziel/signaldb/issues/2141)) ([0b4a30b](https://github.com/cedricziel/signaldb/commit/0b4a30bda720145847e27294b582b5ee769ea4ee))
+* **router:** publish the Query IR stage grammar as typed OpenAPI schemas ([#2088](https://github.com/cedricziel/signaldb/issues/2088)) ([55e79d8](https://github.com/cedricziel/signaldb/commit/55e79d8fdcb6b5703d1d66801477ae7c714ce6e3))
+* **router:** publish UI login/logout and the full whoami response in OpenAPI ([#2110](https://github.com/cedricziel/signaldb/issues/2110)) ([664c8fe](https://github.com/cedricziel/signaldb/commit/664c8fe52a51505ef5fc46a63293e1e35a1a1913))
+* **router:** read missing OIDC claims from the userinfo endpoint ([#2379](https://github.com/cedricziel/signaldb/issues/2379)) ([152c5fa](https://github.com/cedricziel/signaldb/commit/152c5fa3039f88ad5cbe3faef6a8c62d8c9dddf1))
+* **router:** report the oldest data a query's source holds ([#2191](https://github.com/cedricziel/signaldb/issues/2191)) ([7911eb5](https://github.com/cedricziel/signaldb/commit/7911eb512868a40075187e47fdce0303cf1507a0))
+* **router:** report the retention that applies to a query ([#2182](https://github.com/cedricziel/signaldb/issues/2182)) ([91ca14d](https://github.com/cedricziel/signaldb/commit/91ca14dfc6f4478155ef9095c1b84e4078a6da90))
+* **router:** run the Prometheus query endpoints on the Query IR ([#2040](https://github.com/cedricziel/signaldb/issues/2040)) ([aa66d18](https://github.com/cedricziel/signaldb/commit/aa66d1825b7165312114ec4e111e512e684f5e73))
+* **router:** send OIDC prompt, max_age and acr_values ([#2380](https://github.com/cedricziel/signaldb/issues/2380)) ([e952d75](https://github.com/cedricziel/signaldb/commit/e952d7573764c5edf661ace81a1c04064250f546))
+* **router:** serve each OIDC provider on its own paths ([#2430](https://github.com/cedricziel/signaldb/issues/2430)) ([5b171da](https://github.com/cedricziel/signaldb/commit/5b171da57c3f290a2442c78619a9facaa68af51c))
+* **router:** sign SSO sessions out at the provider that created them ([#2431](https://github.com/cedricziel/signaldb/issues/2431)) ([7f51f77](https://github.com/cedricziel/signaldb/commit/7f51f776a05e865376f46d2e2e02dd15ae4e7d7f))
+* **router:** symbolicate browser exceptions with tenant source maps ([#2471](https://github.com/cedricziel/signaldb/issues/2471)) ([0c2c5b6](https://github.com/cedricziel/signaldb/commit/0c2c5b619fc80b6c48aefa13db403c4a68a23ee3))
+* **router:** type the Query IR request pipeline as IrStage ([#2095](https://github.com/cedricziel/signaldb/issues/2095)) ([414ed92](https://github.com/cedricziel/signaldb/commit/414ed92b136367e2650b1c8de8f0cd12250cce5b))
+* **router:** warn match_incomplete_trace from the query report trailer ([#2090](https://github.com/cedricziel/signaldb/issues/2090)) ([7ee6f46](https://github.com/cedricziel/signaldb/commit/7ee6f464d3512df3a2c4fddc06f90302c3c55b16))
+* **tempo:** evaluate TraceQL metrics over stored spans ([#2447](https://github.com/cedricziel/signaldb/issues/2447)) ([8817edc](https://github.com/cedricziel/signaldb/commit/8817edc049c9229d60cdd0ffa1b4d28e6a491b47))
+* **traceql:** support !=, =~ and !~ and surface search errors over MCP ([#2178](https://github.com/cedricziel/signaldb/issues/2178)) ([ce929f5](https://github.com/cedricziel/signaldb/commit/ce929f5f321e5d826e2ba43edc67d7e26de67659))
+* **ui:** show one SSO button per OIDC provider ([#2432](https://github.com/cedricziel/signaldb/issues/2432)) ([d647f53](https://github.com/cedricziel/signaldb/commit/d647f538117f140b08814f0de0727647162a19f5))
+
+
+### Bug Fixes
+
+* **config:** merge a tenant's schema block over the global [schema] ([#2086](https://github.com/cedricziel/signaldb/issues/2086)) ([0832345](https://github.com/cedricziel/signaldb/commit/0832345521808cf865d627580dc1a0621692adcc))
+* **deps:** repair main after the DataFusion 56 / arrow 60 dependabot merges ([#2363](https://github.com/cedricziel/signaldb/issues/2363)) ([0f65fa9](https://github.com/cedricziel/signaldb/commit/0f65fa9dcafdb3a27a25d835e904363b4e925fcf))
+* **discovery:** keep statistics coverage honest about what it bounds ([#2184](https://github.com/cedricziel/signaldb/issues/2184)) ([211cce5](https://github.com/cedricziel/signaldb/commit/211cce55e7d11d533d929f728b903004f605b03d))
+* **flight:** keep writer routing stable across re-registration ([#2448](https://github.com/cedricziel/signaldb/issues/2448)) ([b92977e](https://github.com/cedricziel/signaldb/commit/b92977e1f1cde846f38df79cb357bac7797ca04c)), refs [#2414](https://github.com/cedricziel/signaldb/issues/2414)
+* **querier:** address metric Series review findings ([#2003](https://github.com/cedricziel/signaldb/issues/2003)) ([e8a13d1](https://github.com/cedricziel/signaldb/commit/e8a13d12226e7a63162a6e2539cd4b7ee7b9785d))
+* **querier:** keep the correlate trailer compatible across adjacent releases ([#2051](https://github.com/cedricziel/signaldb/issues/2051)) ([706f25e](https://github.com/cedricziel/signaldb/commit/706f25ed1c9d01b5d08ea6b368ff31cd5fc199f7))
+* **query-ir:** keep the newest flamegraph profiles and reject inverted windows ([#2098](https://github.com/cedricziel/signaldb/issues/2098)) ([dda9bad](https://github.com/cedricziel/signaldb/commit/dda9bad2c86140ee9be861ee0e4cd5f2788cf8a9))
+* **router:** accept the ID-token signing algorithms the IdP advertises ([#2378](https://github.com/cedricziel/signaldb/issues/2378)) ([f04ae76](https://github.com/cedricziel/signaldb/commit/f04ae76b9548de23e845d177a6d9cf21dd91228f))
+* **router:** connect standalone queries to discovered Flight services ([#2493](https://github.com/cedricziel/signaldb/issues/2493)) ([4410c5a](https://github.com/cedricziel/signaldb/commit/4410c5a45b6438c5aa867a630198740c22058a65))
+* **router:** drop trace indexes on dataset and tenant deletion ([#2481](https://github.com/cedricziel/signaldb/issues/2481)) ([0e2e376](https://github.com/cedricziel/signaldb/commit/0e2e3762b86fe32e85b52752d0ab1cebf4c1b039))
+* **router:** harden the Prometheus query endpoints on the IR ([#2041](https://github.com/cedricziel/signaldb/issues/2041)) ([22a3369](https://github.com/cedricziel/signaldb/commit/22a33699346ac63517f0ef5b7f18a4980b9dd444))
+* **router:** honor repeated match[] selectors on Prometheus metadata endpoints ([#2396](https://github.com/cedricziel/signaldb/issues/2396)) ([8411f20](https://github.com/cedricziel/signaldb/commit/8411f20c25e5c6d664f523c91ff21119fc4ba3b9))
+* **router:** keep OIDC-mapped memberships when the group claim is absent ([#2387](https://github.com/cedricziel/signaldb/issues/2387)) ([0cc152d](https://github.com/cedricziel/signaldb/commit/0cc152d5844ad8253aa1259622c558bd723fae32))
+* **router:** pin upstream OpenID Connect to remove vulnerable rsa 0.9 ([#2393](https://github.com/cedricziel/signaldb/issues/2393)) ([d4ded0a](https://github.com/cedricziel/signaldb/commit/d4ded0aea957db07305754d24c96eba65142225e))
+* **router:** preserve PromQL lookback boundaries after WAL replay ([#2397](https://github.com/cedricziel/signaldb/issues/2397)) ([ba6c296](https://github.com/cedricziel/signaldb/commit/ba6c2967d6fb71a2cf4f75b2d432237809aaab75))
+* **router:** read data for sample:true and flag partial discovery statistics ([#2176](https://github.com/cedricziel/signaldb/issues/2176)) ([ab5dcf7](https://github.com/cedricziel/signaldb/commit/ab5dcf78f47567a6e2a8f8a10dcf5dfd06cdfed5))
+* **router:** update group-claim tests to the new mount_discovery signature ([#2392](https://github.com/cedricziel/signaldb/issues/2392)) ([0fff360](https://github.com/cedricziel/signaldb/commit/0fff360d39b38c8b05026b131de7dc00d5394763))
+* **router:** validate Prometheus metadata time windows ([#2398](https://github.com/cedricziel/signaldb/issues/2398)) ([d3b77d0](https://github.com/cedricziel/signaldb/commit/d3b77d07634ac7c3650fea1e90f581e640ae6d10))
+* shut down gracefully on SIGTERM ([#2503](https://github.com/cedricziel/signaldb/issues/2503)) ([d99e759](https://github.com/cedricziel/signaldb/commit/d99e75958a5165977dfd2b6f934fac18e55346ef))
+* **tempo:** preserve colons in tag-value Flight tickets ([#2466](https://github.com/cedricziel/signaldb/issues/2466)) ([388d830](https://github.com/cedricziel/signaldb/commit/388d830a43afabfea0c1fcc6dc9a4a574790045d)), refs [#2420](https://github.com/cedricziel/signaldb/issues/2420)
+
+
+### Performance Improvements
+
+* **acceptor:** send WAL IPC bytes to the writer without re-encoding ([#2192](https://github.com/cedricziel/signaldb/issues/2192)) ([be7e5ee](https://github.com/cedricziel/signaldb/commit/be7e5ee93f9f539ed86adf476e03fe044ee00768)), refs [#942](https://github.com/cedricziel/signaldb/issues/942)
+* **router:** decode querier results as they arrive ([#2165](https://github.com/cedricziel/signaldb/issues/2165)) ([60f55b7](https://github.com/cedricziel/signaldb/commit/60f55b7c05267a4f869b0d24c3ded8630fc92a0a)), refs [#938](https://github.com/cedricziel/signaldb/issues/938)
+
+
+### Documentation
+
+* describe PromQL execution through the Query IR ([#2042](https://github.com/cedricziel/signaldb/issues/2042)) ([3375b34](https://github.com/cedricziel/signaldb/commit/3375b344ff68b1c6f1b546bf36f7de00dd508357))
+
+
+### Code Refactoring
+
+* **common:** let ServiceBootstrap resolve the advertised address ([#2121](https://github.com/cedricziel/signaldb/issues/2121)) ([6bef83b](https://github.com/cedricziel/signaldb/commit/6bef83b68b873ea7407d0f92981665a2b4cb420e))
+* **querier:** report correlate bounds as a structured Flight trailer ([#2050](https://github.com/cedricziel/signaldb/issues/2050)) ([d538baf](https://github.com/cedricziel/signaldb/commit/d538baf416f8710b922b3c275a65873edd4cdd86))
+* **router:** share query execution and session authorization lookups ([#2476](https://github.com/cedricziel/signaldb/issues/2476)) ([26c1315](https://github.com/cedricziel/signaldb/commit/26c1315b39f7819af24b0d5759ed48b689d884fa))
+
+
+### Tests
+
+* **integration:** verify persisted retention and Flight responses ([#2405](https://github.com/cedricziel/signaldb/issues/2405)) ([d18db7e](https://github.com/cedricziel/signaldb/commit/d18db7e0edf4fef75e5fc63bf2e942a89f170825))
+
+
+### Build System
+
+* **deps:** bump jsonwebtoken from 11.1.0 to 12.0.0 ([#2496](https://github.com/cedricziel/signaldb/issues/2496)) ([84921ce](https://github.com/cedricziel/signaldb/commit/84921ce73973844e98ecd81da13554cd6c9200c3))
+* **deps:** bump object from 0.37.3 to 0.39.1 ([#2203](https://github.com/cedricziel/signaldb/issues/2203)) ([b6de77a](https://github.com/cedricziel/signaldb/commit/b6de77a4378388901382c517ed72e7a93c309c48))
+* **deps:** bump rsa from 0.9.10 to 0.10.0 ([#2369](https://github.com/cedricziel/signaldb/issues/2369)) ([aa8a3e2](https://github.com/cedricziel/signaldb/commit/aa8a3e2889da7ee7c36c66ccd471fb3099c7be0a))
+* **deps:** upgrade utoipa to 6 ([#2289](https://github.com/cedricziel/signaldb/issues/2289)) ([a464b6a](https://github.com/cedricziel/signaldb/commit/a464b6af6b2869d30b7d25518505760d0e89c792))
+* fix the beta test leg for cargo's unused-dependency lints ([#2047](https://github.com/cedricziel/signaldb/issues/2047)) ([6867d69](https://github.com/cedricziel/signaldb/commit/6867d69dceb26f2e55ccfac31e60ae42aad76418))
+
 ## [0.4.1](https://github.com/cedricziel/signaldb/compare/router-v0.4.0...router-v0.4.1) (2026-09-23)
 
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.4](https://github.com/cedricziel/signaldb/compare/tempo-api-v0.1.3...tempo-api-v0.1.4) (2026-12-22)
+
+
+### Features
+
+* **tempo:** evaluate TraceQL metrics over stored spans ([#2447](https://github.com/cedricziel/signaldb/issues/2447)) ([8817edc](https://github.com/cedricziel/signaldb/commit/8817edc049c9229d60cdd0ffa1b4d28e6a491b47))
+
+
+### Bug Fixes
+
+* **deps:** repair main after the DataFusion 56 / arrow 60 dependabot merges ([#2363](https://github.com/cedricziel/signaldb/issues/2363)) ([0f65fa9](https://github.com/cedricziel/signaldb/commit/0f65fa9dcafdb3a27a25d835e904363b4e925fcf))
+
+
+### Build System
+
+* **deps:** bump object from 0.37.3 to 0.39.1 ([#2203](https://github.com/cedricziel/signaldb/issues/2203)) ([b6de77a](https://github.com/cedricziel/signaldb/commit/b6de77a4378388901382c517ed72e7a93c309c48))
+* **deps:** bump tonic-prost-build from 0.14.6 to 0.14.9 ([#2317](https://github.com/cedricziel/signaldb/issues/2317)) ([6da64a1](https://github.com/cedricziel/signaldb/commit/6da64a19e6f1912dd93bee111c8d5142d2c17138))
+* fix the beta test leg for cargo's unused-dependency lints ([#2047](https://github.com/cedricziel/signaldb/issues/2047)) ([6867d69](https://github.com/cedricziel/signaldb/commit/6867d69dceb26f2e55ccfac31e60ae42aad76418))
+
 ## [0.1.3](https://github.com/cedricziel/signaldb/compare/tempo-api-v0.1.2...tempo-api-v0.1.3) (2026-09-12)
 
 
