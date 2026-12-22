@@ -24,7 +24,7 @@ it never sends one to a server.
 
 - A Rust toolchain on `PATH`.
 - Node 24 and pnpm.
-- Ports 3000 and 4317 free. The monolith uses fixed ports, so stop any
+- Ports 3000, 4317 and 4318 free. The monolith uses fixed ports, so stop any
   local `signaldb` first.
 
 ## Run the suite
@@ -60,6 +60,11 @@ opens a log's linked trace and compares the full trace ID with the waterfall.
 The Traces spec reaches the waterfall from a trace group. Metrics charts
 the seeded CPU gauge, and the service detail page must show numeric rate,
 error and duration values.
+
+The Profiles spec sends a span and two profiles over OTLP/HTTP. Only the
+CPU sample links to the span. The trace lookup must return that profile ID
+alone. Changing the profile type from allocations to CPU must replace the
+allocation frame with the sampled CPU function in the flamegraph.
 
 ## Add a spec
 

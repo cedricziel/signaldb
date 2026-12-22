@@ -4,6 +4,7 @@ Utility scripts for development and operations.
 
 ## Ingest journeys
 
+Build both binaries with `cargo build --bin signaldb --bin signaldb-cli`.
 Run `scripts/journeys/run.sh target/debug/signaldb` with Python 3.11 or newer,
 `venv` and pip. Leave the monolith's default ports free. The script installs
 the test clients in a temporary environment and starts the binary in a fresh
@@ -12,8 +13,11 @@ directory with SQLite and local storage.
 The test provisions two tenants, datasets and API keys over HTTP. It sends
 OTLP logs and metrics over gRPC and HTTP, traces over HTTP and Prometheus
 remote_write samples. Tempo, Loki and Prometheus compatibility queries verify
-the external clients' results and tenant isolation. CI runs it against the
-same release binary as the live Explore suite.
+the external clients' results and tenant isolation. The test then compares
+Flight SQL, TraceQL, LogQL and PromQL CLI output with the seeded records.
+It starts the MCP sidecar on a temporary loopback port and checks
+`search_traces`, `search_logs` and `query_metrics` in one authenticated
+session. CI runs it against the same release binaries as the live Explore suite.
 
 ## Development Scripts
 
