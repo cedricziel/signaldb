@@ -227,7 +227,7 @@ jobs:
             docker compose down --volumes
           }
           trap cleanup EXIT
-          services=(signaldb-writer signaldb-querier signaldb-router signaldb-acceptor)
+          services=(signaldb-writer signaldb-querier signaldb-router signaldb-acceptor signaldb-compactor)
           docker compose build --build-arg BUILDER=prebuilt --build-arg UI_BUILDER=prebuilt "${services[@]}"
           # Complete shared catalog initialization before the other processes start.
           docker compose up --no-build -d signaldb-writer

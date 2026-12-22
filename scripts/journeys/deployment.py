@@ -8,11 +8,11 @@ from urllib.error import HTTPError
 from monolith import provision, request, send_trace
 
 
-def wait_for(path, headers, port, expected=b""):
+def wait_for(path, headers, port, expected=b"", body=None):
     deadline = time.monotonic() + 90
     while True:
         try:
-            if expected in request(path, headers, port=port):
+            if expected in request(path, headers, body, port):
                 return
         except HTTPError as error:
             if error.code not in (404, 503):
@@ -39,6 +39,9 @@ def main():
     trace = send_trace(headers, resource, name, time.time_ns())
     wait_for(f"/tempo/api/traces/{trace}", headers, 3001, name.encode())
     print(f"Router returned {name} for trace {trace}")
+    # The router forwards this to the compactor, which plans over the stored tables.
+    wait_for("/api/v1/ops/compact/dry-run", admin, 3001, b'"candidates"', body={})
+    print("Compactor planned a dry run")
 
 
 if __name__ == "__main__":
