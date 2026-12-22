@@ -8,6 +8,7 @@ use common::CatalogManager;
 use common::cli::{CommonArgs, CommonCommands, utils};
 use common::flight::transport::{InMemoryFlightTransport, ServiceCapability};
 use common::service_bootstrap::{ServiceBootstrap, ServiceType};
+use common::shutdown::ShutdownSignal;
 use common::wal::WalConfig;
 use common::wal::manager::WalManager;
 use compactor::service::CompactorService;
@@ -175,6 +176,8 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    let shutdown =
+        ShutdownSignal::install().context("Failed to install shutdown signal handlers")?;
     let mut ingress = Listeners::new()?;
     let mut backends = Listeners::new()?;
 
@@ -564,7 +567,7 @@ async fn main() -> Result<()> {
                 .context("OTLP initialization failed")?;
             Ok(())
         },
-        tokio::signal::ctrl_c(),
+        shutdown.recv(),
     )
     .await;
 

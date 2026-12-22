@@ -113,12 +113,24 @@ fn occupied_writer_port_fails_before_catalog_registration() {
     assert!(!logs.contains("All services started successfully"));
 }
 
+/// Signals a real process once it logs `ready` and returns its logs. `hold`
+/// names a port to leave an unfinished request open on, which a graceful drain
+/// never sees complete.
 #[cfg(unix)]
-fn interrupt_after_startup(args: &[&str], config: &str, ready: &str) -> String {
+fn stop_after_startup(
+    signal: &str,
+    args: &[&str],
+    config: &str,
+    ready: &str,
+    hold: Option<u16>,
+) -> String {
     use std::time::{Duration, Instant};
+    // `docker stop` kills the container this long after SIGTERM.
+    const DOCKER_GRACE: Duration = Duration::from_secs(10);
     let _ports = reserve_ports();
     let work = tempfile::tempdir().unwrap();
     if !config.is_empty() {
+        let config = config.replace("{work}", work.path().to_str().unwrap());
         std::fs::write(work.path().join("signaldb.toml"), config).unwrap();
     }
     let path = work.path().join("startup.log");
@@ -129,6 +141,7 @@ fn interrupt_after_startup(args: &[&str], config: &str, ready: &str) -> String {
         .env_clear()
         .envs(std::env::vars_os().filter(|(key, _)| key == "LLVM_PROFILE_FILE"))
         .env("RUST_LOG", "info")
+        .env("COMPACTOR_FLIGHT_ADDR", "127.0.0.1:0")
         .stdout(file.try_clone().unwrap())
         .stderr(file)
         .spawn()
@@ -136,11 +149,12 @@ fn interrupt_after_startup(args: &[&str], config: &str, ready: &str) -> String {
     let logs = || std::fs::read_to_string(&path).unwrap();
     let mut deadline = Instant::now() + Duration::from_secs(30);
     let mut sent = false;
+    let mut held = None;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             assert!(
                 sent && status.success(),
-                "{args:?} exited with {status}: {}",
+                "{args:?} exited with {status}, {signal} sent = {sent}: {}",
                 logs()
             );
             break;
@@ -148,11 +162,12 @@ fn interrupt_after_startup(args: &[&str], config: &str, ready: &str) -> String {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("{args:?} timed out, SIGINT sent = {sent}");
+            panic!("{args:?} timed out, {signal} sent = {sent}: {}", logs());
         }
         if !sent && logs().contains(ready) {
+            held = hold.map(|port| unfinished_request(port, deadline));
             sent = Command::new("kill")
-                .arg("-INT")
+                .arg(format!("-{signal}"))
                 .arg(child.id().to_string())
                 .status()
                 .is_ok_and(|status| status.success());
@@ -161,17 +176,153 @@ fn interrupt_after_startup(args: &[&str], config: &str, ready: &str) -> String {
                 let _ = child.wait();
                 panic!("Failed to signal {args:?}");
             }
-            deadline = Instant::now() + Duration::from_secs(10);
+            deadline = Instant::now() + DOCKER_GRACE;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    drop(held);
     logs()
+}
+
+#[cfg(unix)]
+fn unfinished_request(port: u16, deadline: std::time::Instant) -> std::net::TcpStream {
+    use std::io::Write;
+    loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(mut stream) => {
+                stream.write_all(b"GET /health HTTP/1.1\r\nHost:").unwrap();
+                // Let the server read the partial request before it is signalled.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                return stream;
+            }
+            Err(error) => assert!(std::time::Instant::now() < deadline, "{port}: {error}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(unix)]
+const STANDALONE_CONFIG: &str = r#"
+[database]
+dsn = "sqlite://registry.db"
+[discovery]
+dsn = "sqlite://registry.db"
+[storage]
+dsn = "file://{work}/storage"
+[schema]
+catalog_type = "sql"
+catalog_uri = "sqlite://catalog.db"
+[compactor]
+enabled = true
+metrics_addr = ""
+"#;
+
+#[cfg(unix)]
+#[test]
+fn sigterm_stops_every_standalone_service_cleanly() {
+    for (args, ready, stopped) in [
+        (
+            "acceptor --bind 127.0.0.1 --grpc-port 0 --http-port 0",
+            "Acceptor service started successfully",
+            &[
+                "Service deregistered successfully",
+                "Acceptor service stopped gracefully",
+            ][..],
+        ),
+        (
+            "router --bind 127.0.0.1 --flight-port 0 --http-port 0",
+            "Router service started successfully",
+            &[
+                "Service deregistered successfully",
+                "Router service stopped gracefully",
+            ],
+        ),
+        (
+            "writer --bind 127.0.0.1 --flight-port 0",
+            "Starting Flight ingest service",
+            &[
+                "Unregistered Flight service",
+                "Stopping background WAL processing task",
+            ],
+        ),
+        (
+            "querier --bind 127.0.0.1 --flight-port 0",
+            "Starting Flight query service",
+            &["Unregistered Flight service"],
+        ),
+        (
+            "compactor",
+            "Compactor service running",
+            &[
+                "Service deregistered successfully",
+                "Compactor service stopped",
+            ],
+        ),
+        (
+            "mcp --bind-address 127.0.0.1:0",
+            "SignalDB MCP server listening",
+            &["MCP server shutting down gracefully"],
+        ),
+    ] {
+        let args: Vec<_> = args.split(' ').collect();
+        let output = stop_after_startup("TERM", &args, STANDALONE_CONFIG, ready, None);
+        for line in stopped {
+            assert!(
+                output.contains(line),
+                "{args:?} did not log {line:?}: {output}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unfinished_requests_do_not_hold_shutdown_past_the_docker_grace_period() {
+    for (args, port, ready, last_step) in [
+        (
+            "acceptor --bind 127.0.0.1",
+            4318,
+            "Acceptor service started successfully",
+            "Acceptor service stopped gracefully",
+        ),
+        (
+            "router --bind 127.0.0.1",
+            3000,
+            "Router service started successfully",
+            "Router service stopped gracefully",
+        ),
+        (
+            "mcp --bind-address 127.0.0.1:8228",
+            8228,
+            "SignalDB MCP server listening",
+            "MCP server shutting down gracefully",
+        ),
+        (
+            "",
+            3000,
+            "All services started successfully",
+            "Flushed acceptor and writer WALs",
+        ),
+    ] {
+        let config = if args.is_empty() {
+            ""
+        } else {
+            STANDALONE_CONFIG
+        };
+        let args: Vec<_> = args.split_whitespace().collect();
+        let output = stop_after_startup("TERM", &args, config, ready, Some(port));
+        assert!(
+            output.contains(last_step),
+            "{args:?} did not log {last_step:?}: {output}"
+        );
+    }
 }
 
 #[cfg(unix)]
 #[test]
 fn ctrl_c_stops_standalone_router_and_deregisters_it() {
-    let output = interrupt_after_startup(
+    let output = stop_after_startup(
+        "INT",
         &[
             "router",
             "--bind",
@@ -181,18 +332,9 @@ fn ctrl_c_stops_standalone_router_and_deregisters_it() {
             "--flight-port",
             "0",
         ],
-        r#"
-[database]
-dsn = "sqlite://registry.db"
-[discovery]
-dsn = "sqlite://registry.db"
-[storage]
-dsn = "file:///.storage"
-[schema]
-catalog_type = "sql"
-catalog_uri = "sqlite://catalog.db"
-"#,
+        STANDALONE_CONFIG,
         "Router service started successfully",
+        None,
     );
     assert!(output.contains("Service deregistered successfully"));
     assert!(output.contains("Flight service stopped"));
@@ -202,7 +344,7 @@ catalog_uri = "sqlite://catalog.db"
 #[cfg(unix)]
 #[test]
 fn ctrl_c_drains_both_otlp_servers_and_flushes_wals() {
-    let output = interrupt_after_startup(&[], "", "All services started successfully");
+    let output = stop_after_startup("INT", &[], "", "All services started successfully", None);
     let flush = output.find("Flushed acceptor and writer WALs").unwrap();
     for protocol in ["gRPC", "HTTP"] {
         assert!(output[..flush].contains(&format!("Shutting down OTLP/{protocol} acceptor")));

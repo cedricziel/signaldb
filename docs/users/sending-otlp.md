@@ -35,7 +35,7 @@ log records cannot establish a process identity.
 
 ## Prerequisites
 
-In monolithic mode, wait for `All services started successfully` before sending exports. Ctrl+C gives in-flight OTLP requests up to ten seconds to finish while the writer is still running.
+In monolithic mode, wait for `All services started successfully` before sending exports. SIGTERM (`docker stop`) or Ctrl+C gives in-flight OTLP requests up to five seconds to finish while the writer is still running.
 
 - A running SignalDB acceptor (standalone `signaldb acceptor` or the
   monolithic `signaldb` binary). Default ports: gRPC 4317, HTTP 4318.

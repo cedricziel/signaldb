@@ -5,6 +5,7 @@ use crate::{
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use common::cli::{CommonArgs, CommonCommands, utils};
+use common::shutdown::{DRAIN_TIMEOUT, ShutdownSignal, drain};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use tokio::sync::oneshot;
@@ -122,12 +123,15 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
     // Channels for OTLP/gRPC server signals
     let (grpc_init_tx, grpc_init_rx) = oneshot::channel::<()>();
     let (grpc_shutdown_tx, grpc_shutdown_rx) = oneshot::channel::<()>();
-    let (grpc_stopped_tx, grpc_stopped_rx) = oneshot::channel::<()>();
+    let (grpc_stopped_tx, _grpc_stopped_rx) = oneshot::channel::<()>();
 
     // Channels for OTLP/HTTP server signals
     let (http_init_tx, http_init_rx) = oneshot::channel::<()>();
     let (http_shutdown_tx, http_shutdown_rx) = oneshot::channel::<()>();
-    let (http_stopped_tx, http_stopped_rx) = oneshot::channel::<()>();
+    let (http_stopped_tx, _http_stopped_rx) = oneshot::channel::<()>();
+
+    let shutdown_signal =
+        ShutdownSignal::install().context("Failed to install shutdown signal handlers")?;
 
     // Spawn OTLP/gRPC acceptor
     let grpc_config = GrpcAcceptorConfig {
@@ -178,24 +182,22 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
     tracing::info!(address = %http_addr, "OTLP HTTP server listening");
     tracing::info!(address = %http_addr, "Prometheus remote_write available at /api/v1/write");
 
-    // Wait for shutdown signal (Ctrl+C)
-    tokio::signal::ctrl_c()
-        .await
-        .context("Failed to listen for shutdown signal")?;
+    shutdown_signal.recv().await;
 
     tracing::info!("Shutting down acceptor service...");
+
+    if let Err(e) = resources.flight_transport.stop_registration().await {
+        tracing::error!(error = %e, "Failed to deregister acceptor service");
+    }
 
     // Trigger shutdown
     let _ = grpc_shutdown_tx.send(());
     let _ = http_shutdown_tx.send(());
 
-    // Wait for services to stop
-    let _ = grpc_stopped_rx.await;
-    let _ = http_stopped_rx.await;
-
-    // Await spawned tasks
-    let _ = grpc_handle.await;
-    let _ = http_handle.await;
+    let _ = drain(DRAIN_TIMEOUT, async {
+        tokio::join!(grpc_handle, http_handle)
+    })
+    .await;
 
     if let Some(profiling) = _profiling {
         profiling.shutdown();

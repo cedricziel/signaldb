@@ -12,6 +12,7 @@ use common::catalog_manager::CatalogManager;
 use common::cli::CommonArgs;
 use common::config::Configuration;
 use common::service_bootstrap::{ServiceBootstrap, ServiceType};
+use common::shutdown::ShutdownSignal;
 use std::sync::Arc;
 use tonic::transport::Server;
 
@@ -23,34 +24,6 @@ use tonic::transport::Server;
 /// section of the configuration.
 #[derive(clap::Args, Debug, Default)]
 pub struct Args {}
-
-/// Waits for a shutdown signal (SIGINT or SIGTERM)
-async fn wait_for_shutdown_signal() -> Result<()> {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-
-        let mut sigint =
-            signal(SignalKind::interrupt()).context("Failed to install SIGINT handler")?;
-        let mut sigterm =
-            signal(SignalKind::terminate()).context("Failed to install SIGTERM handler")?;
-
-        tokio::select! {
-            _ = sigint.recv() => tracing::info!("Received SIGINT"),
-            _ = sigterm.recv() => tracing::info!("Received SIGTERM"),
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
-        tokio::signal::ctrl_c()
-            .await
-            .context("Failed to listen for shutdown signal")?;
-        tracing::info!("Received Ctrl+C");
-    }
-
-    Ok(())
-}
 
 /// Run the `compactor` service with the shared options and its own arguments.
 pub async fn run(common: &CommonArgs, _args: Args) -> Result<()> {
@@ -153,6 +126,8 @@ pub async fn run(common: &CommonArgs, _args: Args) -> Result<()> {
              it must be restricted to a trusted network"
         );
     }
+    let shutdown =
+        ShutdownSignal::install().context("Failed to install shutdown signal handlers")?;
     let flight_task = {
         tokio::spawn(async move {
             tracing::info!("Starting Compactor Flight service on {flight_addr}");
@@ -202,11 +177,10 @@ pub async fn run(common: &CommonArgs, _args: Args) -> Result<()> {
     // Start planning, execution, retention enforcement, and orphan cleanup
     let planning_task = tokio::spawn(service.run_lifecycle_loop());
 
-    // Wait for shutdown signal (SIGINT or SIGTERM)
     tracing::info!("Compactor service running, waiting for shutdown signal");
-    wait_for_shutdown_signal().await?;
+    shutdown.recv().await;
 
-    tracing::info!("Received shutdown signal, stopping compactor service");
+    tracing::info!("Stopping compactor service");
 
     // Stop background tasks
     planning_task.abort();

@@ -8,6 +8,7 @@
 use crate::{McpAppState, mcp_http_router, server::McpServer};
 use anyhow::{Context, Result};
 use common::cli::CommonArgs;
+use common::shutdown::{DRAIN_TIMEOUT, ShutdownSignal, drain};
 use std::net::SocketAddr;
 
 /// Command-line arguments of the `mcp` subcommand (`signaldb mcp`).
@@ -134,18 +135,31 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
         }
     }
     let app = mcp_http_router(state, &args.allowed_hosts);
+    let shutdown =
+        ShutdownSignal::install().context("Failed to install shutdown signal handlers")?;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("Failed to bind MCP server on {addr}"))?;
     tracing::info!(address = %addr, router = %args.router_url, "SignalDB MCP server listening (Streamable HTTP at /mcp)");
 
-    axum::serve(listener, app.into_make_service())
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut server = std::pin::pin!(
+        axum::serve(listener, app.into_make_service())
+            .with_graceful_shutdown(async {
+                let _ = stop_rx.await;
+            })
+            .into_future()
+    );
+    let served = tokio::select! {
+        result = &mut server => result,
+        () = shutdown.recv() => {
             tracing::info!("MCP server shutting down gracefully");
-        })
-        .await
-        .context("MCP server error")?;
+            let _ = stop_tx.send(());
+            // An MCP client keeps its event stream open for the whole session.
+            drain(DRAIN_TIMEOUT, server).await.unwrap_or(Ok(()))
+        }
+    };
+    served.context("MCP server error")?;
 
     if let Some(telemetry) = telemetry {
         telemetry.shutdown();

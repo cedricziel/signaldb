@@ -7,11 +7,11 @@ use common::flight::transport::{InMemoryFlightTransport, ServiceCapability};
 use common::schema::type_authority::TypeAuthority;
 use common::schema_registry::SchemaResolver;
 use common::service_bootstrap::{ServiceBootstrap, ServiceType};
+use common::shutdown::ShutdownSignal;
 use common::wal::WalConfig;
 use common::wal::manager::WalManager;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::signal;
 use tonic::transport::Server;
 
 /// Command-line arguments of the `writer` subcommand (`signaldb writer`).
@@ -184,6 +184,8 @@ pub async fn run(common: &CommonArgs, args: Args) -> anyhow::Result<()> {
     // Converge every registered tenant/dataset on its enabled signal tables.
     let reconciler_handle = flight_service.start_table_reconciler();
 
+    let shutdown =
+        ShutdownSignal::install().context("Failed to install shutdown signal handlers")?;
     tracing::info!(address = %flight_addr, "Starting Flight ingest service");
     // The writer's Flight surface is service-to-service only: when the
     // internal key is configured, tenant API keys are rejected outright.
@@ -226,8 +228,7 @@ pub async fn run(common: &CommonArgs, args: Args) -> anyhow::Result<()> {
     // ingest port is gone must exit (so the orchestrator restarts it)
     // instead of idling as a zombie that accepts nothing.
     tokio::select! {
-        result = signal::ctrl_c() => {
-            result.context("Failed to listen for shutdown signal")?;
+        () = shutdown.recv() => {
             tracing::info!("Shutting down writer service");
         }
         _ = &mut flight_handle => {

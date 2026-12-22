@@ -4,6 +4,7 @@ use clap::Subcommand;
 use common::cli::{CommonArgs, CommonCommands, utils};
 use common::flight::transport::InMemoryFlightTransport;
 use common::service_bootstrap::{ServiceBootstrap, ServiceType};
+use common::shutdown::{DRAIN_TIMEOUT, ShutdownSignal, drain};
 use std::net::SocketAddr;
 use tokio::sync::oneshot;
 use tonic::transport::Server;
@@ -143,6 +144,9 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
 
     tracing::info!("Router service registered with catalog");
 
+    let shutdown_signal =
+        ShutdownSignal::install().context("Failed to install shutdown signal handlers")?;
+
     // Create HTTP router
     let app = create_router(state.clone());
     let (http_shutdown_tx, http_shutdown_rx) = oneshot::channel::<()>();
@@ -202,22 +206,11 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
         }
     });
 
-    let ready = async {
-        tracing::info!("Router service started successfully");
-        tracing::info!(address = %flight_addr, "Arrow Flight server listening");
-        tracing::info!(address = %http_addr, "HTTP API server listening");
-        std::future::pending::<()>().await
-    };
+    tracing::info!("Router service started successfully");
+    tracing::info!(address = %flight_addr, "Arrow Flight server listening");
+    tracing::info!(address = %http_addr, "HTTP API server listening");
 
-    // The first poll of ctrl_c() installs the handler, so poll it before
-    // reporting readiness.
-    tokio::select! {
-        biased;
-        result = tokio::signal::ctrl_c() => {
-            result.context("Failed to listen for ctrl+c signal")?;
-        }
-        () = ready => {}
-    }
+    shutdown_signal.recv().await;
 
     tracing::info!("Shutting down router service...");
 
@@ -229,9 +222,10 @@ pub async fn run(common: &CommonArgs, args: Args) -> Result<()> {
     let _ = http_shutdown_tx.send(());
     let _ = flight_shutdown_tx.send(());
 
-    // Wait for servers to stop
-    let _ = http_handle.await;
-    let _ = flight_handle.await;
+    let _ = drain(DRAIN_TIMEOUT, async {
+        tokio::join!(http_handle, flight_handle)
+    })
+    .await;
 
     if let Some(telemetry) = _telemetry {
         telemetry.shutdown();
