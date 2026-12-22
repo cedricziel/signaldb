@@ -506,7 +506,7 @@ groups:
     type: metric
     metric_name: signaldb.writer.entries_deferred_by_budget
     stability: development
-    brief: WAL entries left unprocessed in the last cycle by the per-cycle drain byte budget.
+    brief: WAL entries left unprocessed in the last cycle by the per-cycle drain byte budget or entry limit.
     instrument: gauge
     unit: "{entry}"
   - id: metric.signaldb.writer.tables_provisioned

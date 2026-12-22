@@ -421,7 +421,7 @@ impl AppMetrics {
             writer_entries_deferred_by_budget: meter
                 .u64_gauge("signaldb.writer.entries_deferred_by_budget")
                 .with_description(
-                    "WAL entries left unprocessed last cycle by the per-cycle drain byte budget",
+                    "WAL entries left unprocessed last cycle by the per-cycle drain byte budget or entry limit",
                 )
                 .with_unit("{entry}")
                 .build(),
