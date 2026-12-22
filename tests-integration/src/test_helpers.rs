@@ -1,8 +1,10 @@
 use anyhow::Result;
 use common::testing::start_container_with_retry;
+use object_store::signer::Signer;
 use testcontainers_modules::minio::MinIO;
+use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::ContainerAsync;
-use testcontainers_modules::testcontainers::core::ExecCommand;
+use testcontainers_modules::testcontainers::ImageExt;
 use url::Url;
 
 pub struct MinioTestContext {
@@ -18,43 +20,88 @@ impl MinioTestContext {
         // Get connection details
         let host_port = container.get_host_port_ipv4(9000).await?;
 
-        // Create DSN without embedded credentials
-        // Store the endpoint information separately from the bucket name
-        let dsn = Url::parse(&format!("s3://127.0.0.1:{host_port}/signaldb-test"))?;
-
-        // Set MinIO credentials as environment variables for iceberg-rust
-        unsafe {
-            std::env::set_var("AWS_ACCESS_KEY_ID", "minioadmin");
-            std::env::set_var("AWS_SECRET_ACCESS_KEY", "minioadmin");
-            std::env::set_var("AWS_ENDPOINT_URL", format!("http://127.0.0.1:{host_port}"));
-            std::env::set_var("AWS_DEFAULT_REGION", "us-east-1");
-        }
-
-        // Create the test bucket
-        create_test_bucket(&container, "signaldb-test").await?;
-
+        let host = container.get_host().await?;
+        let dsn = Url::parse(&format!(
+            "s3://minioadmin:minioadmin@{host}:{host_port}/signaldb-test"
+        ))?;
+        // Sign a bucket-level PUT. The distroless MinIO image has neither sh nor mc.
+        let store = common::storage::create_s3_builder_from_dsn(&dsn)?.build()?;
+        let url = store
+            .signed_url(
+                reqwest::Method::PUT,
+                &object_store::path::Path::default(),
+                std::time::Duration::from_secs(60),
+            )
+            .await?;
+        reqwest::Client::new()
+            .put(url)
+            .header(reqwest::header::CONTENT_LENGTH, 0)
+            .send()
+            .await?
+            .error_for_status()?;
         Ok(Self { container, dsn })
     }
 }
 
-/// Creates a bucket using the `mc` client that ships inside the official
-/// minio/minio image — avoids pulling the AWS SDK (and its legacy hyper 0.14
-/// stack) into the dependency graph just to issue one CreateBucket call.
-async fn create_test_bucket(container: &ContainerAsync<MinIO>, bucket: &str) -> Result<()> {
-    let cmd = format!(
-        "MC_HOST_local=http://minioadmin:minioadmin@127.0.0.1:9000 \
-         mc mb --ignore-existing local/{bucket}"
-    );
-    let mut result = container.exec(ExecCommand::new(["sh", "-c", &cmd])).await?;
-
-    let exit_code = result.exit_code().await?;
-    if exit_code != Some(0) {
-        let stderr = String::from_utf8_lossy(&result.stderr_to_vec().await?).into_owned();
-        anyhow::bail!("Failed to create bucket {bucket} (exit {exit_code:?}): {stderr}");
+pub(crate) fn selected_backends() -> Result<(bool, bool)> {
+    match std::env::var("SIGNALDB_TEST_BACKEND").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("local") => Ok((false, false)),
+        Ok("postgres") => Ok((true, false)),
+        Ok("minio") => Ok((false, true)),
+        Ok("both") => Ok((true, true)),
+        _ => anyhow::bail!("SIGNALDB_TEST_BACKEND must be local, postgres, minio or both"),
     }
+}
 
-    tracing::info!("Created test bucket: {bucket}");
-    Ok(())
+/// Each test owns its containers, even when run concurrently in one binary.
+pub struct TestBackends {
+    pub minio: Option<MinioTestContext>,
+    pub postgres: Option<ContainerAsync<Postgres>>,
+    pub storage_dsn: String,
+    pub catalog_dsn: String,
+}
+
+impl TestBackends {
+    pub async fn new(local: Option<&tempfile::TempDir>) -> Result<Self> {
+        let (mut storage_dsn, mut catalog_dsn) = match local {
+            Some(dir) => (
+                format!("file://{}", dir.path().join("storage").display()),
+                format!("sqlite://{}", dir.path().join("catalog.db").display()),
+            ),
+            None => (
+                "memory://".into(),
+                format!(
+                    "sqlite:file:{}?mode=memory&cache=shared",
+                    uuid::Uuid::new_v4()
+                ),
+            ),
+        };
+        let mut minio = None;
+        let mut postgres = None;
+        let (use_postgres, use_minio) = selected_backends()?;
+        if use_minio {
+            let ctx = MinioTestContext::new().await?;
+            storage_dsn = ctx.dsn.to_string();
+            minio = Some(ctx);
+        }
+        if use_postgres {
+            let tag =
+                std::env::var("SIGNALDB_TEST_POSTGRES_VERSION").unwrap_or_else(|_| "16".into());
+            let container =
+                start_container_with_retry(|| Postgres::default().with_tag(tag.clone())).await;
+            let host = container.get_host().await?;
+            let port = container.get_host_port_ipv4(5432).await?;
+            catalog_dsn = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+            common::testing::connect_catalog_with_retry(&catalog_dsn).await;
+            postgres = Some(container);
+        }
+        Ok(Self {
+            minio,
+            postgres,
+            storage_dsn,
+            catalog_dsn,
+        })
+    }
 }
 
 /// The writer's WAL configuration, derived from the acceptor's.

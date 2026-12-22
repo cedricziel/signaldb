@@ -251,15 +251,17 @@ async fn test_two_instances_compact_without_duplicate_work() -> Result<()> {
     init_test_logging();
 
     // Shared Iceberg catalog + object store (the storage layer both instances
-    // point at), and a shared SQLite file for lease coordination accessed
+    // point at), and a shared database for lease coordination accessed
     // through two independent connections — the way two processes would.
-    let catalog_manager = Arc::new(CatalogManager::new_in_memory().await?);
-
+    let ctx = tests_integration::fixtures::CatalogTestContext::new().await?;
+    let catalog_manager = ctx.catalog_manager.clone();
     let lease_db_dir = tempfile::tempdir()?;
-    let lease_dsn = format!(
-        "sqlite://{}/leases.db",
-        lease_db_dir.path().to_str().expect("utf-8 temp path")
-    );
+    let uri = &catalog_manager.config().schema.catalog_uri;
+    let lease_dsn = if uri.starts_with("postgres:") {
+        uri.clone()
+    } else {
+        format!("sqlite://{}/leases.db", lease_db_dir.path().display())
+    };
     let lease_catalog_a = Arc::new(Catalog::new(&lease_dsn).await?);
     let lease_catalog_b = Arc::new(Catalog::new(&lease_dsn).await?);
 
@@ -380,13 +382,15 @@ async fn test_two_instances_compact_without_duplicate_work() -> Result<()> {
 async fn test_crashed_instance_lease_taken_over() -> Result<()> {
     init_test_logging();
 
-    let catalog_manager = Arc::new(CatalogManager::new_in_memory().await?);
-
+    let ctx = tests_integration::fixtures::CatalogTestContext::new().await?;
+    let catalog_manager = ctx.catalog_manager.clone();
     let lease_db_dir = tempfile::tempdir()?;
-    let lease_dsn = format!(
-        "sqlite://{}/leases.db",
-        lease_db_dir.path().to_str().expect("utf-8 temp path")
-    );
+    let uri = &catalog_manager.config().schema.catalog_uri;
+    let lease_dsn = if uri.starts_with("postgres:") {
+        uri.clone()
+    } else {
+        format!("sqlite://{}/leases.db", lease_db_dir.path().display())
+    };
     let lease_catalog_crashed = Arc::new(Catalog::new(&lease_dsn).await?);
     let lease_catalog_healthy = Arc::new(Catalog::new(&lease_dsn).await?);
 

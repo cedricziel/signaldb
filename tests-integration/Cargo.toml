@@ -63,6 +63,7 @@ criterion = { workspace = true, optional = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+sqlx.workspace = true
 acceptor = { path = "../src/acceptor" }
 mcp-server = { path = "../src/mcp-server" }
 ql-ir = { path = "../src/ql-ir" }

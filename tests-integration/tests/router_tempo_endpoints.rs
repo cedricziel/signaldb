@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
-use tests_integration::test_helpers::MinioTestContext;
+use tests_integration::test_helpers::TestBackends;
 use tokio::net::TcpListener;
 use tokio::time::{sleep, timeout};
 use tonic::transport::Server;
@@ -41,29 +41,19 @@ struct TestServices {
     pub _querier_addr: std::net::SocketAddr,
     pub config: Configuration,
     pub _temp_dir: TempDir,
-    pub _minio: Option<MinioTestContext>,
+    pub _backends: TestBackends,
 }
 
 /// Set up complete test infrastructure with all services.
 async fn setup_test_services() -> TestServices {
     let temp_dir = TempDir::new().unwrap();
 
-    // Use filesystem storage for now due to iceberg-rust S3 URL bug
-    // TODO: Switch back to MinIO once the URL construction issue is resolved
-    let storage_path = temp_dir.path().join("storage");
-    std::fs::create_dir_all(&storage_path).unwrap();
-    let storage_dsn = format!("file://{}", storage_path.display());
-    println!("✅ Using filesystem storage at: {storage_dsn}");
-
-    // Create object store from filesystem DSN
-    let object_store = common::storage::create_object_store_from_dsn(&storage_dsn)
-        .expect("Failed to create object store from filesystem DSN");
-
-    // Set up service discovery with shared SQLite database
-    let catalog_db_path = temp_dir.path().join("catalog.db");
-    let catalog_dsn = format!("sqlite://{}", catalog_db_path.display());
-
+    let backends = TestBackends::new(Some(&temp_dir)).await.unwrap();
+    let storage_dsn = backends.storage_dsn.clone();
+    let catalog_dsn = backends.catalog_dsn.clone();
+    let object_store = common::storage::create_object_store_from_dsn(&storage_dsn).unwrap();
     let mut config = Configuration::default();
+    config.database.dsn = catalog_dsn.clone();
     config.discovery = Some(common::config::DiscoveryConfig {
         dsn: catalog_dsn.clone(),
         heartbeat_interval: Duration::from_secs(30),
@@ -71,14 +61,12 @@ async fn setup_test_services() -> TestServices {
         ttl: Duration::from_secs(300),
     });
 
-    // Configure Iceberg catalog to use SQLite
     config.schema = common::config::SchemaConfig {
         catalog_type: "sql".to_string(),
         catalog_uri: catalog_dsn,
         ..Default::default()
     };
 
-    // Configure storage to use filesystem
     config.storage = common::config::StorageConfig {
         dsn: storage_dsn.clone(),
     };
@@ -312,7 +300,7 @@ async fn setup_test_services() -> TestServices {
         _querier_addr: querier_addr,
         config,
         _temp_dir: temp_dir,
-        _minio: None, // Using filesystem storage instead
+        _backends: backends,
     }
 }
 
@@ -1119,21 +1107,12 @@ async fn test_tempo_v2_trace_endpoint() {
 async fn setup_multi_tenant_test_services() -> TestServices {
     let temp_dir = TempDir::new().unwrap();
 
-    // Use filesystem storage
-    let storage_path = temp_dir.path().join("storage");
-    std::fs::create_dir_all(&storage_path).unwrap();
-    let storage_dsn = format!("file://{}", storage_path.display());
-    println!("✅ Using filesystem storage at: {storage_dsn}");
-
-    // Create object store from filesystem DSN
-    let object_store = common::storage::create_object_store_from_dsn(&storage_dsn)
-        .expect("Failed to create object store from filesystem DSN");
-
-    // Set up service discovery with shared SQLite database
-    let catalog_db_path = temp_dir.path().join("catalog.db");
-    let catalog_dsn = format!("sqlite://{}", catalog_db_path.display());
-
+    let backends = TestBackends::new(Some(&temp_dir)).await.unwrap();
+    let storage_dsn = backends.storage_dsn.clone();
+    let catalog_dsn = backends.catalog_dsn.clone();
+    let object_store = common::storage::create_object_store_from_dsn(&storage_dsn).unwrap();
     let mut config = Configuration::default();
+    config.database.dsn = catalog_dsn.clone();
     config.discovery = Some(common::config::DiscoveryConfig {
         dsn: catalog_dsn.clone(),
         heartbeat_interval: Duration::from_secs(30),
@@ -1141,7 +1120,6 @@ async fn setup_multi_tenant_test_services() -> TestServices {
         ttl: Duration::from_secs(300),
     });
 
-    // Configure Iceberg catalog to use SQLite
     config.schema = common::config::SchemaConfig {
         catalog_type: "sql".to_string(),
         catalog_uri: catalog_dsn.clone(),
@@ -1432,7 +1410,7 @@ async fn setup_multi_tenant_test_services() -> TestServices {
         _querier_addr: querier_addr,
         config,
         _temp_dir: temp_dir,
-        _minio: None,
+        _backends: backends,
     }
 }
 

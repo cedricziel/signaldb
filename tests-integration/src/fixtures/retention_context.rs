@@ -131,7 +131,18 @@ impl RetentionTestContext {
 
     /// Creates a new retention test context (defaults to in-memory)
     pub async fn new() -> Result<Self> {
-        Self::new_in_memory().await
+        Self::with_source(false).await
+    }
+
+    pub async fn with_source(source: bool) -> Result<Self> {
+        let catalog = CatalogTestContext::with_source(source).await?;
+        let storage = StorageTestContext::from_catalog(&catalog.catalog_manager)?;
+        Ok(Self {
+            catalog,
+            storage,
+            planner_config: test_planner_config(),
+            metrics: CompactionMetrics::new(),
+        })
     }
 
     /// Creates a retention test context whose `CatalogManager` is wired with

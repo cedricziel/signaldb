@@ -10,14 +10,12 @@
 //! filtering slip through undetected.
 
 use anyhow::Result;
-use common::catalog::Catalog;
 use compactor::retention::config::{
     DatasetRetentionConfig, RetentionConfig, TenantRetentionConfig,
 };
 use compactor::retention::enforcer::RetentionEnforcer;
 use compactor::retention::metrics::RetentionMetrics;
 use std::collections::HashMap;
-use std::sync::Arc;
 use tests_integration::fixtures::{
     DataGeneratorConfig, PartitionGranularity, RetentionTestContext,
 };
@@ -36,7 +34,7 @@ async fn test_retention_cutoff_basic() -> Result<()> {
         .try_init();
 
     // Create test context
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
 
     // Create table with 30 days of data
     let mut writer = ctx
@@ -133,7 +131,7 @@ async fn test_retention_per_tenant_override() -> Result<()> {
         .with_test_writer()
         .try_init();
 
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
 
     // Create tables for two tenants
     let mut writer_a = ctx.create_table("tenant-a", "production", "traces").await?;
@@ -251,7 +249,7 @@ async fn test_retention_per_dataset_override() -> Result<()> {
         .with_test_writer()
         .try_init();
 
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
 
     // Create tables for different datasets
     let mut writer_prod = ctx.create_table("tenant-a", "production", "traces").await?;
@@ -386,7 +384,7 @@ async fn test_retention_zero_days() -> Result<()> {
         .with_test_writer()
         .try_init();
 
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
 
     // Create retention config with zero retention (invalid)
     let retention_config = RetentionConfig {
@@ -445,7 +443,7 @@ async fn test_retention_with_clock_skew() -> Result<()> {
         .with_test_writer()
         .try_init();
 
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
 
     let mut writer = ctx
         .create_table("test-tenant", "test-dataset", "traces")
@@ -554,13 +552,12 @@ async fn test_retention_for_database_sourced_tenant() -> Result<()> {
     const DB_DATASET: &str = "production";
 
     // A tenant that exists only in the database, with no config block.
-    let source = Arc::new(Catalog::new_in_memory().await?);
+    let ctx = RetentionTestContext::with_source(true).await?;
+    let source = ctx.catalog_manager().tenant_source().unwrap();
     source
         .upsert_tenant(DB_TENANT, "Gamma Tenant", Some(DB_DATASET), "database")
         .await?;
     source.create_dataset(DB_TENANT, DB_DATASET).await?;
-
-    let ctx = RetentionTestContext::new_in_memory_with_tenant_source(source).await?;
 
     let mut writer = ctx.create_table(DB_TENANT, DB_DATASET, "traces").await?;
 

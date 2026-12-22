@@ -29,7 +29,7 @@ async fn test_snapshot_expiration_handles_no_snapshots() -> Result<()> {
         .with_test_writer()
         .try_init();
 
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
 
     let tenant_id = "test-tenant";
     let dataset_id = "test-dataset";
@@ -99,7 +99,7 @@ async fn test_snapshot_expiration_preserves_current_snapshot() -> Result<()> {
         .with_test_writer()
         .try_init();
 
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
 
     let tenant_id = "test-tenant";
     let dataset_id = "test-dataset";
@@ -204,7 +204,7 @@ async fn test_enforce_retention_expires_snapshots_for_real() -> Result<()> {
         .with_test_writer()
         .try_init();
 
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
     let tenant_id = "test-tenant";
     let dataset_id = "test-dataset";
     let table_name = "traces";
@@ -325,7 +325,7 @@ async fn test_enforce_retention_covers_profiles_tables() -> Result<()> {
         .with_test_writer()
         .try_init();
 
-    let ctx = RetentionTestContext::new_in_memory().await?;
+    let ctx = RetentionTestContext::new().await?;
     let tenant_id = "test-tenant";
     let dataset_id = "test-dataset";
     let mut writer = ctx.create_table(tenant_id, dataset_id, "profiles").await?;
