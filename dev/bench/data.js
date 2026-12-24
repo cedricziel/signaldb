@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797999330341,
+  "lastUpdate": 1798085259669,
   "repoUrl": "https://github.com/cedricziel/signaldb",
   "entries": {
     "Criterion": [
@@ -48071,6 +48071,490 @@ window.BENCHMARK_DATA = {
             "name": "trace_index_ingest/index_first",
             "value": 51297828,
             "range": "± 1310290",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Cedric Ziel",
+            "username": "cedricziel",
+            "email": "mail@cedric-ziel.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "d5d68b880d166098cfdba78ff64361134e6181b6",
+          "message": "fix(compactor): read SIGNALDB_* variables without a config file (#2510)\n\n* fix(compactor): read SIGNALDB_* variables without a config file\n\nThe standalone compactor fell back to the built-in defaults when no config\nfile existed, so it saw in-memory discovery and exited. It now loads\nconfiguration the same way as the other services.\n\nCompaction, retention and orphan cleanup start running in deployments\nconfigured only through the environment, where they silently did not before.\n\nCloses #2505\n\n\n* fix(compose): make the compactor reachable and check it in the CI journey\n\nThe router dials the compactor's advertised address, which defaulted to\n0.0.0.0 in Compose. The journey now requests a compaction dry run through\nthe router, so it fails when the compactor is not running.\n\n\n---------\n\nCo-authored-by: Cedric Ziel <418970+cedricziel@users.noreply.github.com>",
+          "timestamp": "2026-12-22T15:51:57Z",
+          "url": "https://github.com/cedricziel/signaldb/commit/d5d68b880d166098cfdba78ff64361134e6181b6"
+        },
+        "date": 1798085258309,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "acceptor_ingest/otlp_decode_and_convert",
+            "value": 1147173,
+            "range": "± 8254",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest/otlp_convert_only",
+            "value": 696364,
+            "range": "± 5753",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "wal/record_batch_roundtrip",
+            "value": 511441,
+            "range": "± 9196",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest_logs/otlp_decode_and_convert",
+            "value": 873291,
+            "range": "± 6302",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest_logs/otlp_convert_only",
+            "value": 405761,
+            "range": "± 3934",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest_metrics/otlp_decode_and_convert",
+            "value": 1218875,
+            "range": "± 17856",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "acceptor_ingest_metrics/otlp_convert_only",
+            "value": 790363,
+            "range": "± 7557",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/evaluator",
+            "value": 13289613,
+            "range": "± 221719",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/ancestry",
+            "value": 4505772,
+            "range": "± 217111",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/decode(a)",
+            "value": 2182807,
+            "range": "± 40117",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/decode(b)",
+            "value": 2557416,
+            "range": "± 63373",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/monitoring_10k_traces/materialize",
+            "value": 243183,
+            "range": "± 20078",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/evaluator",
+            "value": 1863559,
+            "range": "± 63700",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/ancestry",
+            "value": 23292689,
+            "range": "± 2294745",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/decode(a)",
+            "value": 793248,
+            "range": "± 179001",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/decode(b)",
+            "value": 23232811,
+            "range": "± 1700312",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/deep_20x500_chain/materialize",
+            "value": 43655479,
+            "range": "± 2972297",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/evaluator",
+            "value": 13551985,
+            "range": "± 218565",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/ancestry",
+            "value": 8776566,
+            "range": "± 110814",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/decode(a)",
+            "value": 3767861,
+            "range": "± 185487",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/decode(b)",
+            "value": 4217712,
+            "range": "± 52859",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/wide_10x10000_fanout/materialize",
+            "value": 502843,
+            "range": "± 81826",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/evaluator",
+            "value": 15986961,
+            "range": "± 365829",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/ancestry",
+            "value": 16018692,
+            "range": "± 389785",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/decode(a)",
+            "value": 5207426,
+            "range": "± 128575",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/decode(b)",
+            "value": 12368260,
+            "range": "± 246490",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "structural_ancestry/bushy_20x5000_random/materialize",
+            "value": 10531149,
+            "range": "± 1246890",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "single_batch_writes/100_rows_0.1MB",
+            "value": 2166514,
+            "range": "± 37186",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "single_batch_writes/1000_rows_0.5MB",
+            "value": 3542451,
+            "range": "± 33845",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "single_batch_writes/10000_rows_5.3MB",
+            "value": 16289946,
+            "range": "± 117457",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "single_batch_writes/100000_rows_46.7MB",
+            "value": 174540117,
+            "range": "± 8126550",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "multi_batch_writes/2_batches_2000_rows",
+            "value": 5190739,
+            "range": "± 42245",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "multi_batch_writes/5_batches_5000_rows",
+            "value": 9947401,
+            "range": "± 52449",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "multi_batch_writes/10_batches_10000_rows",
+            "value": 17994198,
+            "range": "± 163050",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "multi_batch_writes/20_batches_20000_rows",
+            "value": 35926533,
+            "range": "± 358408",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "writer/creation",
+            "value": 755542,
+            "range": "± 12023",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "concurrent_writes/2_writers",
+            "value": 3408769,
+            "range": "± 77711",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "concurrent_writes/4_writers",
+            "value": 5444326,
+            "range": "± 81661",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "concurrent_writes/8_writers",
+            "value": 9766715,
+            "range": "± 125275",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/in_order/1000",
+            "value": 65262,
+            "range": "± 1408",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/shuffled/1000",
+            "value": 84166,
+            "range": "± 468",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/in_order/10000",
+            "value": 618336,
+            "range": "± 5586",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/shuffled/10000",
+            "value": 1040242,
+            "range": "± 9041",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/in_order/100000",
+            "value": 6643697,
+            "range": "± 258565",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ingest_sort/shuffled/100000",
+            "value": 17154494,
+            "range": "± 491198",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "schema_transform/transform_trace_v1_to_v2",
+            "value": 1161081,
+            "range": "± 10786",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compactor/rewrite_6_files",
+            "value": 20899769,
+            "range": "± 332840",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_unbounded",
+            "value": 19296180,
+            "range": "± 571153",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_cold_without_cache",
+            "value": 18570553,
+            "range": "± 128061",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_cold_with_cache",
+            "value": 18661352,
+            "range": "± 131069",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_warm_with_cache",
+            "value": 18435226,
+            "range": "± 122718",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_windowed",
+            "value": 5138145,
+            "range": "± 47390",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_lookup_by_id_via_index",
+            "value": 11541997,
+            "range": "± 93472",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_read/trace_search_groups",
+            "value": 18400127,
+            "range": "± 103769",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/recent_first_topk/attested",
+            "value": 5616838,
+            "range": "± 53526",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/recent_first_topk/attested_split_off",
+            "value": 6478009,
+            "range": "± 51257",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/recent_first_topk/unattested",
+            "value": 6424360,
+            "range": "± 54965",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/oldest_first_topk/attested",
+            "value": 5565419,
+            "range": "± 51592",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/oldest_first_topk/attested_split_off",
+            "value": 5703621,
+            "range": "± 59471",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/oldest_first_topk/unattested",
+            "value": 6363569,
+            "range": "± 58815",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/ordered_full_scan/attested",
+            "value": 10495109,
+            "range": "± 145415",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/ordered_full_scan/attested_split_off",
+            "value": 13521433,
+            "range": "± 221478",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "declared_ordering/ordered_full_scan/unattested",
+            "value": 9806095,
+            "range": "± 100494",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/find_trace_by_id",
+            "value": 18656506,
+            "range": "± 908307",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/find_trace_by_id_hinted",
+            "value": 4442738,
+            "range": "± 42141",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/search_traces_recent",
+            "value": 48328492,
+            "range": "± 812489",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/promql_range_avg_by_service",
+            "value": 123801123,
+            "range": "± 1826223",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "querier_service/logql_line_filter",
+            "value": 90527938,
+            "range": "± 1146718",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "trace_index_scaling/10000",
+            "value": 799711,
+            "range": "± 17249",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "trace_index_scaling/100000",
+            "value": 828972,
+            "range": "± 9849",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "trace_index_scaling/1000000",
+            "value": 928693,
+            "range": "± 8926",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "cold_trace_lookup/timestamp/full",
+            "value": 69653745,
+            "range": "± 1641005",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "cold_trace_lookup/timestamp/indexed",
+            "value": 9167100,
+            "range": "± 55186",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "cold_trace_lookup/trace_id/full",
+            "value": 49545272,
+            "range": "± 515970",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "cold_trace_lookup/trace_id/indexed",
+            "value": 9050983,
+            "range": "± 43222",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "trace_index_ingest/spans_only",
+            "value": 44378908,
+            "range": "± 389921",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "trace_index_ingest/index_first",
+            "value": 58275967,
+            "range": "± 338071",
             "unit": "ns/iter"
           }
         ]
