@@ -73,10 +73,10 @@
     "node": ">=24"
   },
   "dependencies": {
-    "@grafana/data": "^13.4.0",
-    "@grafana/i18n": "^13.4.0",
-    "@grafana/runtime": "^13.4.0",
-    "@grafana/schema": "^13.4.0",
+    "@grafana/data": "^13.4.1",
+    "@grafana/i18n": "^13.4.1",
+    "@grafana/runtime": "^13.4.1",
+    "@grafana/schema": "^13.4.1",
     "@grafana/ui": "^13.4.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
