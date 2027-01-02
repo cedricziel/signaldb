@@ -43,7 +43,7 @@
     "diagnostics-webpack-plugin": "^1.0.1",
     "eslint": "^9.39.5",
     "eslint-config-prettier": "^10.2.0",
-    "eslint-plugin-jsdoc": "^65.10.0",
+    "eslint-plugin-jsdoc": "^65.10.4",
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^7.1.1",
     "fork-ts-checker-webpack-plugin": "^9.1.0",
